@@ -1,0 +1,15 @@
+meta {
+  name: Delete Game
+  type: http
+  seq: 5
+}
+
+delete {
+  url: {{baseUrl}}{{apiVersion}}/games/{{gameId}}
+  body: none
+  auth: none
+}
+
+params:path {
+  gameId: 
+}

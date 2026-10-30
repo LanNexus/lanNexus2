@@ -1,0 +1,19 @@
+meta {
+  name: Upload Game Images
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}{{apiVersion}}/games/upload
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  icon: 
+  logo: 
+  headerImage: 
+  imageCard: 
+  heroImage: 
+}

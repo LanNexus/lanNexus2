@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "AGENTS.md"
+  ],
+  "watcher": {
+    "ignore": ["node_modules/**", "dist/**", "coverage/**", ".git/**"]
+  },
+  "mcp": {
+    "servers": {
+      "vite-vue": {
+        "type": "remote",
+        "url": "http://localhost:5173/__mcp/sse"
+      }
+    }
+  }
+}

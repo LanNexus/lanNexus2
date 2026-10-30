@@ -1,0 +1,32 @@
+meta {
+  name: Create Game
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}{{apiVersion}}/games
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "Palworld",
+    "description": "An open-world multiplayer survival crafting game where you battle, farm, build, and work alongside mysterious creatures called Pals.",
+    "icon": "",
+    "logo": "",
+    "headerImage": "",
+    "imageCard": "",
+    "heroImage": "",
+    "type": "Steam",
+    "status": "Published",
+    "needsKey": false,
+    "executable": "Palworld.exe",
+    "executables": ["Palworld.exe"]
+  }
+}

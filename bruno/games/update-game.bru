@@ -1,0 +1,23 @@
+meta {
+  name: Update Game
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}{{apiVersion}}/games/{{gameId}}
+  body: json
+  auth: none
+}
+
+params:path {
+  gameId: 
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  "status": "Draft"
+}
