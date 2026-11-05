@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { Game } from '../api/games';
-import GameBadges from './GameBadges.vue';
 
 defineProps<{
   game: Game;
@@ -8,17 +7,20 @@ defineProps<{
 </script>
 
 <template>
-  <div class="card bg-base-100 shadow-md">
-    <figure v-if="game.imageCard || game.headerImage">
-      <img :src="game.imageCard || game.headerImage!" :alt="game.name" class="h-40 w-full object-cover" />
-    </figure>
-    <div class="card-body">
-      <h2 class="card-title">{{ game.name }}</h2>
-      <p class="text-sm opacity-70 line-clamp-2">{{ game.description }}</p>
-      <GameBadges :game="game" />
-      <div class="card-actions justify-end mt-2">
-        <router-link :to="`/games/${game.id}`" class="btn btn-sm">View</router-link>
+  <div class="relative">
+    <span
+      v-if="game.sourceRepoId != null"
+      class="badge badge-sm badge-info absolute top-2 left-2 z-10 shadow"
+    >
+      Imported
+    </span>
+    <router-link :to="`/games/${game.id}`" class="block">
+      <div class="card bg-base-100 shadow-md hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 flex flex-col rounded-3xl">
+        <figure v-if="game.imageCard || game.headerImage" class="bg-base-300 rounded-t-3xl overflow-hidden">
+          <img :src="game.imageCard || game.headerImage!" :alt="game.name" class="w-full h-auto" />
+        </figure>
+
       </div>
-    </div>
+    </router-link>
   </div>
 </template>

@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useGamesStore } from '../stores/games';
+import PageLayout from '../components/PageLayout.vue';
 import GameForm from '../components/GameForm.vue';
 
 const router = useRouter();
@@ -29,8 +30,12 @@ function handleCancel() {
 </script>
 
 <template>
-  <div>
-    <h1 class="text-2xl font-bold mb-6">Create Game</h1>
+  <PageLayout>
+    <template #title>Create Game</template>
+
+    <template #actions>
+      <button class="btn btn-ghost" @click="handleCancel">Cancel</button>
+    </template>
 
     <GameForm
       :submitting="submitting"
@@ -38,5 +43,5 @@ function handleCancel() {
       @submit="handleSubmit"
       @cancel="handleCancel"
     />
-  </div>
+  </PageLayout>
 </template>

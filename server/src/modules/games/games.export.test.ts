@@ -1,0 +1,344 @@
+import { describe, it, expect, afterEach, afterAll } from 'bun:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import AdmZip from 'adm-zip';
+import { exportGame } from './games.export';
+import type { Game } from '../../db/schema';
+
+// Use a temp directory for test files so we don't touch the real uploads dir
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'game-export-test-'));
+const UPLOADS_DIR = path.join(TEST_DIR, 'uploads');
+
+function cleanupUploadFile(subdir: string, filename: string) {
+  try {
+    fs.unlinkSync(path.join(UPLOADS_DIR, subdir, filename));
+  } catch { /* ignore */ }
+}
+
+describe('exportGame', () => {
+  const createdFiles: Array<{ subdir: string; filename: string }> = [];
+
+  /** Export a game using the test uploads directory */
+  function exportTest(game: Game & Record<string, unknown>): ReturnType<typeof exportGame> {
+    return exportGame(game, { uploadsDir: UPLOADS_DIR });
+  }
+
+  function track(subdir: string, filename: string, content: string = 'test'): string {
+    const fullDir = path.join(UPLOADS_DIR, subdir);
+    fs.mkdirSync(fullDir, { recursive: true });
+    fs.writeFileSync(path.join(fullDir, filename), content);
+    createdFiles.push({ subdir, filename });
+    return `/uploads/${subdir}/${filename}`;
+  }
+
+  afterEach(() => {
+    for (const { subdir, filename } of createdFiles) {
+      cleanupUploadFile(subdir, filename);
+    }
+    createdFiles.length = 0;
+  });
+
+  afterAll(() => {
+    fs.rmSync(TEST_DIR, { recursive: true, force: true });
+  });
+
+  it('exports game data as a ZIP with manifest.json', () => {
+    const game = {
+      id: 'test-uuid',
+      name: 'Test Game',
+      type: 'FPS',
+      status: 'Draft',
+      description: 'A test game',
+      icon: null,
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer, filename } = exportTest(game);
+    expect(buffer.length).toBeGreaterThan(0);
+    expect(filename).toContain('test-uuid');
+
+    const zip = new AdmZip(buffer);
+    const manifestEntry = zip.getEntry('manifest.json');
+    expect(manifestEntry).not.toBeNull();
+
+    const manifest = JSON.parse(manifestEntry!.getData().toString());
+    expect(manifest.id).toBe('test-uuid');
+    expect(manifest.name).toBe('Test Game');
+    expect(manifest.type).toBe('FPS');
+  });
+
+  it('includes image files in the zip', () => {
+    const iconUrl = track('games', 'icon.png');
+    const logoUrl = track('games', 'logo.jpg');
+
+    const game = {
+      id: 'img-test',
+      name: 'Image Game',
+      type: 'RPG',
+      status: 'Draft',
+      description: null,
+      icon: iconUrl,
+      logo: logoUrl,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+
+    const manifestEntry = zip.getEntry('manifest.json');
+    const manifest = JSON.parse(manifestEntry!.getData().toString());
+
+    // Images should be referenced with relative paths in the manifest
+    expect(manifest.icon).toMatch(/^images\//);
+    expect(manifest.logo).toMatch(/^images\//);
+
+    // Image files should exist in the zip
+    const entries = zip.getEntries();
+    const imageEntries = entries.filter((e) => e.entryName.startsWith('images/'));
+    expect(imageEntries.length).toBe(2);
+  });
+
+  it('includes archive file in the zip', () => {
+    const archiveUrl = track('games/archives', 'my-archive.zip');
+
+    const game = {
+      id: 'archive-test',
+      name: 'Archive Game',
+      type: 'Action',
+      status: 'Draft',
+      description: null,
+      icon: null,
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: archiveUrl,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+
+    const manifestEntry = zip.getEntry('manifest.json');
+    const manifest = JSON.parse(manifestEntry!.getData().toString());
+
+    expect(manifest.archive).toBe('archive/my-archive.zip');
+
+    const entries = zip.getEntries();
+    const archiveEntries = entries.filter((e) => e.entryName.startsWith('archive/'));
+    expect(archiveEntries.length).toBe(1);
+  });
+
+  it('is dynamic — includes new columns without code changes', () => {
+    const game = {
+      id: 'dynamic-test',
+      name: 'Dynamic Game',
+      type: 'Strategy',
+      status: 'Draft',
+      description: null,
+      icon: null,
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      // Simulate a new column added to the schema
+      someNewField: 'new value',
+      anotherNewField: 42,
+    } as Game & Record<string, unknown>;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+
+    const manifestEntry = zip.getEntry('manifest.json');
+    const manifest = JSON.parse(manifestEntry!.getData().toString());
+
+    // New fields are automatically included
+    expect(manifest.someNewField).toBe('new value');
+    expect(manifest.anotherNewField).toBe(42);
+  });
+
+  it('handles missing files gracefully — keeps original URL', () => {
+    const game = {
+      id: 'missing-test',
+      name: 'Missing File Game',
+      type: 'Puzzle',
+      status: 'Draft',
+      description: null,
+      icon: '/uploads/games/nonexistent.png',
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+
+    const manifestEntry = zip.getEntry('manifest.json');
+    const manifest = JSON.parse(manifestEntry!.getData().toString());
+
+    // Missing file — original URL preserved
+    expect(manifest.icon).toBe('/uploads/games/nonexistent.png');
+  });
+
+  it('sanitizes game name in filename', () => {
+    const game = {
+      id: 'sanitize-test',
+      name: 'Game With Spaces & Special!@#Chars',
+      type: 'Other',
+      status: 'Draft',
+      description: null,
+      icon: null,
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { filename } = exportTest(game);
+    expect(filename).not.toMatch(/[ &!@#]/);
+    expect(filename).toContain('sanitize-test');
+  });
+});

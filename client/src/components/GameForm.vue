@@ -2,11 +2,12 @@
 import { ref, computed } from 'vue';
 import type { Game } from '../api/games';
 import FormField from './FormField.vue';
+import RunScripts from './RunScripts.vue';
 import { useGamesStore } from '../stores/games';
 
 const props = defineProps<{
   /** Existing game to edit. Omit for create mode. */
-  game?: Game | null;
+  game?: Partial<Game> | null;
   /** Whether a submission is in progress. */
   submitting?: boolean;
   /** Error message to display. */
@@ -22,6 +23,21 @@ const store = useGamesStore();
 
 const isEdit = computed(() => !!props.game);
 
+const GAME_TYPES = [
+  { value: 'FPS', label: 'FPS' },
+  { value: 'RPG', label: 'RPG' },
+  { value: 'Strategy', label: 'Strategy' },
+  { value: 'Action', label: 'Action' },
+  { value: 'Simulation', label: 'Simulation' },
+  { value: 'Racing', label: 'Racing' },
+  { value: 'Sports', label: 'Sports' },
+  { value: 'Puzzle', label: 'Puzzle' },
+  { value: 'Platformer', label: 'Platformer' },
+  { value: 'Adventure', label: 'Adventure' },
+  { value: 'MMO', label: 'MMO' },
+  { value: 'Other', label: 'Other' },
+];
+
 // Core fields
 const form = ref({
   name: props.game?.name ?? '',
@@ -31,6 +47,30 @@ const form = ref({
   executable: props.game?.executable ?? '',
   executables: props.game?.executables?.join(', ') ?? '',
   needsKey: props.game?.needsKey ?? false,
+  steamGridDbId: props.game?.steamGridDbId ?? '',
+  steamAppId: props.game?.steamAppId ?? '',
+  rawgId: props.game?.rawgId ?? '',
+  gamedigType: props.game?.gamedigType ?? '',
+  queryPort: props.game?.queryPort != null ? String(props.game.queryPort) : '',
+});
+
+// Run scripts — managed by RunScripts component
+const scripts = ref<Record<string, string>>({
+  install: props.game?.install ?? '',
+  uninstall: props.game?.uninstall ?? '',
+  play: props.game?.play ?? '',
+  stop: props.game?.stop ?? '',
+  query: props.game?.query ?? '',
+});
+
+// Blockly workspace state per script (serialized JSON objects)
+type BlocklyState = Record<string, unknown>;
+const blockly = ref<Record<string, BlocklyState>>({
+  install: (props.game?.installBlockly ?? {}) as BlocklyState,
+  uninstall: (props.game?.uninstallBlockly ?? {}) as BlocklyState,
+  play: (props.game?.playBlockly ?? {}) as BlocklyState,
+  stop: (props.game?.stopBlockly ?? {}) as BlocklyState,
+  query: (props.game?.queryBlockly ?? {}) as BlocklyState,
 });
 
 // Image fields
@@ -63,7 +103,6 @@ async function onImageChange(field: ImageField, event: Event) {
     const result = await store.uploadImages({ [field]: file });
     imageUrls.value[field] = result[field] || '';
   } catch {
-    // Reset file input on failure
     input.value = '';
   } finally {
     imageUploading.value[field] = false;
@@ -72,6 +111,29 @@ async function onImageChange(field: ImageField, event: Event) {
 
 function removeImage(field: ImageField) {
   imageUrls.value[field] = '';
+}
+
+// Archive upload state
+const archiveUrl = ref(props.game?.archive ?? '');
+const archiveUploading = ref(false);
+
+async function onArchiveChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  archiveUploading.value = true;
+  try {
+    archiveUrl.value = await store.uploadArchive(file);
+  } catch {
+    input.value = '';
+  } finally {
+    archiveUploading.value = false;
+  }
+}
+
+function removeArchive() {
+  archiveUrl.value = '';
 }
 
 function onSubmit() {
@@ -85,9 +147,24 @@ function onSubmit() {
       ? form.value.executables.split(',').map((s) => s.trim()).filter(Boolean)
       : undefined,
     needsKey: form.value.needsKey,
+    steamGridDbId: form.value.steamGridDbId || undefined,
+    steamAppId: form.value.steamAppId || undefined,
+    rawgId: form.value.rawgId || undefined,
+    gamedigType: form.value.gamedigType || undefined,
+    queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
+    archive: archiveUrl.value || undefined,
+    install: scripts.value.install || undefined,
+    uninstall: scripts.value.uninstall || undefined,
+    play: scripts.value.play || undefined,
+    stop: scripts.value.stop || undefined,
+    query: scripts.value.query || undefined,
+    installBlockly: Object.keys(blockly.value.install).length ? blockly.value.install : undefined,
+    uninstallBlockly: Object.keys(blockly.value.uninstall).length ? blockly.value.uninstall : undefined,
+    playBlockly: Object.keys(blockly.value.play).length ? blockly.value.play : undefined,
+    stopBlockly: Object.keys(blockly.value.stop).length ? blockly.value.stop : undefined,
+    queryBlockly: Object.keys(blockly.value.query).length ? blockly.value.query : undefined,
   };
 
-  // Only include image URLs if they have a value
   for (const field of IMAGE_FIELDS) {
     if (imageUrls.value[field]) {
       payload[field] = imageUrls.value[field];
@@ -99,119 +176,237 @@ function onSubmit() {
 </script>
 
 <template>
-  <form @submit.prevent="onSubmit" class="flex flex-col gap-4 max-w-2xl">
+  <form @submit.prevent="onSubmit" class="flex flex-col gap-6">
     <div v-if="error" class="alert alert-error text-sm py-2">{{ error }}</div>
 
     <!-- Basic Info -->
-    <FormField
-      v-model="form.name"
-      label="Name"
-      :id="`game-form-name-${isEdit ? 'edit' : 'new'}`"
-      name="name"
-      required
-    />
+    <div class="card bg-base-100 shadow-md">
+      <div class="card-body">
+        <h2 class="card-title">Basic Info</h2>
 
-    <FormField
-      v-model="form.description"
-      label="Description"
-      :id="`game-form-description-${isEdit ? 'edit' : 'new'}`"
-      name="description"
-      variant="textarea"
-      :rows="4"
-    />
+        <FormField
+          v-model="form.name"
+          label="Name"
+          id="name"
+          name="name"
+          required
+        />
 
-    <div class="grid grid-cols-2 gap-4">
-      <FormField
-        v-model="form.type"
-        label="Type"
-        :id="`game-form-type-${isEdit ? 'edit' : 'new'}`"
-        name="type"
-        required
-      />
+        <FormField
+          v-model="form.description"
+          label="Description"
+          id="description"
+          name="description"
+          variant="textarea"
+          :rows="4"
+        />
 
-      <FormField
-        v-model="form.status"
-        label="Status"
-        :id="`game-form-status-${isEdit ? 'edit' : 'new'}`"
-        name="status"
-        variant="select"
-        :options="[
-          { value: 'Draft', label: 'Draft' },
-          { value: 'Published', label: 'Published' },
-        ]"
-      />
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <FormField
+            v-model="form.type"
+            label="Type"
+            id="type"
+            name="type"
+            variant="select"
+            :options="GAME_TYPES"
+            required
+          />
+
+          <FormField
+            v-model="form.status"
+            label="Status"
+            id="status"
+            name="status"
+            variant="select"
+            :options="[
+              { value: 'Draft', label: 'Draft' },
+              { value: 'Published', label: 'Published' },
+            ]"
+          />
+        </div>
+      </div>
     </div>
 
     <!-- Images -->
-    <div class="divider">Images</div>
+    <div class="card bg-base-100 shadow-md">
+      <div class="card-body">
+        <h2 class="card-title">Images</h2>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div v-for="field in IMAGE_FIELDS" :key="field" class="flex flex-col gap-2">
-        <label class="label">
-          <span class="label-text">{{ field }}</span>
-        </label>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div v-for="field in IMAGE_FIELDS" :key="field" class="flex flex-col gap-2">
+            <label :for="`file-${field}`" class="label">
+              <span class="label-text">{{ field }}</span>
+            </label>
 
-        <div v-if="imageUrls[field]" class="relative">
-          <img
-            :src="imageUrls[field]"
-            :alt="`${field} preview`"
-            class="w-full h-32 object-cover rounded-lg border border-base-300"
-          />
-          <button
-            type="button"
-            class="btn btn-xs btn-error absolute top-2 right-2"
-            @click="removeImage(field)"
+            <div v-if="imageUrls[field]" class="relative">
+              <img
+                :src="imageUrls[field]"
+                :alt="`${field} preview`"
+                class="w-full h-32 object-cover rounded-lg border border-base-300"
+              />
+              <button
+                type="button"
+                class="btn btn-xs btn-error absolute top-2 right-2"
+                @click="removeImage(field)"
+              >
+                Remove
+              </button>
+            </div>
+
+            <input
+              :id="`file-${field}`"
+              type="file"
+              accept="image/*"
+              :disabled="imageUploading[field]"
+              class="file-input file-input-bordered w-full"
+              @change="onImageChange(field, $event)"
+            />
+            <span v-if="imageUploading[field]" class="text-xs opacity-60 flex items-center gap-1">
+              <span class="loading loading-spinner loading-xs"></span>
+              Uploading...
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Archive -->
+    <div class="card bg-base-100 shadow-md">
+      <div class="card-body">
+        <h2 class="card-title">Archive</h2>
+
+        <div v-if="archiveUrl" class="flex items-center gap-3 p-3 bg-base-200 rounded-lg">
+          <span class="text-sm truncate flex-1">{{ archiveUrl }}</span>
+          <a
+            :href="archiveUrl"
+            target="_blank"
+            rel="noopener"
+            class="btn btn-sm btn-outline"
           >
+            Download
+          </a>
+          <button type="button" class="btn btn-sm btn-error" @click="removeArchive">
             Remove
           </button>
         </div>
 
         <input
+          id="file-archive"
           type="file"
-          accept="image/*"
-          :disabled="imageUploading[field]"
+          accept=".zip"
+          :disabled="archiveUploading"
           class="file-input file-input-bordered w-full"
-          @change="onImageChange(field, $event)"
+          @change="onArchiveChange"
         />
-        <span v-if="imageUploading[field]" class="text-xs opacity-60 flex items-center gap-1">
+        <span v-if="archiveUploading" class="text-xs opacity-60 flex items-center gap-1">
           <span class="loading loading-spinner loading-xs"></span>
-          Uploading...
+          Uploading archive...
         </span>
       </div>
     </div>
 
+    <!-- External IDs -->
+    <div class="card bg-base-100 shadow-md">
+      <div class="card-body">
+        <h2 class="card-title">External IDs</h2>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <FormField
+            v-model="form.rawgId"
+            label="RAWG ID"
+            id="rawgId"
+            name="rawgId"
+            placeholder="e.g. 327"
+          />
+          <FormField
+            v-model="form.steamGridDbId"
+            label="SteamGridDB ID"
+            id="steamGridDbId"
+            name="steamGridDbId"
+            placeholder="e.g. 12345"
+          />
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <FormField
+            v-model="form.steamAppId"
+            label="Steam App ID"
+            id="steamAppId"
+            name="steamAppId"
+            placeholder="e.g. 400"
+          />
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <FormField
+            v-model="form.gamedigType"
+            label="GameDig Type"
+            id="gamedigType"
+            name="gamedigType"
+            placeholder="e.g. minecraft, valve, tf2"
+          />
+          <FormField
+            v-model="form.queryPort"
+            label="Query Port"
+            id="queryPort"
+            name="queryPort"
+            type="number"
+            placeholder="e.g. 25565"
+          />
+        </div>
+      </div>
+    </div>
+
     <!-- Executables -->
-    <div class="divider">Executables</div>
+    <div class="card bg-base-100 shadow-md">
+      <div class="card-body">
+        <h2 class="card-title">Executables</h2>
 
-    <FormField
-      v-model="form.executable"
-      label="Primary Executable"
-      :id="`game-form-executable-${isEdit ? 'edit' : 'new'}`"
-      name="executable"
-      placeholder="e.g. game.exe"
+        <FormField
+          v-model="form.executable"
+          label="Primary Executable"
+          id="executable"
+          name="executable"
+          placeholder="e.g. game.exe"
+        />
+
+        <FormField
+          v-model="form.executables"
+          label="Additional Executables (comma-separated)"
+          id="executables"
+          name="executables"
+          placeholder="e.g. game.exe, launcher.exe, server.exe"
+        />
+
+        <label class="label cursor-pointer justify-start gap-2">
+          <input
+            id="needsKey"
+            name="needsKey"
+            v-model="form.needsKey"
+            type="checkbox"
+            class="checkbox"
+          />
+          <span class="label-text">Requires Key</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Run Scripts -->
+    <RunScripts
+      :install="scripts.install"
+      :uninstall="scripts.uninstall"
+      :play="scripts.play"
+      :stop="scripts.stop"
+      :query="scripts.query"
+      :install-blockly="props.game?.installBlockly"
+      :uninstall-blockly="props.game?.uninstallBlockly"
+      :play-blockly="props.game?.playBlockly"
+      :stop-blockly="props.game?.stopBlockly"
+      :query-blockly="props.game?.queryBlockly"
+      @change="scripts = $event"
+      @update:blockly="blockly = $event"
     />
-
-    <FormField
-      v-model="form.executables"
-      label="Additional Executables (comma-separated)"
-      :id="`game-form-executables-${isEdit ? 'edit' : 'new'}`"
-      name="executables"
-      placeholder="e.g. game.exe, launcher.exe, server.exe"
-    />
-
-    <label class="label cursor-pointer justify-start gap-2">
-      <input
-        :id="`game-form-needs-key-${isEdit ? 'edit' : 'new'}`"
-        name="needsKey"
-        v-model="form.needsKey"
-        type="checkbox"
-        class="checkbox"
-      />
-      <span class="label-text">Requires Key</span>
-    </label>
 
     <!-- Actions -->
-    <div class="flex gap-2 mt-4">
+    <div class="flex gap-2">
       <button type="submit" class="btn btn-primary" :disabled="submitting">
         <span v-if="submitting" class="loading loading-spinner loading-sm"></span>
         {{ isEdit ? 'Save Changes' : 'Create Game' }}

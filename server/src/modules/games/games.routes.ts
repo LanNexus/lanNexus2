@@ -1,0 +1,136 @@
+import type { Request, Response } from 'express';
+import { createAsyncRouter } from '../../shared/utils/async-handler';
+import { validate } from '../../middleware/validate';
+import { authenticate } from '../../middleware/auth';
+import { authorize } from '../../shared/permissions/authorize';
+import { role, ROLES } from '../../shared/permissions';
+import { uploadImage, uploadArchive, handleMulterError } from '../../middleware/upload';
+import { env } from '../../config';
+// env used in /finder/status route below
+import {
+  createGameSchema,
+  updateGameSchema,
+  listGamesSchema,
+  searchImportSchema,
+  getAssetsSchema,
+  importGameSchema,
+} from './games.validation';
+import { gameStatusQuerySchema } from '../query/query.validation';
+import {
+  uploadImages,
+  uploadGameArchive,
+  listGames,
+  getGame,
+  getGameStatus,
+  exportGameController,
+  createGame,
+  updateGame,
+  deleteGame,
+  searchFinderGames,
+  searchSteamGridDb,
+  searchSteamStore,
+  getFinderDetails,
+  getFinderIcon,
+  getFinderAssets,
+  importGameFromFinder,
+} from './games.controller';
+
+export const gamesRouter = createAsyncRouter();
+
+// List & get (public)
+gamesRouter.get('/', validate(listGamesSchema, 'query'), listGames);
+gamesRouter.get('/:id', getGame);
+
+// Game server status query (authenticated — host required, port optional)
+gamesRouter.get('/:id/status', authenticate, validate(gameStatusQuerySchema, 'query'), getGameStatus);
+
+// Write operations (admin only)
+const adminOnly = authorize(role(ROLES.ADMIN));
+
+// Export game as ZIP (admin only)
+gamesRouter.get('/:id/export', authenticate, adminOnly, exportGameController);
+
+gamesRouter.post(
+  '/upload',
+  authenticate,
+  adminOnly,
+  uploadImage.fields([
+    { name: 'icon', maxCount: 1 },
+    { name: 'logo', maxCount: 1 },
+    { name: 'headerImage', maxCount: 1 },
+    { name: 'imageCard', maxCount: 1 },
+    { name: 'heroImage', maxCount: 1 },
+  ]),
+  handleMulterError,
+  uploadImages,
+);
+
+gamesRouter.post(
+  '/upload-archive',
+  authenticate,
+  adminOnly,
+  uploadArchive.single('archive'),
+  handleMulterError,
+  uploadGameArchive,
+);
+
+gamesRouter.post('/', authenticate, adminOnly, validate(createGameSchema), createGame);
+gamesRouter.patch('/:id', authenticate, adminOnly, validate(updateGameSchema), updateGame);
+gamesRouter.delete('/:id', authenticate, adminOnly, deleteGame);
+
+// Game finder config check (public)
+gamesRouter.get('/finder/status', (req, res) => {
+  res.json({
+    rawg: !!env.RAWG_API_KEY,
+    steamgriddb: !!env.STEAMGRIDDB_API_KEY,
+  });
+});
+
+// Game finder search & import (specific routes before parameterized)
+gamesRouter.get(
+  '/finder/search',
+  authenticate,
+  adminOnly,
+  validate(searchImportSchema, 'query'),
+  searchFinderGames,
+);
+gamesRouter.get(
+  '/finder/details/:externalId',
+  authenticate,
+  adminOnly,
+  getFinderDetails,
+);
+gamesRouter.get(
+  '/finder/steamgrid/search',
+  authenticate,
+  adminOnly,
+  validate(searchImportSchema, 'query'),
+  searchSteamGridDb,
+);
+gamesRouter.get(
+  '/finder/steam/search',
+  authenticate,
+  adminOnly,
+  validate(searchImportSchema, 'query'),
+  searchSteamStore,
+);
+gamesRouter.get(
+  '/finder/assets',
+  authenticate,
+  adminOnly,
+  validate(getAssetsSchema, 'query'),
+  getFinderAssets,
+);
+gamesRouter.post(
+  '/finder/import',
+  authenticate,
+  adminOnly,
+  validate(importGameSchema),
+  importGameFromFinder,
+);
+gamesRouter.get(
+  '/finder/:gameId/icon',
+  authenticate,
+  adminOnly,
+  getFinderIcon,
+);

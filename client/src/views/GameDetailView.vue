@@ -1,65 +1,379 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { onMounted, onUnmounted, computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useGamesStore } from '../stores/games';
+import { useAuthStore } from '../stores/auth';
+import { usePlaySessionsStore } from '../stores/play-sessions';
 import { storeToRefs } from 'pinia';
-import GameBadges from '../components/GameBadges.vue';
-import LoadingSpinner from '../components/LoadingSpinner.vue';
+import PageLayout from '../components/PageLayout.vue';
+import GameKeys from '../components/GameKeys.vue';
+import type { PlaySession } from '../api/play-sessions';
+import { getAvatarUrl } from '../api/avatars';
 
 const route = useRoute();
 const router = useRouter();
 const store = useGamesStore();
+const authStore = useAuthStore();
+const sessionsStore = usePlaySessionsStore();
 const { current: game, loading } = storeToRefs(store);
+const { user } = storeToRefs(authStore);
+const { gameSessions } = storeToRefs(sessionsStore);
+
+const isAdmin = computed(() => user.value?.role === 'admin');
+const isAuthenticated = computed(() => !!user.value);
+
+const SCRIPT_TABS = [
+  { key: 'install', label: 'Install' },
+  { key: 'uninstall', label: 'Uninstall' },
+  { key: 'play', label: 'Play' },
+  { key: 'stop', label: 'Stop' },
+  { key: 'query', label: 'Query' },
+] as const;
 
 const id = route.params.id as string;
+const showDeleteModal = ref(false);
+const deleting = ref(false);
+const actionLoading = ref(false);
+const exporting = ref(false);
+const now = ref(Date.now());
+
+let timer: ReturnType<typeof setInterval> | null = null;
+
+const myActiveSession = computed(() => {
+  if (!user.value) return null;
+  return gameSessions.value.find(
+    (s) => s.userId === user.value!.id && !s.endedAt,
+  ) ?? null;
+});
+
+const activeSessions = computed(() =>
+  gameSessions.value.filter((s) => !s.endedAt),
+);
 
 async function handleDelete() {
-  if (!confirm('Delete this game?')) return;
-  await store.deleteGame(id);
-  router.push('/games');
+  deleting.value = true;
+  try {
+    await store.deleteGame(id);
+    router.push('/games');
+  } finally {
+    deleting.value = false;
+    showDeleteModal.value = false;
+  }
 }
 
-onMounted(() => store.fetchGame(id));
+function openDeleteModal() {
+  showDeleteModal.value = true;
+}
+
+async function handleExport() {
+  if (!game.value) return;
+  exporting.value = true;
+  try {
+    await store.exportGame(game.value.id);
+  } finally {
+    exporting.value = false;
+  }
+}
+
+async function handlePlay() {
+  if (!game.value) return;
+  actionLoading.value = true;
+  try {
+    await sessionsStore.startPlaying(game.value.id);
+    await sessionsStore.fetchGameSessions(id);
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function handleStop() {
+  if (!game.value || !myActiveSession.value) return;
+  actionLoading.value = true;
+  try {
+    await sessionsStore.stopPlaying(game.value.id, myActiveSession.value.id);
+    await sessionsStore.fetchGameSessions(id);
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+function avatarSrc(session: PlaySession): string {
+  return getAvatarUrl(session.avatarOptions || { seed: session.userEmail }, 'svg');
+}
+
+function formatDuration(startedAt: string): string {
+  const seconds = Math.floor((now.value - new Date(startedAt).getTime()) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  return `${hours}h ${mins % 60}m`;
+}
+
+onMounted(async () => {
+  await store.fetchGame(id);
+  await sessionsStore.fetchGameSessions(id);
+  timer = setInterval(() => { now.value = Date.now(); }, 5000);
+});
+
+onUnmounted(() => {
+  if (timer) clearInterval(timer);
+});
 </script>
 
 <template>
-  <LoadingSpinner v-if="loading" />
+  <PageLayout :loading="loading">
+    <template v-if="game">
+      <!-- Breadcrumb -->
+      <div class="text-sm opacity-70 mb-4">
+        <router-link to="/games" class="link link-hover">Games</router-link>
+        <span class="mx-1">/</span>
+        <span>{{ game.name }}</span>
+      </div>
 
-  <div v-else-if="game">
-    <div v-if="game.heroImage || game.headerImage" class="mb-6">
-      <img :src="game.heroImage || game.headerImage!" :alt="game.name" class="w-full h-64 object-cover rounded-xl" />
-    </div>
+      <!-- Hero banner with logo overlay -->
+      <div v-if="game.heroImage || game.headerImage || game.logo" class="mb-6 -mt-2 relative h-64 rounded-xl shadow-md overflow-hidden bg-base-300">
+        <!-- Background banner -->
+        <img
+          v-if="game.heroImage || game.headerImage"
+          :src="game.heroImage || game.headerImage!"
+          :alt="game.name"
+          class="absolute inset-0 w-full h-full object-cover"
+        />
+        <!-- Logo overlay, left center -->
+        <div v-if="game.logo" class="absolute inset-y-0 left-0 flex items-center pl-8">
+          <img :src="game.logo" :alt="`${game.name} logo`" class="max-h-40 max-w-xs object-contain drop-shadow-lg" />
+        </div>
+      </div>
 
-    <div class="flex items-start justify-between mb-4">
-      <div>
+      <!-- Title + badges (hidden if hero or logo exists) -->
+      <div v-if="!game.heroImage && !game.logo" class="mb-6">
         <h1 class="text-3xl font-bold">{{ game.name }}</h1>
-        <GameBadges :game="game" />
       </div>
-      <div class="flex gap-2">
-        <router-link :to="`/games/${game.id}/edit`" class="btn btn-sm">Edit</router-link>
-        <button class="btn btn-sm btn-error" @click="handleDelete">Delete</button>
-      </div>
-    </div>
 
-    <p class="opacity-80 whitespace-pre-line mb-6">{{ game.description }}</p>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-      <div class="stats shadow">
-        <div class="stat">
-          <div class="stat-title">Executable</div>
-          <div class="stat-value text-lg">{{ game.executable || '—' }}</div>
+      <!-- Description with box art -->
+      <div class="flex gap-6 mb-6">
+        <div class="bg-base-100 rounded-xl p-6 shadow flex-[2]">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-2">Description</h3>
+          <p class="opacity-80 whitespace-pre-line">{{ game.description || 'No description provided.' }}</p>
+        </div>
+        <div
+          v-if="game.imageCard"
+          class="flex-shrink-0 w-72"
+        >
+          <div class="card bg-base-100 shadow-md overflow-hidden">
+            <img
+              :src="game.imageCard"
+              :alt="`${game.name} card`"
+              class="w-full h-auto"
+            />
+          </div>
         </div>
       </div>
-      <div class="stats shadow">
-        <div class="stat">
-          <div class="stat-title">Executables</div>
-          <div class="stat-value text-sm">{{ game.executables?.join(', ') || '—' }}</div>
+
+      <!-- External IDs -->
+      <div v-if="game.rawgId || game.steamGridDbId || game.steamAppId" class="mb-6">
+        <div class="bg-base-100 rounded-xl p-6 shadow">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">External IDs</h3>
+          <table class="table table-sm">
+            <tbody>
+              <tr v-if="game.rawgId">
+                <td class="font-medium text-sm opacity-60 w-32">RAWG</td>
+                <td class="font-mono text-sm">
+                  <a
+                    :href="`https://rawg.io/games/${game.rawgId}`"
+                    target="_blank"
+                    rel="noopener"
+                    class="link link-hover"
+                  >
+                    {{ game.rawgId }}
+                  </a>
+                </td>
+              </tr>
+              <tr v-if="game.steamGridDbId">
+                <td class="font-medium text-sm opacity-60 w-32">SteamGridDB</td>
+                <td class="font-mono text-sm">
+                  <a
+                    :href="`https://www.steamgriddb.com/game/${game.steamGridDbId}`"
+                    target="_blank"
+                    rel="noopener"
+                    class="link link-hover"
+                  >
+                    {{ game.steamGridDbId }}
+                  </a>
+                </td>
+              </tr>
+              <tr v-if="game.steamAppId">
+                <td class="font-medium text-sm opacity-60 w-32">Steam</td>
+                <td class="font-mono text-sm">
+                  <a
+                    :href="`https://store.steampowered.com/app/${game.steamAppId}`"
+                    target="_blank"
+                    rel="noopener"
+                    class="link link-hover"
+                  >
+                    {{ game.steamAppId }}
+                  </a>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
-    </div>
-  </div>
 
-  <div v-else class="text-center py-12 opacity-60">
-    Game not found.
+      <!-- Details grid -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+        <div class="bg-base-100 rounded-xl p-6 shadow">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Details</h3>
+          <dl class="space-y-2">
+            <div class="flex justify-between">
+              <dt class="opacity-60 text-sm">Type</dt>
+              <dd class="font-medium text-sm">{{ game.type || '—' }}</dd>
+            </div>
+            <div class="flex justify-between">
+              <dt class="opacity-60 text-sm">Status</dt>
+              <dd><span class="badge" :class="game.status === 'Published' ? 'badge-success' : 'badge-ghost'">{{ game.status }}</span></dd>
+            </div>
+            <div class="flex justify-between">
+              <dt class="opacity-60 text-sm">Key Required</dt>
+              <dd><span v-if="game.needsKey" class="badge badge-warning">Yes</span><span v-else class="opacity-60 text-sm">No</span></dd>
+            </div>
+            <div v-if="game.archive" class="flex justify-between">
+              <dt class="opacity-60 text-sm">Archive</dt>
+              <dd><a :href="game.archive" target="_blank" rel="noopener" class="link link-hover text-sm">Download</a></dd>
+            </div>
+            <div v-if="game.gamedigType" class="flex justify-between">
+              <dt class="opacity-60 text-sm">GameDig Type</dt>
+              <dd class="font-mono text-sm">{{ game.gamedigType }}</dd>
+            </div>
+            <div v-if="game.queryPort" class="flex justify-between">
+              <dt class="opacity-60 text-sm">Query Port</dt>
+              <dd class="font-mono text-sm">{{ game.queryPort }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="bg-base-100 rounded-xl p-6 shadow">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Executables</h3>
+          <dl class="space-y-2">
+            <div>
+              <dt class="opacity-60 text-sm">Primary</dt>
+              <dd class="font-mono text-sm mt-1">{{ game.executable || '—' }}</dd>
+            </div>
+            <div v-if="game.executables?.length">
+              <dt class="opacity-60 text-sm mt-2">All</dt>
+              <dd class="font-mono text-sm mt-1 space-y-1">
+                <div v-for="exe in game.executables" :key="exe">{{ exe }}</div>
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+
+      <!-- Run Scripts -->
+      <div
+        v-if="game.install || game.uninstall || game.play || game.stop || game.query"
+        class="mb-6"
+      >
+        <div class="bg-base-100 rounded-xl p-6 shadow">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Run Scripts</h3>
+          <div class="space-y-3">
+            <div v-for="tab in SCRIPT_TABS" :key="tab.key">
+              <div v-if="game[tab.key]" class="border border-base-300 rounded-lg overflow-hidden">
+                <div class="flex items-center justify-between px-4 py-2 bg-base-200 border-b border-base-300">
+                  <span class="text-sm font-medium">{{ tab.label }}</span>
+                  <span class="text-xs opacity-50">{{ tab.key }}.js</span>
+                </div>
+                <pre class="p-4 text-sm font-mono overflow-x-auto bg-base-100 max-h-64"><code>{{ game[tab.key] }}</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Currently Playing -->
+      <div v-if="activeSessions.length > 0" class="mb-6">
+        <div class="bg-base-100 rounded-xl p-6 shadow">
+          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">
+            Currently Playing ({{ activeSessions.length }})
+          </h3>
+          <div class="flex flex-wrap gap-3">
+            <div
+              v-for="session in activeSessions"
+              :key="session.id"
+              class="flex items-center gap-2 bg-base-200 rounded-lg px-3 py-2"
+            >
+              <div class="w-8 h-8 rounded-lg overflow-hidden bg-base-300 flex-shrink-0">
+                <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail" class="w-full h-full object-cover" />
+              </div>
+              <div class="flex items-center gap-2">
+                <span
+                  v-if="session.gameIcon"
+                  class="w-5 h-5 rounded overflow-hidden bg-base-300 flex-shrink-0"
+                >
+                  <img :src="session.gameIcon" :alt="session.gameName" class="w-full h-full object-cover" />
+                </span>
+                <span class="text-sm font-medium">{{ session.userName || session.userEmail }}</span>
+                <span class="text-xs opacity-50 ml-2">{{ formatDuration(session.startedAt) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Play / Stop + Admin Actions -->
+      <div class="flex gap-2 mt-8 pt-6 border-t border-base-300">
+        <template v-if="isAuthenticated">
+          <button
+            v-if="myActiveSession"
+            class="btn btn-sm btn-outline"
+            :disabled="actionLoading"
+            @click="handleStop"
+          >
+            <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
+            Stop Playing
+          </button>
+          <button
+            v-else
+            class="btn btn-sm btn-primary"
+            :disabled="actionLoading"
+            @click="handlePlay"
+          >
+            <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
+            Play
+          </button>
+        </template>
+        <template v-if="isAdmin">
+          <button class="btn btn-sm btn-outline" :disabled="exporting" @click="handleExport">
+            <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
+            Export
+          </button>
+          <router-link :to="`/games/${game.id}/edit`" class="btn btn-sm">Edit</router-link>
+          <button class="btn btn-sm btn-outline btn-error" @click="openDeleteModal">Delete</button>
+        </template>
+      </div>
+
+      <!-- Keys section (only for key-requiring games) -->
+      <GameKeys v-if="game.needsKey" :game-id="game.id" />
+    </template>
+
+    <div v-else class="text-center py-12 opacity-60">
+      Game not found.
+    </div>
+  </PageLayout>
+
+  <!-- Delete confirmation modal -->
+  <div v-if="showDeleteModal" class="modal modal-open">
+    <div class="modal-box">
+      <h3 class="font-bold text-lg">Delete Game</h3>
+      <p class="py-4">Are you sure you want to delete <strong>{{ game?.name }}</strong>? This action cannot be undone.</p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" @click="showDeleteModal = false" :disabled="deleting">Cancel</button>
+        <button class="btn btn-error" @click="handleDelete" :disabled="deleting">
+          <span v-if="deleting" class="loading loading-spinner loading-sm"></span>
+          Delete
+        </button>
+      </div>
+    </div>
   </div>
 </template>

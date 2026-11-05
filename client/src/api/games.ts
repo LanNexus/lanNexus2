@@ -2,6 +2,9 @@ import { api } from './axios';
 
 export interface Game {
   id: string;
+  steamGridDbId: string | null;
+  steamAppId: string | null;
+  rawgId: string | null;
   name: string;
   description: string | null;
   icon: string | null;
@@ -14,8 +17,68 @@ export interface Game {
   needsKey: boolean;
   executable: string | null;
   executables: string[];
+  archive: string | null;
+  // Set when this game was imported from a remote repository
+  sourceRepoId: number | null;
+  sourceGameId: string | null;
+  gamedigType: string | null;
+  queryPort: number | null;
+  // Run scripts — JavaScript source executed by the Agent
+  install: string | null;
+  uninstall: string | null;
+  play: string | null;
+  stop: string | null;
+  query: string | null;
+  // Blockly workspace JSON for visual editing
+  installBlockly: Record<string, unknown> | null;
+  uninstallBlockly: Record<string, unknown> | null;
+  playBlockly: Record<string, unknown> | null;
+  stopBlockly: Record<string, unknown> | null;
+  queryBlockly: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
+}
+
+// Game finder types (RAWG + SteamGridDB)
+export interface FinderGame {
+  externalId: string;
+  name: string;
+  description: string | null;
+  genres: string[];
+  platforms: string[];
+  releaseDate: string | null;
+  rating: number | null;
+  thumbnail: string | null;
+  provider: string;
+}
+
+export interface FinderAsset {
+  id: number;
+  url: string;
+  thumb: string;
+  score: number;
+  style: string;
+}
+
+export interface FinderAssets {
+  grids: FinderAsset[];
+  heroes: FinderAsset[];
+  logos: FinderAsset[];
+  icons: FinderAsset[];
+}
+
+export interface SteamMatch {
+  id: string;
+  name: string;
+  metascore: string | null;
+  image: string | null;
+  platforms: string[];
+}
+
+export interface FinderGameDetails extends FinderGame {
+  screenshots: string[];
+  steamAppId: string | null;
+  onSteam: boolean;
 }
 
 export interface PaginationMeta {
@@ -36,6 +99,31 @@ export interface ListGamesParams {
   search?: string;
   type?: string;
   status?: string;
+}
+
+// Game key types
+export interface GameKey {
+  id: number;
+  key: string;
+  claimedBy: number | null;
+  claimedByName: string | null;
+  claimedAt: string | null;
+  createdAt: string;
+}
+
+export interface ClaimedKeyInfo {
+  id: number;
+  key: string;
+  claimedAt: string | null;
+}
+
+export interface UserKeyStatus {
+  claimedKey: ClaimedKeyInfo | null;
+  availableCount: number;
+}
+
+export interface AdminKeyList {
+  keys: GameKey[];
 }
 
 export async function listGames(params?: ListGamesParams) {
@@ -71,4 +159,127 @@ export async function uploadGameImages(files: Record<string, File>) {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
   return data;
+}
+
+export async function uploadGameArchive(file: File) {
+  const formData = new FormData();
+  formData.append('archive', file);
+  const { data } = await api.post<{ archive: string }>('/games/upload-archive', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return data.archive;
+}
+
+export async function exportGame(id: string): Promise<Blob> {
+  const { data } = await api.get<Blob>(`/games/${id}/export`, {
+    responseType: 'blob',
+  });
+  return data;
+}
+
+// Game finder status
+export async function getFinderStatus() {
+  const { data } = await api.get<{ rawg: boolean; steamgriddb: boolean }>('/games/finder/status');
+  return data;
+}
+
+// Game finder search (RAWG)
+export async function searchFinder(search: string) {
+  const { data } = await api.get<{ items: FinderGame[] }>(
+    '/games/finder/search',
+    { params: { search } },
+  );
+  return data.items;
+}
+
+export async function getFinderIcon(gameId: string) {
+  const { data } = await api.get<{ icon: string | null }>(
+    `/games/finder/${gameId}/icon`,
+  );
+  return data.icon;
+}
+
+// Get full game details from RAWG (description, steam ID)
+export async function getFinderDetails(externalId: string) {
+  const { data } = await api.get<FinderGameDetails>(`/games/finder/details/${externalId}`);
+  return data;
+}
+
+// Steam Store search (for Steam App ID)
+export async function searchSteamStore(search: string) {
+  const { data } = await api.get<{ items: SteamMatch[] }>(
+    '/games/finder/steam/search',
+    { params: { search } },
+  );
+  return data.items;
+}
+export async function searchSteamGridDb(search: string) {
+  const { data } = await api.get<{ items: FinderGame[] }>(
+    '/games/finder/steamgrid/search',
+    { params: { search } },
+  );
+  return data.items;
+}
+
+// Game finder assets (SteamGridDB)
+export async function getFinderAssets(gameId: string) {
+  const { data } = await api.get<FinderAssets>('/games/finder/assets', {
+    params: { gameId },
+  });
+  return data;
+}
+
+export async function importFromFinder(payload: {
+  rawgId: string;
+  sgdbId: string;
+  steamAppId?: string;
+  assets?: { grid?: number; hero?: number; logo?: number; icon?: number };
+  overrides?: { name?: string; description?: string; type?: string; status?: string };
+}) {
+  const { data } = await api.post<Game>('/games/finder/import', payload);
+  return data;
+}
+
+// Game keys API
+export async function listKeys(gameId: string): Promise<AdminKeyList | UserKeyStatus> {
+  const { data } = await api.get<AdminKeyList | UserKeyStatus>(`/games/${gameId}/keys`);
+  return data;
+}
+
+export async function addKey(gameId: string, key: string): Promise<GameKey> {
+  const { data } = await api.post<GameKey>(`/games/${gameId}/keys`, { key });
+  return data;
+}
+
+export async function claimKey(gameId: string): Promise<GameKey> {
+  const { data } = await api.post<GameKey>(`/games/${gameId}/keys/claim`);
+  return data;
+}
+
+export async function deleteKey(gameId: string, keyId: number): Promise<void> {
+  await api.delete(`/games/${gameId}/keys/${keyId}`);
+}
+
+export async function assignKey(gameId: string, keyId: number, userId: number): Promise<GameKey> {
+  const { data } = await api.post<GameKey>(`/games/${gameId}/keys/${keyId}/assign`, { userId });
+  return data;
+}
+
+export async function unassignKey(gameId: string, keyId: number): Promise<GameKey> {
+  const { data } = await api.post<GameKey>(`/games/${gameId}/keys/${keyId}/unassign`);
+  return data;
+}
+
+// Admin: list users for dropdown
+export interface AdminUserOption {
+  id: number;
+  email: string;
+  displayName: string | null;
+}
+
+export async function listUsers(params?: { search?: string; perPage?: number }) {
+  const { data } = await api.get<{ items: AdminUserOption[] }>('/admin/users', {
+    params: { perPage: 100, ...params },
+  });
+  return data.items;
 }

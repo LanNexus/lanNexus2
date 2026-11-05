@@ -1,0 +1,104 @@
+import { z } from 'zod';
+import type { NewGame } from '../../../db/schema';
+
+const imageFieldSchema = z.string().max(2000).nullable().optional();
+// MySQL TEXT holds 65,535 bytes; at 4 bytes per utf8mb4 character that caps
+// out near 16,383 characters. Stay safely below it so a valid manifest never
+// fails at insert time with "Data too long for column".
+const textFieldSchema = z.string().max(16_000).nullable().optional();
+const scriptFieldSchema = textFieldSchema;
+
+/**
+ * The manifest produced by lanNexus2's export endpoint. Mirrors the repo
+ * service's validation but tightens lengths to fit the local games table.
+ * `.passthrough()` keeps unknown future fields from breaking imports.
+ */
+export const repoManifestSchema = z
+  .object({
+    id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+    name: z.string().min(1).max(255),
+    type: z.string().min(1).max(50),
+    status: z.string().max(50).optional(),
+    description: textFieldSchema,
+    needsKey: z.boolean().optional(),
+    icon: imageFieldSchema,
+    logo: imageFieldSchema,
+    headerImage: imageFieldSchema,
+    imageCard: imageFieldSchema,
+    heroImage: imageFieldSchema,
+    executable: z.string().max(255).nullable().optional(),
+    executables: z.array(z.string().max(255)).nullable().optional(),
+    steamAppId: z.string().max(50).nullable().optional(),
+    rawgId: z.string().max(50).nullable().optional(),
+    steamGridDbId: z.string().max(50).nullable().optional(),
+    archive: z.string().max(2000).nullable().optional(),
+    gamedigType: z.string().max(64).nullable().optional(),
+    queryPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
+    install: scriptFieldSchema,
+    uninstall: scriptFieldSchema,
+    play: scriptFieldSchema,
+    stop: scriptFieldSchema,
+    query: scriptFieldSchema,
+    installBlockly: z.record(z.unknown()).nullable().optional(),
+    uninstallBlockly: z.record(z.unknown()).nullable().optional(),
+    playBlockly: z.record(z.unknown()).nullable().optional(),
+    stopBlockly: z.record(z.unknown()).nullable().optional(),
+    queryBlockly: z.record(z.unknown()).nullable().optional(),
+  })
+  .passthrough();
+
+export type RepoManifest = z.infer<typeof repoManifestSchema>;
+
+export interface ExtractedMaps {
+  images: Map<string, string>;
+  archives: Map<string, string>;
+}
+
+/**
+ * Map a validated remote manifest plus extracted files to a new local game row.
+ * The remote id is deliberately dropped: every import is a fresh local copy.
+ */
+export function buildGameInsert(
+  manifest: RepoManifest,
+  extracted: ExtractedMaps,
+  source: { repoId: number; newId: string },
+): NewGame {
+  const resolveImage = (value: string | null | undefined): string | null => {
+    if (!value) return null;
+    return extracted.images.get(value) ?? null;
+  };
+
+  return {
+    id: source.newId,
+    sourceRepoId: source.repoId,
+    sourceGameId: manifest.id,
+    name: manifest.name,
+    description: manifest.description ?? null,
+    type: manifest.type,
+    status: manifest.status || 'Draft',
+    needsKey: manifest.needsKey ?? false,
+    executable: manifest.executable ?? null,
+    executables: manifest.executables ?? null,
+    icon: resolveImage(manifest.icon),
+    logo: resolveImage(manifest.logo),
+    headerImage: resolveImage(manifest.headerImage),
+    imageCard: resolveImage(manifest.imageCard),
+    heroImage: resolveImage(manifest.heroImage),
+    archive: manifest.archive ? (extracted.archives.get(manifest.archive) ?? null) : null,
+    steamAppId: manifest.steamAppId ?? null,
+    rawgId: manifest.rawgId ?? null,
+    steamGridDbId: manifest.steamGridDbId ?? null,
+    gamedigType: manifest.gamedigType ?? null,
+    queryPort: manifest.queryPort ?? null,
+    install: manifest.install ?? null,
+    uninstall: manifest.uninstall ?? null,
+    play: manifest.play ?? null,
+    stop: manifest.stop ?? null,
+    query: manifest.query ?? null,
+    installBlockly: manifest.installBlockly ?? null,
+    uninstallBlockly: manifest.uninstallBlockly ?? null,
+    playBlockly: manifest.playBlockly ?? null,
+    stopBlockly: manifest.stopBlockly ?? null,
+    queryBlockly: manifest.queryBlockly ?? null,
+  };
+}

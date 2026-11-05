@@ -2,7 +2,7 @@
 
 > **Version**: 1.5
 > **Status**: Approved for implementation
-> **Stack**: Bun + Express + Drizzle ORM + Zod + MySQL + TypeScript (ESM)
+> **Stack**: Bun + Express + Drizzle ORM + Zod + SQLite + TypeScript (ESM)
 
 ---
 
@@ -164,15 +164,13 @@ lanNexus2/
 | Package | Version (latest) | Purpose |
 |---------|-------------------|---------|
 | `express` | ^4.21 | HTTP framework. Mature middleware ecosystem. |
-| `drizzle-orm` | ^0.38 | Type-safe ORM with MySQL support. |
-| `mysql2` | ^3.11 | MySQL driver (peer dependency of drizzle-orm/mysql2). |
+| `drizzle-orm` | ^0.38 | Type-safe ORM with SQLite support via `bun:sqlite`. |
 | `zod` | ^3.24 | Runtime validation — requests, env vars, config. |
 | `@oslojs/encoding` | ^1.1 | Session ID generation (Base32 encoding). |
 | `@oslojs/crypto` | ^1.0 | SHA-256 hashing for token hashing. |
 | `arctic` | ^3.0 | OAuth 2.0 client (for future Google/GitHub login). |
 | `cors` | ^2.8 | CORS middleware for cross-origin requests. |
 | `helmet` | ^8.0 | Security headers middleware. |
-| `dotenv` | ^16.4 | Loads `.env` files (handles multiline secrets). |
 
 ### Dev Dependencies
 
@@ -190,7 +188,7 @@ lanNexus2/
 - **Drizzle ORM over Prisma**: Lighter, closer to SQL, better TypeScript inference, no generated client to manage, migration control is explicit.
 - **Self-rolled sessions over Lucia**: Lucia v3 was deprecated March 2025 with no security patches. The author now recommends implementing sessions yourself — the code is simple (~100 lines). We use Oslo (same author, still maintained) for crypto primitives and Bun's built-in Argon2id for password hashing. This gives us full control, zero vendor risk, and patterns that are proven by Lucia's own migration guides.
 - **`arctic` for future OAuth**: Same ecosystem as Oslo, maintained by Lucia's author. When we add Google/GitHub login later, it's a drop-in.
-- **`dotenv`**: Bun has `Bun.env` and `--env-file`, but `dotenv` handles multiline values (e.g., RSA private keys) more reliably.
+- **SQLite via `bun:sqlite` over MySQL**: The database is a single file managed by the runtime — no separate server process, no connection pool, no container. WAL mode plus `busy_timeout` handles concurrent readers, and migrations apply at startup.
 
 ---
 
@@ -205,11 +203,7 @@ PORT=3000
 API_PREFIX=/api/v1
 
 # Database
-DATABASE_HOST=localhost
-DATABASE_PORT=3306
-DATABASE_USER=root
-DATABASE_PASSWORD=
-DATABASE_NAME=lanNexus2
+DATABASE_PATH=./data/lannexus2.db
 
 # Auth (session cookies — no secrets needed in env)
 
@@ -224,20 +218,20 @@ LOG_LEVEL=debug
 
 ```typescript
 import { z } from 'zod';
-import 'dotenv/config';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
 
-  DATABASE_HOST: z.string().min(1),
-  DATABASE_PORT: z.coerce.number().int().positive().default(3306),
-  DATABASE_USER: z.string().min(1),
-  DATABASE_PASSWORD: z.string().optional().default(''),
-  DATABASE_NAME: z.string().min(1),
+  // SQLite database file. Relative paths resolve against the server/ directory.
+  // The special value ':memory:' is passed through untouched.
+  DATABASE_PATH: z.string().min(1).default('./data/lannexus2.db'),
 
-  CORS_ORIGIN: z.string().url().or(z.literal('*')).default('*'),
+  // Canonical public URL. FRONTEND_URL, CORS_ORIGIN and DISCORD_REDIRECT_URI
+  // are derived from it when they are not set explicitly.
+  APP_URL: z.string().url().optional(),
+  CORS_ORIGIN: z.string().url().or(z.literal('*')).optional(),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -264,7 +258,7 @@ export { env } from './env';
 1. **Validate at startup, fail fast** — If env vars are missing or invalid, the process exits immediately with a clear error. No silent misconfigurations.
 2. **`Object.freeze()`** — Prevents accidental mutation of config at runtime.
 3. **`safeParse` not `parse`** — Gives structured Zod error output instead of throwing, so we can print all invalid fields at once.
-4. **`dotenv/config` import** — Side-effect import loads `.env` before any other code runs. Bun's native `Bun.env` works too, but dotenv handles edge cases better.
+4. **Bun auto-loads `.env`** — Bun reads `.env` before any other code runs, so no `dotenv` import is needed.
 5. **`NODE_ENV=test`** — Allows test-specific behavior (e.g., use a separate test database).
 
 ---
@@ -274,23 +268,43 @@ export { env } from './env';
 ### Connection Setup — `src/db/client.ts`
 
 ```typescript
-import { drizzle } from 'drizzle-orm/mysql2';
-import mysql from 'mysql2/promise';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { Database } from 'bun:sqlite';
+import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
 import { env } from '../config';
 import * as schema from './schema';
 
-const pool = mysql.createPool({
-  host: env.DATABASE_HOST,
-  port: env.DATABASE_PORT,
-  user: env.DATABASE_USER,
-  password: env.DATABASE_PASSWORD,
-  database: env.DATABASE_NAME,
-  connectionLimit: 10,
-  waitForConnections: true,
-});
+// The database stores password hashes, session tokens, and OAuth tokens, so
+// create files with owner-only permissions.
+process.umask(0o077);
 
-export const db = drizzle(pool, { schema, mode: 'default' });
+const isMemory = env.DATABASE_PATH === ':memory:';
+
+if (!isMemory) {
+  mkdirSync(path.dirname(env.DATABASE_PATH), { recursive: true });
+  chmodSync(path.dirname(env.DATABASE_PATH), 0o700);
+}
+
+const sqlite = new Database(env.DATABASE_PATH);
+
+if (!isMemory) chmodSync(env.DATABASE_PATH, 0o600);
+
+sqlite.run('PRAGMA journal_mode = WAL;');
+sqlite.run('PRAGMA foreign_keys = ON;');
+sqlite.run('PRAGMA synchronous = NORMAL;');
+sqlite.run('PRAGMA busy_timeout = 5000;');
+
+export const db = drizzle(sqlite, { schema });
 export type DB = typeof db;
+
+// Apply pending migrations on startup so a fresh checkout only needs
+// `bun run dev`. The generated migrations ship with the source.
+const migrationsFolder = path.join(import.meta.dir, 'migrations');
+if (existsSync(migrationsFolder)) {
+  migrate(db, { migrationsFolder });
+}
 ```
 
 ### Schema Organization
@@ -299,17 +313,17 @@ export type DB = typeof db;
 
 **`src/db/schema/users.ts`**:
 ```typescript
-import { mysqlTable, varchar, timestamp, int } from 'drizzle-orm/mysql-core';
+import { sqliteTable, integer, text } from 'drizzle-orm/sqlite-core';
 import type { Role } from '@/shared/permissions';
 
-export const users = mysqlTable('users', {
-  id: int('id').autoincrement().primaryKey(),
-  email: varchar('email', { length: 255 }).notNull().unique(),
-  passwordHash: varchar('password_hash', { length: 255 }).notNull(),
-  displayName: varchar('display_name', { length: 100 }),
-  role: varchar('role', { length: 20 }).notNull().default('user'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow().onUpdateNow(),
+export const users = sqliteTable('users', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  displayName: text('display_name'),
+  role: text('role').notNull().default('user'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
 });
 
 export type User = typeof users.$inferSelect;
@@ -318,12 +332,12 @@ export type NewUser = typeof users.$inferInsert;
 
 **`src/db/schema/sessions.ts`**:
 ```typescript
-import { mysqlTable, varchar, timestamp } from 'drizzle-orm/mysql-core';
+import { sqliteTable, integer, text } from 'drizzle-orm/sqlite-core';
 
-export const sessions = mysqlTable('sessions', {
-  id: varchar('id', { length: 255 }).primaryKey(),
-  userId: int('user_id').notNull(),
-  expiresAt: timestamp('expires_at').notNull(),
+export const sessions = sqliteTable('sessions', {
+  id: text('id').primaryKey(),
+  userId: integer('user_id').notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
 });
 
 export type Session = typeof sessions.$inferSelect;
@@ -346,13 +360,9 @@ import { defineConfig } from 'drizzle-kit';
 export default defineConfig({
   schema: './src/db/schema',
   out: './src/db/migrations',
-  dialect: 'mysql',
+  dialect: 'sqlite',
   dbCredentials: {
-    host: process.env.DATABASE_HOST ?? 'localhost',
-    port: Number(process.env.DATABASE_PORT ?? 3306),
-    user: process.env.DATABASE_USER ?? 'root',
-    password: process.env.DATABASE_PASSWORD ?? '',
-    database: process.env.DATABASE_NAME ?? 'lanNexus2',
+    url: process.env.DATABASE_PATH ?? './data/lannexus2.db',
   },
   verbose: true,
   strict: true,
@@ -361,14 +371,15 @@ export default defineConfig({
 
 ### Migration Strategy
 
-1. **Generate**: `drizzle-kit generate` — creates SQL files in `src/db/migrations/`.
-2. **Apply**: `drizzle-kit migrate` — runs pending migrations against the database.
+1. **Generate**: `bun run db:generate` — creates SQL files in `src/db/migrations/`.
+2. **Apply**: `bun run db:migrate` — runs pending migrations against the database.
 3. **Workflow**:
-   - After editing schema → run `drizzle-kit generate --name descriptive_name`
+   - After editing schema → run `bun run db:generate`
    - Commit the generated SQL
-   - On deploy → run `drizzle-kit migrate`
+   - On deploy → run `bun run db:migrate`
 4. **Never edit generated SQL by hand** — always regenerate from schema.
-5. **`drizzle-kit push`** is available for rapid prototyping but should not be used in production.
+5. Migrations are also applied automatically at server startup (`src/db/client.ts`).
+6. **`drizzle-kit push` and `drizzle-kit studio` do not work with `bun:sqlite`** — they are not available.
 
 ---
 
@@ -700,18 +711,18 @@ export async function register(req: Request, res: Response, next: NextFunction) 
 
     const passwordHash = await hashPassword(input.password);
 
-    const [result] = await db.insert(users).values({
+    const [user] = await db.insert(users).values({
       email: input.email,
       passwordHash,
       displayName: input.displayName ?? null,
-    });
+    }).returning({ id: users.id });
 
-    const { token } = await createSession(result.insertId);
+    const { token } = await createSession(user.id);
 
     res.setHeader('Set-Cookie', createSessionCookie(token));
     res.status(201).json({
       success: true,
-      data: { id: result.insertId, email: input.email, displayName: input.displayName ?? null },
+      data: { id: user.id, email: input.email, displayName: input.displayName ?? null },
     });
   } catch (err) {
     next(err);
@@ -1492,11 +1503,8 @@ bun run src/server.ts
   "scripts": {
     "dev": "bun --hot run src/server.ts",
     "start": "bun run src/server.ts",
-    "build": "bun build src/server.ts --target bun --outfile dist/server.js",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio",
+    "db:migrate": "bun run src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   }
@@ -1717,7 +1725,7 @@ src/
 |------|------|------|
 | **Unit** | Permission functions, utilities, error classes | `bun test` with mocked db |
 | **Integration** | Routes -> Controller -> DB (mocked or test DB) | `bun test` + Bun fetch |
-| **E2E** | Full stack against real test database | Future: spin up MySQL test container |
+| **E2E** | Full stack against real test database | Future: run against a temporary SQLite file |
 
 ### Example Unit Test
 
@@ -1800,9 +1808,9 @@ describe('canEditPost', () => {
 
 ### Test Database
 
-- Use a separate database: `lanNexus2_test`.
-- In test setup: run migrations against test DB, seed if needed, truncate between tests.
-- Set `NODE_ENV=test` and `DATABASE_NAME=lanNexus2_test`.
+- Use a separate database file: `./data/test.db`.
+- In test setup: run migrations against the test DB, seed if needed, truncate between tests.
+- Set `NODE_ENV=test` and `DATABASE_PATH=./data/test.db`.
 
 ### Coverage Goal
 

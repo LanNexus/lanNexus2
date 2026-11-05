@@ -1,0 +1,118 @@
+import { z } from 'zod';
+import path from 'node:path';
+
+// Optional env vars may be set to an empty string in .env. Treat those as
+// absent so derived defaults can take over.
+const optionalUrl = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().url().optional(),
+);
+
+const optionalOrigin = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().url().or(z.literal('*')).optional(),
+);
+
+const optionalNumber = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.coerce.number().int().positive().optional(),
+);
+
+const optionalBoolean = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value === true || value === 'true' || value === '1'),
+  z.boolean().optional(),
+);
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().positive().default(3000),
+  API_PREFIX: z.string().startsWith('/').default('/api/v1'),
+
+  // SQLite database file. Relative paths are resolved against the server/
+  // directory so the process works regardless of the current working
+  // directory. The special value ':memory:' is passed through untouched.
+  DATABASE_PATH: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().min(1).default('./data/lannexus2.db'),
+  ),
+
+  // Canonical public URL. FRONTEND_URL, CORS_ORIGIN and DISCORD_REDIRECT_URI
+  // are derived from it when they are not set explicitly.
+  APP_URL: optionalUrl,
+  CORS_ORIGIN: optionalOrigin,
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+  // Discord OAuth
+  DISCORD_CLIENT_ID: z.string().min(1).optional(),
+  DISCORD_CLIENT_SECRET: z.string().min(1).optional(),
+  DISCORD_REDIRECT_URI: optionalUrl,
+  FRONTEND_URL: optionalUrl,
+
+  STEAMGRIDDB_API_KEY: z.string().min(1).optional(),
+  RAWG_API_KEY: z.string().min(1).optional(),
+  IGDB_CLIENT_ID: z.string().min(1).optional(),
+  IGDB_CLIENT_SECRET: z.string().min(1).optional(),
+  IGDB_HTTP_TIMEOUT_MS: optionalNumber.default(15000),
+
+  DICEBEAR_LOGO_URL: z.string().url().optional(),
+
+  // Remote repo imports
+  REPO_HTTP_TIMEOUT_MS: optionalNumber.default(15000),
+  REPO_IMPORT_TIMEOUT_MS: optionalNumber.default(1800000),
+  REPO_IMPORT_MAX_BYTES: optionalNumber.default(21474836480),
+  REPO_IMPORT_MAX_ENTRY_BYTES: optionalNumber.default(5368709120),
+  REPO_IMPORT_MAX_TOTAL_BYTES: optionalNumber.default(21474836480),
+  REPO_IMPORT_MAX_ENTRIES: optionalNumber.default(1000),
+  REPO_SSRF_DENY_PRIVATE: optionalBoolean.default(false),
+
+  // GameDig server status queries
+  GAMEDIG_TIMEOUT_MS: optionalNumber.default(15000),
+  GAMEDIG_CACHE_TTL_MS: optionalNumber.default(10000),
+});
+
+const parsed = envSchema.safeParse(process.env);
+
+if (!parsed.success) {
+  console.error('Invalid environment variables:');
+  console.error(parsed.error.flatten().fieldErrors);
+  process.exit(1);
+}
+
+const data = parsed.data;
+
+/** The server/ directory. All relative paths are resolved against this. */
+export const APP_ROOT = path.resolve(import.meta.dir, '..', '..');
+
+const databasePath =
+  data.DATABASE_PATH === ':memory:'
+    ? ':memory:'
+    : path.isAbsolute(data.DATABASE_PATH)
+      ? data.DATABASE_PATH
+      : path.resolve(APP_ROOT, data.DATABASE_PATH);
+
+/** Return `base` with its port replaced and an optional path set. */
+function withPort(base: string, port: number, path = ''): string {
+  const url = new URL(base);
+  url.port = String(port);
+  url.pathname = path;
+  url.search = '';
+  url.hash = '';
+  return url.toString().replace(/\/+$/, '');
+}
+
+const appUrl = data.APP_URL ?? 'http://localhost:5173';
+
+export const env = Object.freeze({
+  ...data,
+  DATABASE_PATH: databasePath,
+  APP_URL: appUrl,
+  FRONTEND_URL: data.FRONTEND_URL ?? appUrl,
+  CORS_ORIGIN: data.CORS_ORIGIN ?? (data.APP_URL ? appUrl : '*'),
+  DISCORD_REDIRECT_URI:
+    data.DISCORD_REDIRECT_URI ?? withPort(appUrl, 3000, '/api/v1/auth/discord/callback'),
+});
+export type Env = typeof env;
+
+export const discordOAuthEnabled = Boolean(
+  env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET && env.DISCORD_REDIRECT_URI,
+);

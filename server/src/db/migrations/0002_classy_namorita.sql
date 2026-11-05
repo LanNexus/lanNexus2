@@ -1,0 +1,1 @@
+ALTER TABLE `games` ADD `igdb_id` text;

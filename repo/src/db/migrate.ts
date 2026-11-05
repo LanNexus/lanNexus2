@@ -1,0 +1,27 @@
+import type { Database } from 'bun:sqlite';
+import { CREATE_GAMES_TABLE, CREATE_INDEXES } from './schema';
+
+const MIGRATIONS: Array<{ version: number; sql: string[] }> = [
+  { version: 1, sql: [CREATE_GAMES_TABLE, ...CREATE_INDEXES] },
+];
+
+/**
+ * Minimal forward-only migration runner. The database is disposable (it can be
+ * rebuilt by scanning the zips directory), so migrations are intentionally low
+ * stakes; CREATE ... IF NOT EXISTS keeps v1 idempotent.
+ */
+export function migrate(db: Database): void {
+  const row = db.query('PRAGMA user_version').get() as { user_version: number } | undefined;
+  const current = row?.user_version ?? 0;
+
+  for (const migration of MIGRATIONS) {
+    if (current >= migration.version) continue;
+    const apply = db.transaction(() => {
+      for (const statement of migration.sql) {
+        db.run(statement);
+      }
+      db.run(`PRAGMA user_version = ${migration.version}`);
+    });
+    apply();
+  }
+}

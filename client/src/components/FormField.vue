@@ -12,11 +12,13 @@ withDefaults(
     id?: string;
     name?: string;
     options?: { value: string; label: string }[];
+    error?: string;
   }>(),
   {
     type: 'text',
     required: false,
     variant: 'input',
+    error: undefined,
   }
 );
 
@@ -31,7 +33,7 @@ function onInput(event: Event) {
 </script>
 
 <template>
-  <label class="form-control">
+  <label class="form-control" :class="{ 'form-control-error': error }">
     <span class="label-text">{{ label }}</span>
     <textarea
       v-if="variant === 'textarea'"
@@ -42,6 +44,7 @@ function onInput(event: Event) {
       :placeholder="placeholder"
       :rows="rows"
       class="textarea textarea-bordered"
+      :class="{ 'textarea-error': error }"
       @input="onInput"
     />
     <select
@@ -51,6 +54,7 @@ function onInput(event: Event) {
       :value="modelValue"
       :required="required"
       class="select select-bordered"
+      :class="{ 'select-error': error }"
       @change="onInput"
     >
       <option v-for="opt in (options || [])" :key="opt.value" :value="opt.value">
@@ -67,7 +71,9 @@ function onInput(event: Event) {
       :placeholder="placeholder"
       :autocomplete="autocomplete"
       class="input input-bordered"
+      :class="{ 'input-error': error }"
       @input="onInput"
     />
+    <span v-if="error" class="label-text-alt text-error text-sm mt-1">{{ error }}</span>
   </label>
 </template>

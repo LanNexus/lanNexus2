@@ -1,0 +1,69 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import path from 'node:path';
+import { APP_ROOT, env } from './config';
+import { requestLogger } from './middleware/request-logger';
+import { errorHandler } from './middleware/error';
+import { authRouter } from './modules/auth/auth.routes';
+import { keysRouter } from './modules/keys/keys.routes';
+import { gamesRouter } from './modules/games/games.routes';
+import { adminRouter } from './modules/admin/admin.routes';
+import { avatarsRouter } from './modules/avatars/avatars.routes';
+import { playSessionsRouter } from './modules/play-sessions/play-sessions.routes';
+import { activitiesRouter } from './modules/activities/activities.routes';
+import { eventsRouter } from './modules/events/events.routes';
+import { eventMembersRouter } from './modules/event-members/event-members.routes';
+import { oauthRouter } from './modules/oauth/oauth.routes';
+import { agentsRouter } from './modules/agents/agents.routes';
+import { reposRouter } from './modules/repos/repos.routes';
+import { queryRouter } from './modules/query/query.routes';
+
+export function createApp() {
+  const app = express();
+
+  // Security
+  app.use(helmet());
+  app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
+
+  // Body parsing
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+  // Logging
+  app.use(requestLogger);
+
+  // Health check
+  app.get('/health', (_req, res) => {
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+
+  // Static file serving for uploads. The archive-specific mount must come
+  // first: Express uses the first matching handler, so mounting the generic
+  // /uploads handler above it would bypass the forced-download headers.
+  app.use('/uploads/games/archives', express.static(path.join(APP_ROOT, 'public', 'uploads', 'games', 'archives'), {
+    setHeaders: (res) => res.setHeader('Content-Disposition', 'attachment'),
+  }));
+  app.use('/uploads', express.static(path.join(APP_ROOT, 'public', 'uploads')));
+
+  // Routes
+  app.use(env.API_PREFIX, authRouter);
+  app.use(`${env.API_PREFIX}/games`, keysRouter);
+  app.use(`${env.API_PREFIX}/games`, gamesRouter);
+  app.use(`${env.API_PREFIX}/admin`, adminRouter);
+  app.use(`${env.API_PREFIX}/avatars`, avatarsRouter);
+  app.use(`${env.API_PREFIX}/games`, playSessionsRouter);
+  app.use(env.API_PREFIX, playSessionsRouter);
+  app.use(`${env.API_PREFIX}/activities`, activitiesRouter);
+  app.use(`${env.API_PREFIX}/events`, eventsRouter);
+  app.use(`${env.API_PREFIX}/event-members`, eventMembersRouter);
+  app.use(`${env.API_PREFIX}/agents`, agentsRouter);
+  app.use(`${env.API_PREFIX}/repos`, reposRouter);
+  app.use(`${env.API_PREFIX}/query`, queryRouter);
+  app.use(env.API_PREFIX, oauthRouter);
+
+  // Error handler (must be last)
+  app.use(errorHandler);
+
+  return app;
+}

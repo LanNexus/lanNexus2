@@ -3,8 +3,8 @@ import { ref, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useGamesStore } from '../stores/games';
 import { storeToRefs } from 'pinia';
+import PageLayout from '../components/PageLayout.vue';
 import GameForm from '../components/GameForm.vue';
-import LoadingSpinner from '../components/LoadingSpinner.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -38,21 +38,25 @@ onMounted(async () => {
 </script>
 
 <template>
-  <LoadingSpinner v-if="loading" />
+  <PageLayout :loading="loading">
+    <template v-if="game" #title>Edit Game: {{ game.name }}</template>
+    <template v-else #title>Edit Game</template>
 
-  <div v-else-if="game">
-    <h1 class="text-2xl font-bold mb-6">Edit Game: {{ game.name }}</h1>
+    <template v-if="game" #actions>
+      <router-link :to="`/games/${game.id}`" class="btn btn-ghost">Cancel</router-link>
+    </template>
 
     <GameForm
+      v-if="game"
       :game="game"
       :submitting="submitting"
       :error="error"
       @submit="handleSubmit"
       @cancel="handleCancel"
     />
-  </div>
 
-  <div v-else class="text-center py-12 opacity-60">
-    Game not found.
-  </div>
+    <div v-else class="text-center py-12 opacity-60">
+      Game not found.
+    </div>
+  </PageLayout>
 </template>

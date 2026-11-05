@@ -1,0 +1,91 @@
+import { z } from 'zod';
+
+const IMAGE_FIELDS = ['icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
+
+// Accepts absolute URLs or relative paths (e.g. /uploads/games/abc.jpg)
+const imageUrlSchema = z.union([
+  z.string().url(),
+  z.string().regex(/^\/uploads\/games\/[a-zA-Z0-9._-]+$/),
+]);
+
+// Accepts only local archive paths (e.g. /uploads/games/archives/abc.zip)
+const archiveUrlSchema = z.string().regex(/^\/uploads\/games\/archives\/[a-zA-Z0-9_-]+\.zip$/);
+
+export const createGameSchema = z.object({
+  name: z.string().min(1).max(255),
+  description: z.string().max(5000).optional(),
+  icon: imageUrlSchema.optional(),
+  logo: imageUrlSchema.optional(),
+  headerImage: imageUrlSchema.optional(),
+  imageCard: imageUrlSchema.optional(),
+  heroImage: imageUrlSchema.optional(),
+  type: z.string().min(1).max(50),
+  status: z.string().min(1).max(50).optional(),
+  needsKey: z.boolean().optional(),
+  executable: z.string().min(1).max(255).optional(),
+  executables: z.array(z.string().min(1).max(255)).optional(),
+  steamGridDbId: z.string().max(50).optional(),
+  steamAppId: z.string().max(50).optional(),
+  rawgId: z.string().max(50).optional(),
+  // GameDig protocol type for server status queries
+  gamedigType: z.string().min(1).max(64).optional(),
+  queryPort: z.coerce.number().int().min(1).max(65535).optional(),
+  // Run scripts — JavaScript source strings executed by the Agent
+  install: z.string().max(100_000).optional(),
+  uninstall: z.string().max(100_000).optional(),
+  play: z.string().max(100_000).optional(),
+  stop: z.string().max(100_000).optional(),
+  query: z.string().max(100_000).optional(),
+  // Blockly workspace JSON for visual editing
+  installBlockly: z.record(z.unknown()).optional(),
+  uninstallBlockly: z.record(z.unknown()).optional(),
+  playBlockly: z.record(z.unknown()).optional(),
+  stopBlockly: z.record(z.unknown()).optional(),
+  queryBlockly: z.record(z.unknown()).optional(),
+  // Archive (zip file path, e.g. /uploads/games/archives/abc.zip)
+  archive: archiveUrlSchema.optional(),
+});
+
+export const updateGameSchema = createGameSchema.partial();
+
+export const listGamesSchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  perPage: z.coerce.number().int().positive().max(100).optional(),
+  search: z.string().max(255).optional(),
+  type: z.string().max(50).optional(),
+  status: z.string().max(50).optional(),
+});
+
+export type CreateGameInput = z.infer<typeof createGameSchema>;
+export type UpdateGameInput = z.infer<typeof updateGameSchema>;
+export type ListGamesQuery = z.infer<typeof listGamesSchema>;
+
+// Game finder (multi-provider import)
+export const searchImportSchema = z.object({
+  search: z.string().min(1).max(255),
+});
+export type SearchImportQuery = z.infer<typeof searchImportSchema>;
+
+export const getAssetsSchema = z.object({
+  gameId: z.string().min(1),
+});
+export type GetAssetsQuery = z.infer<typeof getAssetsSchema>;
+
+export const importGameSchema = z.object({
+  rawgId: z.string().min(1),
+  sgdbId: z.string().min(1),
+  steamAppId: z.string().min(1).max(50).optional(),
+  assets: z.object({
+    grid: z.number().int().positive().optional(),
+    hero: z.number().int().positive().optional(),
+    logo: z.number().int().positive().optional(),
+    icon: z.number().int().positive().optional(),
+  }).optional(),
+  overrides: z.object({
+    name: z.string().min(1).max(255).optional(),
+    description: z.string().max(5000).optional(),
+    type: z.string().min(1).max(50).optional(),
+    status: z.string().min(1).max(50).optional(),
+  }).optional(),
+});
+export type ImportGameInput = z.infer<typeof importGameSchema>;

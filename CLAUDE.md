@@ -14,9 +14,9 @@
 - `createAsyncRouter()` is required for all route files — never use plain `express.Router()`
 - Handlers `return` data (auto-serialized to JSON) — never call `res.json()` manually
 - **Throw** domain errors — don't catch them in controllers; the global error handler does that
-- Use `@/` path aliases for all `src/` imports (see AGENTS.md for the full list)
+- Use `@/` path aliases for all `server/src/` imports (see AGENTS.md for the full list)
 - Zod schemas define both validation and types via `z.infer<>` — never duplicate types
 
 ## Adding Features
 
-Follow the module pattern in AGENTS.md. Every new feature gets a folder under `src/modules/<name>/` with routes, controller, validation, and resource files.
+Follow the module pattern in AGENTS.md. Every new feature gets a folder under `server/src/modules/<name>/` with routes, controller, validation, and resource files.

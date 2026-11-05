@@ -4,5 +4,6 @@ dist/
 .env.local
 *.log
 coverage/
-drizzle/meta/_journal.json
+data/
+server/public/uploads/
 .opencode/

@@ -7,7 +7,29 @@
  * - The `component` and `name` fields feed directly into the router.
  */
 
+import type { Component } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
+import {
+  Home,
+  LogIn,
+  Gamepad2,
+  Search,
+  Plus,
+  Pencil,
+  Eye,
+  CircleUser,
+  Users,
+  UserPlus,
+  Meh,
+  Radio,
+  Activity,
+  Calendar,
+  LayoutDashboard,
+  PartyPopper,
+  Server,
+  HardDriveDownload,
+  Shield,
+} from 'lucide-vue-next';
 import HomeView from '../views/HomeView.vue';
 
 export interface NavItem {
@@ -15,27 +37,92 @@ export interface NavItem {
   path: string;
   /** Route name (for programmatic navigation) */
   name: string;
-  /** Lazy-loaded component (eager for HomeView) */
-  component: RouteRecordRaw['component'];
+  /** Lazy-loaded component (eager for HomeView). Omitted for dropdown groups. */
+  component?: RouteRecordRaw['component'];
   /** Display label for navbar */
   label: string;
   /** Whether to show this item in the left navbar links */
   nav: boolean;
+  /** Lucide icon component */
+  icon: Component;
+  /** Only show for admin users (visually separated in navbar) */
+  admin?: boolean;
+  /** Open this link in a new tab instead of SPA navigation */
+  newTab?: boolean;
+  /** Pin this nav item to the right side of the desktop navbar */
+  align?: 'left' | 'right';
+  /** Show only the icon in the navbar, hiding the label */
+  iconOnly?: boolean;
+  /**
+   * Child items rendered as a dropdown. A group owns its children and does not
+   * produce a route of its own (its `path`/`component` are ignored by buildRoutes).
+   */
+  children?: NavItem[];
 }
 
-export const navItems: NavItem[] = [
-  { path: '/', name: 'home', component: HomeView, label: 'Home', nav: false },
-  { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), label: 'Login', nav: false },
-  { path: '/games', name: 'games', component: () => import('../views/GamesView.vue'), label: 'Games', nav: true },
-  { path: '/games/:id', name: 'game-detail', component: () => import('../views/GameDetailView.vue'), label: '', nav: false },
-  { path: '/games/new', name: 'game-create', component: () => import('../views/GameCreateView.vue'), label: '', nav: false },
-  { path: '/games/:id/edit', name: 'game-edit', component: () => import('../views/GameEditView.vue'), label: '', nav: false },
-  { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('../views/NotFoundView.vue'), label: '', nav: false },
+/**
+ * Admin pages, shown as children of the single "Admin" navbar dropdown.
+ * Kept here (rather than scattered in navItems) so the four admin routes stay
+ * grouped in one place while remaining real routes via recursive flattening.
+ */
+const adminPages: NavItem[] = [
+  { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', nav: false, icon: HardDriveDownload, admin: true },
+  { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', nav: false, icon: Server, admin: true },
+  { path: '/users', name: 'admin', component: () => import('../views/AdminView.vue'), label: 'Users', nav: false, icon: Users, admin: true },
+  { path: '/ws-events', name: 'admin-ws-events', component: () => import('../views/AdminWsEventsView.vue'), label: 'WS Events', nav: false, icon: Radio, admin: true },
 ];
 
-/** Build Vue Router routes from the nav items (excludes navbar-only metadata) */
+export const navItems: NavItem[] = [
+  { path: '/', name: 'home', component: HomeView, label: 'Home', nav: false, icon: Home },
+  { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), label: 'Login', nav: false, icon: LogIn },
+  { path: '/games', name: 'games', component: () => import('../views/GamesView.vue'), label: 'Games', nav: true, icon: Gamepad2 },
+  { path: '/games/add', name: 'game-add', component: () => import('../views/FindGameView.vue'), label: '', nav: false, icon: Search },
+  { path: '/games/new', name: 'game-create', component: () => import('../views/GameCreateView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/games/:id/edit', name: 'game-edit', component: () => import('../views/GameEditView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/games/:id', name: 'game-detail', component: () => import('../views/GameDetailView.vue'), label: '', nav: false, icon: Eye },
+  {
+    path: '',
+    name: 'admin-menu',
+    label: 'Admin',
+    nav: true,
+    icon: Shield,
+    admin: true,
+    children: adminPages,
+  },
+  { path: '/repos/new', name: 'repo-create', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/repos/:id/edit', name: 'repo-edit', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/repos/:id/games', name: 'repo-games', component: () => import('../views/RepoGamesView.vue'), label: '', nav: false, icon: Eye },
+  { path: '/agents/new', name: 'agent-create', component: () => import('../views/AgentFormView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/agents/:id/edit', name: 'agent-edit', component: () => import('../views/AgentFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/agents/:id', name: 'agent-detail', component: () => import('../views/AgentDetailView.vue'), label: '', nav: false, icon: Eye },
+  { path: '/accounts', name: 'accounts', component: () => import('../views/AccountView.vue'), label: 'Account', nav: false, icon: CircleUser },
+  { path: '/users/new', name: 'admin-user-create', component: () => import('../views/AdminCreateUserView.vue'), label: '', nav: false, icon: UserPlus },
+  { path: '/users/:id/edit', name: 'admin-user-edit', component: () => import('../views/AdminEditUserView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/sessions', name: 'sessions', component: () => import('../views/SessionsView.vue'), label: 'Sessions', nav: true, icon: Activity },
+  { path: '/events', name: 'events', component: () => import('../views/EventsView.vue'), label: 'Events', nav: true, icon: PartyPopper },
+  { path: '/events/new', name: 'event-create', component: () => import('../views/EventFormView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/events/:id/edit', name: 'event-edit', component: () => import('../views/EventFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/events/:id', name: 'event-detail', component: () => import('../views/EventDetailView.vue'), label: '', nav: false, icon: Eye },
+  { path: '/activities', name: 'activities', component: () => import('../views/ActivitiesView.vue'), label: 'Activities', nav: true, icon: Calendar },
+  { path: '/activities/new', name: 'activity-create', component: () => import('../views/ActivityCreateView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/activities/:id/edit', name: 'activity-edit', component: () => import('../views/ActivityEditView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), label: 'Dashboard', nav: true, icon: LayoutDashboard, newTab: true, align: 'right', iconOnly: true },
+  { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('../views/NotFoundView.vue'), label: '', nav: false, icon: Meh },
+];
+
+/** Recursively flatten nested nav items; groups are replaced by their children. */
+function flattenNavItems(items: NavItem[]): NavItem[] {
+  return items.flatMap((item) =>
+    item.children ? flattenNavItems(item.children) : [item],
+  );
+}
+
+/**
+ * Build Vue Router routes from the nav items.
+ * Groups (items with children) never produce a route; leaf children do.
+ */
 export function buildRoutes(): RouteRecordRaw[] {
-  return navItems.map(({ path, name, component }) => ({
+  return flattenNavItems(navItems).map(({ path, name, component }) => ({
     path,
     name,
     component,

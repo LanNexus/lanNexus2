@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { computed, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import { useAuthStore } from './stores/auth';
 import { storeToRefs } from 'pinia';
 import AppNavbar from './components/AppNavbar.vue';
@@ -7,17 +8,22 @@ import LoadingSpinner from './components/LoadingSpinner.vue';
 
 const auth = useAuthStore();
 const { user, loading } = storeToRefs(auth);
+const route = useRoute();
+
+const isDashboard = computed(() => route.path === '/dashboard');
 
 onMounted(auth.loadUser);
 </script>
 
 <template>
-  <div class="min-h-screen bg-base-200">
-    <AppNavbar />
+  <div class="min-h-screen bg-base-200" :class="{ 'h-screen overflow-hidden': isDashboard }">
+    <AppNavbar v-if="!isDashboard" />
 
-    <main class="container mx-auto p-4">
+    <main v-if="!isDashboard" class="container mx-auto px-6 py-8 max-w-5xl">
       <LoadingSpinner v-if="loading" />
-      <router-view v-else />
+      <router-view v-show="!loading" />
     </main>
+
+    <router-view v-if="isDashboard" v-show="!loading" />
   </div>
 </template>

@@ -1,0 +1,48 @@
+import { Resource } from '../../shared/resources/resource';
+import type { Game } from '../../db/schema';
+
+/**
+ * Serializes a game for API responses.
+ * Maps DB snake_case columns to camelCase fields.
+ * Image paths are returned as full URLs.
+ */
+export class GameResource extends Resource<Game> {
+  toArray() {
+    return {
+      id: this.data.id,
+      steamGridDbId: this.data.steamGridDbId,
+      steamAppId: this.data.steamAppId,
+      rawgId: this.data.rawgId,
+      igdbId: this.data.igdbId,
+      sourceRepoId: this.data.sourceRepoId,
+      sourceGameId: this.data.sourceGameId,
+      name: this.data.name,
+      description: this.data.description,
+      icon: this.data.icon,
+      logo: this.data.logo,
+      headerImage: this.data.headerImage,
+      imageCard: this.data.imageCard,
+      heroImage: this.data.heroImage,
+      type: this.data.type,
+      status: this.data.status,
+      needsKey: this.data.needsKey,
+      executable: this.data.executable,
+      executables: this.data.executables ?? [],
+      archive: this.data.archive,
+      gamedigType: this.data.gamedigType,
+      queryPort: this.data.queryPort,
+      install: this.data.install,
+      uninstall: this.data.uninstall,
+      play: this.data.play,
+      stop: this.data.stop,
+      query: this.data.query,
+      installBlockly: this.data.installBlockly,
+      uninstallBlockly: this.data.uninstallBlockly,
+      playBlockly: this.data.playBlockly,
+      stopBlockly: this.data.stopBlockly,
+      queryBlockly: this.data.queryBlockly,
+      createdAt: this.data.createdAt,
+      updatedAt: this.data.updatedAt,
+    };
+  }
+}
