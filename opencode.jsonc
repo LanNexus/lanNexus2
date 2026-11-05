@@ -11,10 +11,6 @@
       "vite-vue": {
         "type": "remote",
         "url": "http://localhost:5173/__mcp/sse"
-      },
-      "mysql": {
-        "type": "local",
-        "command": ["/home/sam/projects/lanNexus2/.opencode/scripts/mysql-mcp.sh"]
       }
     }
   }

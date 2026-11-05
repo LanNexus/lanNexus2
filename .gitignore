@@ -7,3 +7,5 @@ coverage/
 data/
 server/public/uploads/
 .opencode/
+tmp/
+*.zip
