@@ -14,7 +14,9 @@ import {
   searchImportSchema,
   getAssetsSchema,
   importGameSchema,
+  finderDetailsSchema,
 } from './games.validation';
+import { getProviderStatus } from './finder/finder.service';
 import { gameStatusQuerySchema } from '../query/query.validation';
 import {
   uploadImages,
@@ -30,6 +32,7 @@ import {
   searchSteamGridDb,
   searchSteamStore,
   getFinderDetails,
+  getFinderDetailsByProvider,
   getFinderIcon,
   getFinderAssets,
   importGameFromFinder,
@@ -39,6 +42,12 @@ export const gamesRouter = createAsyncRouter();
 
 // List & get (public)
 gamesRouter.get('/', validate(listGamesSchema, 'query'), listGames);
+
+// Game finder config check (public) — must be registered before /:id routes
+gamesRouter.get('/finder/status', (req, res) => {
+  res.json(getProviderStatus());
+});
+
 gamesRouter.get('/:id', getGame);
 
 // Game server status query (authenticated — host required, port optional)
@@ -78,14 +87,6 @@ gamesRouter.post('/', authenticate, adminOnly, validate(createGameSchema), creat
 gamesRouter.patch('/:id', authenticate, adminOnly, validate(updateGameSchema), updateGame);
 gamesRouter.delete('/:id', authenticate, adminOnly, deleteGame);
 
-// Game finder config check (public)
-gamesRouter.get('/finder/status', (req, res) => {
-  res.json({
-    rawg: !!env.RAWG_API_KEY,
-    steamgriddb: !!env.STEAMGRIDDB_API_KEY,
-  });
-});
-
 // Game finder search & import (specific routes before parameterized)
 gamesRouter.get(
   '/finder/search',
@@ -93,6 +94,13 @@ gamesRouter.get(
   adminOnly,
   validate(searchImportSchema, 'query'),
   searchFinderGames,
+);
+gamesRouter.get(
+  '/finder/details/:provider/:externalId',
+  authenticate,
+  adminOnly,
+  validate(finderDetailsSchema, 'params'),
+  getFinderDetailsByProvider,
 );
 gamesRouter.get(
   '/finder/details/:externalId',

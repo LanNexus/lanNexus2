@@ -156,6 +156,7 @@ export async function createGame(req: Request) {
     steamGridDbId: input.steamGridDbId ?? null,
     steamAppId: input.steamAppId ?? null,
     rawgId: input.rawgId ?? null,
+    igdbId: input.igdbId ?? null,
     name: input.name,
     description: input.description ?? null,
     icon: input.icon ?? null,
@@ -246,9 +247,17 @@ export async function searchSteamStore(req: Request) {
   return searchSteamStoreByName(query);
 }
 
+/** Get details from a specific provider (rawg or igdb). */
+export async function getFinderDetailsByProvider(req: Request) {
+  const provider = String(req.params.provider) as Parameters<typeof finderGetDetailsService>[0];
+  const externalId = String(req.params.externalId);
+  return finderGetDetailsService(provider, externalId);
+}
+
+/** Backward-compatible RAWG-only details route. */
 export async function getFinderDetails(req: Request) {
   const externalId = String(req.params.externalId);
-  return finderGetDetailsService(externalId);
+  return finderGetDetailsService('rawg', externalId);
 }
 
 export async function getFinderIcon(req: Request) {

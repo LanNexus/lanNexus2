@@ -27,6 +27,7 @@ export const createGameSchema = z.object({
   steamGridDbId: z.string().max(50).optional(),
   steamAppId: z.string().max(50).optional(),
   rawgId: z.string().max(50).optional(),
+  igdbId: z.string().max(50).optional(),
   // GameDig protocol type for server status queries
   gamedigType: z.string().min(1).max(64).optional(),
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
@@ -71,21 +72,33 @@ export const getAssetsSchema = z.object({
 });
 export type GetAssetsQuery = z.infer<typeof getAssetsSchema>;
 
-export const importGameSchema = z.object({
-  rawgId: z.string().min(1),
-  sgdbId: z.string().min(1),
-  steamAppId: z.string().min(1).max(50).optional(),
-  assets: z.object({
-    grid: z.number().int().positive().optional(),
-    hero: z.number().int().positive().optional(),
-    logo: z.number().int().positive().optional(),
-    icon: z.number().int().positive().optional(),
-  }).optional(),
-  overrides: z.object({
-    name: z.string().min(1).max(255).optional(),
-    description: z.string().max(5000).optional(),
-    type: z.string().min(1).max(50).optional(),
-    status: z.string().min(1).max(50).optional(),
-  }).optional(),
-});
+export const importGameSchema = z
+  .object({
+    rawgId: z.string().max(50).optional(),
+    igdbId: z.string().max(50).optional(),
+    sgdbId: z.string().max(50).optional(),
+    steamAppId: z.string().min(1).max(50).optional(),
+    assets: z.object({
+      grid: z.number().int().positive().optional(),
+      hero: z.number().int().positive().optional(),
+      logo: z.number().int().positive().optional(),
+      icon: z.number().int().positive().optional(),
+    }).optional(),
+    overrides: z.object({
+      name: z.string().min(1).max(255).optional(),
+      description: z.string().max(5000).optional(),
+      type: z.string().min(1).max(50).optional(),
+      status: z.string().min(1).max(50).optional(),
+    }).optional(),
+  })
+  .refine((input) => Boolean(input.rawgId || input.igdbId), {
+    message: 'Either rawgId or igdbId is required',
+    path: ['rawgId'],
+  });
 export type ImportGameInput = z.infer<typeof importGameSchema>;
+
+export const finderDetailsSchema = z.object({
+  provider: z.enum(['rawg', 'igdb']),
+  externalId: z.string().min(1).max(50),
+});
+export type FinderDetailsParams = z.infer<typeof finderDetailsSchema>;
