@@ -1,4 +1,4 @@
-import { Resource } from '../../shared/resources/resource';
+import { Resource } from '@/shared/resources/resource';
 import type { NormalizedStatus } from './gamedig.service';
 
 export class GameStatusResource extends Resource<NormalizedStatus> {

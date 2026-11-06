@@ -296,12 +296,14 @@ The callback redirects to the frontend with query params on failure:
 
 ## Remote Repo Imports
 
-The main server can register remote lanNexus2 repo APIs, browse their games, and import one as a full local copy (metadata, images, nested game archive). Every endpoint requires an authenticated **admin** session, and the browser never talks to the remote repo directly — the server proxies game lists, details, and images.
+The main server can register remote lanNexus2 repo APIs, browse their games, import one as a full local copy (metadata, images, nested game archive), and upload local games to or remove them from a repo. Every endpoint requires an authenticated **admin** session, and the browser never talks to the remote repo directly — the server proxies game lists, details, and images.
 
 ### Module layout (`server/src/modules/repos/`)
 
 ```
 repos.routes.ts / repos.controller.ts / repos.validation.ts / repos.resource.ts
+remote-aggregate.ts        # fetch every game from every repo (paging, caps, partial failures)
+proxy.service.ts          # export a local game and upload/remove it on a repo (bearer auth)
 importer/
   ├── remote-fetch.ts      # safeFetch, health checks, image URL rewriting
   ├── zip-extract.ts       # yauzl streaming extraction of images/ and archive/
@@ -316,12 +318,15 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/repos` | Paginated list; supports `search` |
-| `POST` | `/api/v1/repos` | Register `{ name, baseUrl }` |
+| `POST` | `/api/v1/repos` | Register `{ name, baseUrl, authToken? }` |
+| `GET` | `/api/v1/repos/games` | Aggregated, paginated list of every game from every repo (paging per repo, 5000 cap, 60s deadline, per-repo status); registered before `/:id` |
 | `GET` | `/api/v1/repos/:id` | Single repo |
-| `PATCH` | `/api/v1/repos/:id` | Update name/baseUrl |
+| `PATCH` | `/api/v1/repos/:id` | Update name/baseUrl/authToken (omit `authToken` to keep it, `null` to clear) |
 | `DELETE` | `/api/v1/repos/:id` | Delete repo (imported games keep their provenance columns) |
 | `GET` | `/api/v1/repos/:id/health` | Probe remote `/health`; never throws on network failure |
 | `GET` | `/api/v1/repos/:id/games` | Forward page/perPage/search/type/status to the remote repo; rewrite image URLs to the local proxy |
+| `POST` | `/api/v1/repos/:id/games/upload` | Upload a local game to the repo; body `{ gameId }`; returns the remote game detail; registered before `/:id/games/:gameId` |
+| `DELETE` | `/api/v1/repos/:id/games/:gameId` | Remove a game from the repo |
 | `GET` | `/api/v1/repos/:id/games/:gameId` | Remote game detail |
 | `GET` | `/api/v1/repos/:id/games/:gameId/images/:file` | Admin-only image proxy |
 | `POST` | `/api/v1/repos/:id/games/:gameId/import` | Import a full local copy; returns the new `GameResource` |
@@ -343,9 +348,16 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | `id` | int autoincrement PK | |
 | `name` | varchar(255) | Indexed |
 | `base_url` | varchar(500) unique | Root URL of the remote repo service |
+| `auth_token` | varchar(512) nullable | Bearer token the server sends for repo writes; never returned by the API |
 | `created_at` / `updated_at` | timestamp | Standard |
 
 `games.source_repo_id` (int) and `games.source_game_id` (varchar(64)) record where an imported game came from. There is deliberately no foreign key, so deleting a repo does not mutate imported game history; index `games_source_idx` covers lookups. `GameResource` exposes both fields.
+
+### Per-repo auth token
+
+- `repos.auth_token` stores the bearer token the server presents to the repo for writes. It is nullable: when it is null the repo must be open (no `REPO_AUTH_TOKEN` set on the repo service), and upload/remove fail with `BadRequestError` if no token is stored.
+- The token is write-only through the API: `RepoResource` exposes `hasAuthToken: boolean` and never serializes the raw token. On update, omitting `authToken` keeps it and `null` clears it.
+- `proxy.service.ts` sends it as `Authorization: Bearer <token>` for upload/remove. A `401`/`403` maps to `BadRequestError` ("Repository rejected the auth token") rather than echoing the upstream response.
 
 ### Environment variables (`server/src/config/env.ts`)
 
@@ -354,6 +366,8 @@ All are optional:
 | Variable | Default | Description |
 |---|---|---|
 | `REPO_HTTP_TIMEOUT_MS` | 15000 | Timeout for list/detail/image/health requests |
+| `REPO_UPLOAD_TIMEOUT_MS` | 1800000 | Timeout for uploading a local game to a repo |
+| `REPO_UPLOAD_MAX_BYTES` | 536870912 | Max combined size of a local game's files for upload |
 | `REPO_IMPORT_TIMEOUT_MS` | 1800000 | Timeout for the archive download |
 | `REPO_IMPORT_MAX_BYTES` | 21474836480 | Max size of the downloaded export zip |
 | `REPO_IMPORT_MAX_ENTRY_BYTES` | 5368709120 | Max decompressed size of a single zip entry |
@@ -368,7 +382,88 @@ All of these are read from the process environment / `server/.env`; the defaults
 1. **Imports always create a new game** — Every import generates a fresh UUID. There is no update-in-place or dedup path; importing the same remote game twice yields two local copies.
 2. **No foreign key on provenance columns** — `source_repo_id`/`source_game_id` are plain columns, so repo deletion leaves imported games untouched.
 3. **Image URLs are rewritten locally** — Remote `icon`/`logo`/etc. become `/api/v1/repos/:id/games/:gameId/images/:file` proxy URLs, so browsers never depend on the remote hostname (e.g. an internal service name) resolving.
-4. **`safeFetch` follows redirects manually** — Each hop re-validates the host when `REPO_SSRF_DENY_PRIVATE` is true; max 3 redirects.
+4. **`safeFetch` follows redirects manually** — Each hop re-validates the host when `REPO_SSRF_DENY_PRIVATE` is true; max 3 redirects. It accepts method/body/headers and never follows a cross-origin redirect when an `authorization` header is present, so a repo cannot replay the token to an untrusted host.
+
+## Game Finder
+
+The game finder searches external game databases (RAWG, IGDB, SteamGridDB) for metadata and artwork to import games. All finder routes require an authenticated **admin** session. Providers are optional — one with no API key is skipped, and search degrades gracefully when a provider fails.
+
+### Module layout (`server/src/modules/games/finder/`)
+
+```
+finder.service.ts   # provider registry, circuit breaker, search/import orchestration
+types.ts            # FinderGame, FinderGameDetails, GameFinderProvider
+merge.ts            # merge/dedupe/rank pure functions
+providers/
+  ├── rawg.ts          # RAWG search and details
+  ├── igdb.ts          # IGDB search and details (Twitch OAuth2 client credentials)
+  ├── steamgriddb.ts   # SteamGridDB search and artwork
+  └── steam.ts         # Steam Store name to App ID lookup
+```
+
+The provider registry in `finder.service.ts` maps names to implementations: `rawg`, `igdb`, and `steamgriddb`. `SEARCH_PROVIDERS` lists the metadata providers queried during search (`rawg`, `igdb`) in priority order.
+
+### Routes (`server/src/modules/games/games.routes.ts`)
+
+Mounted at `${API_PREFIX}/games`. All finder routes use `authenticate` + `authorize(role(ROLES.ADMIN))`, except `/finder/status`.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/games/finder/status` | Public. Returns which providers are configured (`{ rawg: true, igdb: false, steamgriddb: true }`) |
+| `GET` | `/api/v1/games/finder/search` | Search all configured metadata providers; merged and ranked |
+| `GET` | `/api/v1/games/finder/details/:provider/:externalId` | Details from a specific provider (`rawg` or `igdb`) |
+| `GET` | `/api/v1/games/finder/details/:externalId` | Legacy RAWG-only details (numeric RAWG ID) |
+| `GET` | `/api/v1/games/finder/steamgrid/search` | SteamGridDB search by name |
+| `GET` | `/api/v1/games/finder/steam/search` | Steam Store search by name |
+| `GET` | `/api/v1/games/finder/assets` | SteamGridDB artwork for a game ID |
+| `POST` | `/api/v1/games/finder/import` | Import a game using provider metadata and artwork |
+| `GET` | `/api/v1/games/finder/:gameId/icon` | SteamGridDB icon for a game ID |
+
+### Search and merging
+
+`GET /games/finder/search` queries every configured metadata provider in parallel with `Promise.allSettled`, so one provider failing does not fail the whole search. Results are merged and deduped by `merge.ts`:
+
+1. Match by Steam App ID first.
+2. Otherwise match by normalized name, but only when release dates are compatible (both missing or equal) so distinct games that share a title are not collapsed.
+3. Rank by name relevance, then provider priority (RAWG before IGDB), then rating, then alphabetical. Results are capped at 10.
+
+If every queried provider fails, the endpoint returns `502 BadGatewayError`; a partial failure only logs a warning. A provider returning an empty result is not treated as a failure.
+
+### Import flow (`POST /games/finder/import`)
+
+The body requires `rawgId` or `igdbId` (at least one) and accepts optional `sgdbId`, `steamAppId`, `assets` (selected artwork IDs), and an `overrides` object containing any field from `createGameSchema` except the provider IDs (`rawgId`, `igdbId`, `steamGridDbId`, `steamAppId`).
+
+1. Reject duplicate imports by checking `games.rawgId` and `games.igdbId`.
+2. Fetch details from RAWG when available, falling back to IGDB.
+3. Download selected (or top) SteamGridDB artwork when `sgdbId` is present and the provider is configured. Artwork failures do not block the import.
+4. Apply user overrides, insert the `games` row with a new UUID, and broadcast `game:created`.
+5. On any failure, delete partially downloaded artwork.
+
+### Circuit breaker
+
+`finder.service.ts` keeps in-process circuit state per provider. After **2 consecutive failures** a provider is skipped for **60 seconds**. `getFinderDetails` fails fast with `BadGatewayError` while a provider is on cooldown. If every provider is on cooldown, search performs a half-open probe of one provider so a cooldown never permanently blocks recovery. Circuit state resets on restart.
+
+### Environment variables (`server/src/config/env.ts`)
+
+All are optional. A provider is only usable when its key(s) are present.
+
+| Variable | Default | Description |
+|---|---|---|
+| `RAWG_API_KEY` | — | RAWG API key (https://rawg.io/apidocs) |
+| `STEAMGRIDDB_API_KEY` | — | SteamGridDB API key (https://www.steamgriddb.com) |
+| `IGDB_CLIENT_ID` | — | Twitch application client ID; enables IGDB finder metadata |
+| `IGDB_CLIENT_SECRET` | — | Twitch application client secret |
+| `IGDB_HTTP_TIMEOUT_MS` | 10000 | Timeout for IGDB API and token requests |
+| `FINDER_HTTP_TIMEOUT_MS` | 5000 | Timeout for RAWG/SteamGridDB/Steam finder requests |
+
+IGDB requires a Twitch developer application. Create one at https://dev.twitch.tv/console/apps and set **Client Type** to **Confidential** so a client secret can be generated. The OAuth2 client-credentials token is cached in-process and refreshed a few minutes before expiry; concurrent callers share one in-flight token request. The token URL carries the client secret, so token fetch errors are never surfaced to clients.
+
+### Gotchas
+
+1. **Provider IDs are strings** — IGDB IDs are numeric upstream but stored and compared as strings (`z.string().max(50)`).
+2. **Legacy details route stays RAWG-only** — `/finder/details/:externalId` validates a numeric RAWG ID; use `/finder/details/:provider/:externalId` for IGDB.
+3. **Artwork is optional** — SteamGridDB outages are swallowed during import, and downloaded artwork that is later overridden is deleted.
+4. **Circuit state is in-process** — restarting the server clears the cooldown.
 
 ## Permission System
 
@@ -435,9 +530,11 @@ import { db } from '@/db/client';  // Drizzle instance singleton
 
 - `users.ts` — `users` table (id, email, passwordHash, displayName, role, createdAt, updatedAt)
 - `sessions.ts` — `sessions` table (id, userId, expiresAt)
-- `games.ts` — `games` table (UUID id, name, description, images, type, status, needsKey, executable(s), sourceRepoId/sourceGameId, timestamps)
-- `repos.ts` — `repos` table (id, name, baseUrl, timestamps)
+- `games.ts` — `games` table (UUID id, name, description, images, type, status, needsKey, executable(s), steamGridDbId/steamAppId/rawgId/igdbId, sourceRepoId/sourceGameId, timestamps)
+- `repos.ts` — `repos` table (id, name, baseUrl, authToken, timestamps)
 - `index.ts` — barrel export of all schemas + types
+
+The `igdb_id` column was added by migration `0002_classy_namorita.sql` and is exposed as `igdbId` in `GameResource`, `SerializedGame` (`server/src/ws/events.ts`), and the client `Game` type. The remote repo manifest schema (`server/src/modules/repos/importer/manifest-map.ts`) also accepts `igdbId`.
 
 ### Schema conventions
 
@@ -514,7 +611,7 @@ import { uploadImage, UPLOAD_BASE_URL } from '@/middleware/upload';
 export const api = axios.create({ baseURL: '/api/v1', withCredentials: true });
 ```
 
-All API functions are in `client/src/api/` — `auth.ts`, `games.ts`, `repos.ts`. The `Game` type includes `sourceRepoId`/`sourceGameId` provenance fields. Shared formatting helpers live in `client/src/utils/format.ts` (`formatBytes`, `formatDate`).
+All API functions are in `client/src/api/` — `auth.ts`, `games.ts`, `repos.ts`. The `Game` type includes `sourceRepoId`/`sourceGameId` provenance fields and `igdbId`. The `FinderGame` type carries `rawgId`, `igdbId`, and `steamAppId`; `provider` identifies the source (`'rawg'` or `'igdb'`). Shared formatting helpers live in `client/src/utils/format.ts` (`formatBytes`, `formatDate`).
 
 ### Stores
 
@@ -532,7 +629,17 @@ Standard Vue Router with lazy-loaded routes:
 - `/games/:id/edit` — Game edit
 - `/repos` — Registered remote repositories (admin)
 - `/repos/new`, `/repos/:id/edit` — Repo form (admin)
-- `/repos/:id/games` — Remote game browser with import (admin)
+- `/repos/:id/games` — Remote game browser with import, upload, and remove (admin)
+
+### Game finder UI
+
+- `client/src/views/FindGameView.vue` fetches details from the selected game's canonical provider and falls back to the other provider (`rawg` or `igdb`) when the canonical one fails.
+- `client/src/components/GameForm.vue` has an `igdbId` field and a `submitLabel` prop for custom submit button text.
+
+### Repo UI
+
+- `client/src/views/RepoGamesView.vue` (`/repos/:id/games`) shows an "Upload Game" button and a per-card Remove button only when the repo has a stored token (`hasAuthToken`). The upload modal searches the local library; remove asks for confirmation.
+- `client/src/views/RepoFormView.vue` has an "Upload Token" password field and, on edit, a "Remove saved token" checkbox. The token is never returned by the API, so the field always starts blank.
 
 ### Dev proxy
 
@@ -551,14 +658,14 @@ The project runs as three plain processes — no containers.
 |---|---|---|---|
 | `app` | `server/` | 3000 | Express API — hot-reloads via `bun --hot run src/server.ts`, auto-migrates on start |
 | `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to `http://localhost:3000` |
-| `repo` | `repo/` | 4000 | Standalone game-repo service (Bun + Hono + SQLite) — JSON API plus HTML upload page (`/upload`) and admin console (`/`) |
+| `repo` | `repo/` | 4000 | Standalone game-repo service (Bun + Hono + SQLite) — JSON API only |
 
 ### How it works
 
 - Each service runs directly on the host with its own package manager: `bun` for `server/` and `repo/`, `npm` for `client/`.
 - The API opens `server/data/lannexus2.db` (SQLite) and applies pending migrations on startup.
 - The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to `http://localhost:3000`.
-- The repo service serves its JSON API under `/games` plus two self-contained HTML surfaces: `/upload` (upload form and indexed game list) and `/` (admin console for renaming a game or replacing its icon).
+- The repo service serves its JSON API under `/games`. It has no HTML interface; game archives are uploaded, listed, downloaded, renamed, and deleted through the API. Write endpoints can require a bearer token (`REPO_AUTH_TOKEN`); reads stay public.
 
 ### Environment variables
 
@@ -572,7 +679,15 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 | `APP_URL` | `http://localhost:5173` | Canonical public URL. `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
+| `RAWG_API_KEY` | — | RAWG API key for game finder metadata (https://rawg.io/apidocs) |
+| `STEAMGRIDDB_API_KEY` | — | SteamGridDB API key for finder artwork (https://www.steamgriddb.com) |
+| `IGDB_CLIENT_ID` | — | Twitch application client ID; enables IGDB finder metadata |
+| `IGDB_CLIENT_SECRET` | — | Twitch application client secret (Client Type: Confidential) |
+| `IGDB_HTTP_TIMEOUT_MS` | `10000` | Timeout for IGDB API/token requests |
+| `FINDER_HTTP_TIMEOUT_MS` | `5000` | Timeout for RAWG/SteamGridDB/Steam finder requests |
 | `REPO_HTTP_TIMEOUT_MS` | `15000` | Timeout for remote repo list/detail/image/health requests |
+| `REPO_UPLOAD_TIMEOUT_MS` | `1800000` | Timeout for uploading a local game to a repo |
+| `REPO_UPLOAD_MAX_BYTES` | `536870912` | Max combined size of a local game's files for upload |
 | `REPO_IMPORT_TIMEOUT_MS` | `1800000` | Timeout for the remote archive download |
 | `REPO_IMPORT_MAX_BYTES` | `21474836480` | Max size of a downloaded export zip |
 | `REPO_IMPORT_MAX_ENTRY_BYTES` | `5368709120` | Max decompressed size of one zip entry |

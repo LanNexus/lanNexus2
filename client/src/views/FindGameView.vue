@@ -1,24 +1,33 @@
 <script setup lang="ts">
-import { ref, watch, reactive } from 'vue';
+import { ref, watch, reactive, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useGamesStore } from '../stores/games';
 import { storeToRefs } from 'pinia';
 import PageLayout from '../components/PageLayout.vue';
 import GameForm from '../components/GameForm.vue';
 import MatchCard from '../components/MatchCard.vue';
+import FormField from '../components/FormField.vue';
+import GameDigTypePicker from '../components/GameDigTypePicker.vue';
 import { CheckCircle } from 'lucide-vue-next';
-import type { FinderGame, FinderAsset, FinderGameDetails, SteamMatch } from '../api/games';
+import { listGameDigTypes } from '../api/games';
+import type {
+  FinderGame,
+  FinderAsset,
+  FinderGameDetails,
+  SteamMatch,
+  GameDigType,
+} from '../api/games';
 
 const router = useRouter();
 const store = useGamesStore();
-const { finderResults, finderAssets, finderLoading, sgdbMatches, steamMatches } = storeToRefs(store);
+const { finderResults, finderAssets, finderLoading, finderError, sgdbMatches, steamMatches } = storeToRefs(store);
 
 // Step: 1 = search, 2 = select assets, 3 = confirm & edit
 const step = ref(1);
 const searchQuery = ref('');
 const selectedGame = ref<FinderGame | null>(null);
 const selectedSgdbGame = ref<FinderGame | null>(null);
-const rawgDetails = ref<FinderGameDetails | null>(null);
+const finderDetails = ref<FinderGameDetails | null>(null);
 const onSteam = ref(false);
 const selectedAssets = ref<Record<string, FinderAsset | null>>({
   grids: null,
@@ -30,12 +39,20 @@ const importing = ref(false);
 const importError = ref('');
 const stepError = ref('');
 
+// GameDig protocol types for the Match step's server-query card
+const gameDigTypes = ref<GameDigType[]>([]);
+const gameDigTypesLoading = ref(false);
+const gameDigTypesError = ref('');
+
 // Game-like object for GameForm in step 3
 const confirmGame = reactive({
   id: '',
   rawgId: '',
+  igdbId: '',
   steamGridDbId: '',
   steamAppId: '',
+  gamedigType: '',
+  queryPort: null as number | null,
   name: '',
   description: '',
   type: 'Other',
@@ -48,6 +65,14 @@ const confirmGame = reactive({
   needsKey: false,
   executable: '',
   executables: [] as string[],
+});
+
+// FormField expects string | number, so proxy the nullable queryPort.
+const queryPortInput = computed<string | number>({
+  get: () => confirmGame.queryPort ?? '',
+  set: (value) => {
+    confirmGame.queryPort = value === '' ? null : Number(value);
+  },
 });
 
 const selectedSteamMatch = ref<SteamMatch | null>(null);
@@ -68,23 +93,52 @@ async function selectGame(game: FinderGame) {
   selectedGame.value = game;
   step.value = 2;
   stepError.value = '';
+  // Reset the server-query selection so it does not carry over from a previous game.
+  confirmGame.gamedigType = '';
+  confirmGame.queryPort = null;
 
   try {
-    await loadMatches(game);
+    // Match data and GameDig protocols are independent — load them together.
+    await Promise.all([loadMatches(game), loadGameDigTypes()]);
   } catch (err: any) {
     stepError.value = err?.response?.data?.message || 'Failed to load game data';
   }
 }
 
+async function loadGameDigTypes() {
+  // Already loaded (or in flight) — the list is static for the session.
+  if (gameDigTypes.value.length > 0 || gameDigTypesLoading.value) return;
+  gameDigTypesLoading.value = true;
+  gameDigTypesError.value = '';
+  try {
+    gameDigTypes.value = await listGameDigTypes();
+  } catch {
+    gameDigTypesError.value = 'Failed to load GameDig protocols.';
+  } finally {
+    gameDigTypesLoading.value = false;
+  }
+}
+
 async function loadMatches(game: FinderGame) {
-  // Fetch RAWG details first (needed for name to search with)
-  const details = await store.fetchFinderDetails(game.externalId);
-  rawgDetails.value = details;
+  // Fetch provider details first (needed for name to search with).
+  // If the canonical provider is down, fall back to the other provider's ID
+  // so the finder still works when one upstream (RAWG or IGDB) is unavailable.
+  let details: FinderGameDetails;
+  try {
+    details = await store.fetchFinderDetails(game.provider, game.externalId);
+  } catch (err) {
+    const fallbackProvider = game.provider === 'rawg' ? 'igdb' : 'rawg';
+    const fallbackId = fallbackProvider === 'igdb' ? game.igdbId : game.rawgId;
+    if (!fallbackId) throw err;
+    details = await store.fetchFinderDetails(fallbackProvider, fallbackId);
+  }
+  finderDetails.value = details;
   onSteam.value = details.onSteam;
 
   confirmGame.name = details.name;
   confirmGame.description = details.description ?? '';
-  confirmGame.rawgId = details.externalId;
+  confirmGame.rawgId = details.rawgId ?? game.rawgId ?? '';
+  confirmGame.igdbId = details.igdbId ?? game.igdbId ?? '';
   confirmGame.steamAppId = details.steamAppId ?? '';
 
   // Search SteamGridDB always
@@ -122,7 +176,7 @@ function selectSteamMatch(match: SteamMatch) {
 async function onSteamToggle() {
   if (onSteam.value) {
     // User toggled on — search Steam
-    await store.searchSteam(rawgDetails.value?.name ?? '');
+    await store.searchSteam(finderDetails.value?.name ?? '');
     if (steamMatches.value.length > 0) {
       selectedSteamMatch.value = steamMatches.value[0];
       confirmGame.steamAppId = steamMatches.value[0].id;
@@ -166,7 +220,6 @@ function goToConfirm() {
   confirmGame.logo = selectedAssets.value.logos?.thumb ?? null;
   confirmGame.icon = selectedAssets.value.icons?.thumb ?? null;
   confirmGame.steamGridDbId = selectedSgdbGame.value?.externalId ?? '';
-  confirmGame.rawgId = selectedGame.value.externalId;
   step.value = 4;
 }
 
@@ -176,8 +229,9 @@ async function handleFormSubmit(payload: Record<string, unknown>) {
   importError.value = '';
   try {
     const game = await store.importFromFinder({
-      rawgId: selectedGame.value.externalId,
-      sgdbId: selectedSgdbGame.value?.externalId ?? '',
+      rawgId: confirmGame.rawgId || undefined,
+      igdbId: confirmGame.igdbId || undefined,
+      sgdbId: selectedSgdbGame.value?.externalId || undefined,
       steamAppId: selectedSteamMatch.value?.id || confirmGame.steamAppId || undefined,
       assets: {
         grid: selectedAssets.value.grids?.id,
@@ -185,11 +239,7 @@ async function handleFormSubmit(payload: Record<string, unknown>) {
         logo: selectedAssets.value.logos?.id,
         icon: selectedAssets.value.icons?.id,
       },
-      overrides: {
-        name: payload.name as string,
-        description: payload.description as string | undefined,
-        type: payload.type as string,
-      },
+      overrides: payload,
     });
     router.push(`/games/${game.id}`);
   } catch (err: any) {
@@ -210,8 +260,10 @@ function clearSearch() {
   store.clearFinderSearch();
   selectedGame.value = null;
   selectedSgdbGame.value = null;
-  rawgDetails.value = null;
+  finderDetails.value = null;
   onSteam.value = false;
+  confirmGame.gamedigType = '';
+  confirmGame.queryPort = null;
   stepError.value = '';
   importError.value = '';
 }
@@ -263,11 +315,13 @@ function goBack() {
         <input
           v-model="searchQuery"
           type="text"
-          placeholder="Search for a game on RAWG..."
+          placeholder="Search for a game..."
           class="input input-bordered w-full"
           autofocus
         />
       </div>
+
+      <div v-if="finderError" class="alert alert-warning text-sm py-2">{{ finderError }}</div>
 
       <div v-if="finderLoading" class="flex justify-center py-8">
         <span class="loading loading-spinner loading-md"></span>
@@ -276,7 +330,7 @@ function goBack() {
       <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div
           v-for="game in finderResults"
-          :key="game.externalId"
+          :key="`${game.provider}-${game.externalId}`"
           class="card bg-base-100 shadow-md cursor-pointer hover:shadow-lg transition-shadow"
           @click="selectGame(game)"
         >
@@ -300,6 +354,8 @@ function goBack() {
                   {{ game.description }}
                 </p>
                 <div class="flex gap-2 mt-2 items-center">
+                  <span class="badge badge-ghost badge-xs">{{ game.provider.toUpperCase() }}</span>
+                  <span v-if="game.rawgId && game.igdbId" class="badge badge-ghost badge-xs">merged</span>
                   <span v-if="game.releaseDate" class="badge badge-ghost badge-xs">
                     {{ game.releaseDate }}
                   </span>
@@ -378,6 +434,35 @@ function goBack() {
           description="Select the game to get its Steam App ID."
           @select="id => selectSteamMatch(steamMatches.find(m => m.id === id)!)"
         />
+
+        <!-- Server query (GameDig) -->
+        <div class="card bg-base-100 shadow-md">
+          <div class="card-body">
+            <h2 class="card-title">Server Query</h2>
+            <p class="text-sm opacity-60">
+              Optional — pick the GameDig protocol used to query this game's server status.
+              The port is auto-filled from the protocol but can be overridden.
+            </p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+              <GameDigTypePicker
+                v-model="confirmGame.gamedigType"
+                v-model:port="confirmGame.queryPort"
+                :types="gameDigTypes"
+                :loading="gameDigTypesLoading"
+                :error="gameDigTypesError"
+                label="GameDig Protocol"
+              />
+              <FormField
+                v-model="queryPortInput"
+                label="Query Port"
+                id="queryPort"
+                name="queryPort"
+                type="number"
+                placeholder="Auto-filled from protocol"
+              />
+            </div>
+          </div>
+        </div>
 
         <div class="flex justify-end">
           <button class="btn btn-primary" @click="goToArtwork">
@@ -515,6 +600,7 @@ function goBack() {
       <GameForm
         :game="confirmGame"
         :submitting="importing"
+        :submit-label="'Import Game'"
         @submit="handleFormSubmit"
         @cancel="handleCancel"
       />

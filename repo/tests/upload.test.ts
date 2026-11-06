@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { countAll, getGameById } from '@/db/games.repository';
@@ -70,6 +70,15 @@ describe('POST /games', () => {
     expect(countAll(ctx.db)).toBe(1);
   });
 
+  it('handles concurrent uploads of the same export idempotently', async () => {
+    const zip = makeGameZip({ id: 'game-1', name: 'Test Game' });
+
+    const [first, second] = await Promise.all([upload(zip), upload(zip)]);
+
+    expect([first.status, second.status].sort((a, b) => a - b)).toEqual([200, 201]);
+    expect(countAll(ctx.db)).toBe(1);
+  });
+
   it('replaces an existing game when the bytes change', async () => {
     const v1 = makeGameZip({ id: 'game-1', name: 'Old Name' }, { 'old.png': PNG_BYTES });
     const v2 = makeGameZip({ id: 'game-1', name: 'New Name' }, { 'new.png': PNG_BYTES });
@@ -84,6 +93,32 @@ describe('POST /games', () => {
 
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'new.png'))).toBe(true);
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(false);
+    expect(countAll(ctx.db)).toBe(1);
+  });
+
+  it('preserves created_at and ingested_at when re-ingesting changed bytes', async () => {
+    await upload(makeGameZip({ id: 'game-1', name: 'Old Name' }));
+    const before = getGameById(ctx.db, 'game-1');
+
+    const res = await upload(makeGameZip({ id: 'game-1', name: 'New Name' }));
+    expect(res.status).toBe(201);
+
+    const after = getGameById(ctx.db, 'game-1');
+    expect(after?.name).toBe('New Name');
+    expect(after?.created_at).toBe(before?.created_at);
+    expect(after?.ingested_at).toBe(before?.ingested_at);
+  });
+
+  it('re-ingests the archive when the stored zip is missing', async () => {
+    const zip = makeGameZip({ id: 'game-1', name: 'Test Game' });
+    const first = await upload(zip);
+    expect(first.status).toBe(201);
+
+    rmSync(path.join(ctx.config.REPO_ZIPS_DIR, 'game-1.zip'));
+
+    const second = await upload(zip);
+    expect(second.status).toBe(201);
+    expect(existsSync(path.join(ctx.config.REPO_ZIPS_DIR, 'game-1.zip'))).toBe(true);
     expect(countAll(ctx.db)).toBe(1);
   });
 
@@ -166,5 +201,37 @@ describe('POST /games', () => {
     });
     expect(res.status).toBe(400);
     expect(countAll(ctx.db)).toBe(0);
+  });
+
+  it('restores the previous archive and images when the database write fails', async () => {
+    const v1 = makeGameZip({ id: 'game-1', name: 'Old Name' }, { 'old.png': PNG_BYTES });
+    const first = await upload(v1);
+    expect(first.status).toBe(201);
+
+    ctx.db
+      .query(
+        `CREATE TRIGGER fail_ingest_insert BEFORE INSERT ON games
+         WHEN NEW.name = 'New Name'
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END;`,
+      )
+      .run();
+
+    const v2 = makeGameZip({ id: 'game-1', name: 'New Name' }, { 'new.png': PNG_BYTES });
+    const second = await upload(v2);
+    expect(second.status).toBe(500);
+    expect(((await second.json()) as { code: string }).code).toBe('INTERNAL_ERROR');
+
+    const restored = readFileSync(path.join(ctx.config.REPO_ZIPS_DIR, 'game-1.zip'));
+    expect(createHash('sha256').update(restored).digest('hex')).toBe(sha256(v1));
+
+    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(true);
+    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'new.png'))).toBe(false);
+
+    const row = getGameById(ctx.db, 'game-1');
+    expect(row?.name).toBe('Old Name');
+    expect(row?.sha256).toBe(sha256(v1));
+
+    expect(readdirSync(ctx.config.REPO_ZIPS_DIR)).toEqual(['game-1.zip']);
+    expect(readdirSync(ctx.config.REPO_IMAGES_DIR)).toEqual(['game-1']);
   });
 });

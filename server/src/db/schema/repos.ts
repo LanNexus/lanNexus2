@@ -9,6 +9,12 @@ export const repos = sqliteTable('repos', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull(),
   baseUrl: text('base_url').notNull(),
+  /**
+   * Bearer token the server presents to this repo for authenticated write
+   * operations (upload/remove). Nullable: repos without a token are open.
+   * Stored in plaintext because it must be replayed to the remote service.
+   */
+  authToken: text('auth_token'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$onUpdateFn(() => new Date()),
 }, (table) => ({

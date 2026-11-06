@@ -14,7 +14,7 @@ const tuning = {
   port: z.coerce.number().int().min(1).max(65535).optional(),
   socketTimeout: z.coerce.number().int().min(100).max(30_000).optional(),
   attemptTimeout: z.coerce.number().int().min(500).max(60_000).optional(),
-  maxRetries: z.coerce.number().int().min(0).max(5).optional(),
+  maxRetries: z.coerce.number().int().min(1).max(5).optional(),
 };
 
 /** Ad-hoc query of any game server by type + host + optional port. */

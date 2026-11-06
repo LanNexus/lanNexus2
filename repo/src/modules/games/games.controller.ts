@@ -13,7 +13,7 @@ import { InternalError, NotFoundError } from '@/shared/errors';
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, buildMeta } from '@/shared/pagination';
 import { parseBody, parseQuery } from '@/shared/validate';
 import { streamZip } from './download';
-import { updateGameNameAndIcon } from './game-update';
+import { updateGameName } from './game-update';
 import { toDetail, toSummary } from './games.resource';
 import { listGamesSchema, updateGameSchema } from './games.validation';
 
@@ -117,7 +117,7 @@ export function createGamesController(deps: GamesControllerDeps) {
       // Serialize with ingests/deletes of the same game so the
       // read-modify-write cannot interleave with them.
       const { row, manifest } = await ingest.runExclusive(id, () =>
-        updateGameNameAndIcon({ config, db }, id, { name: body.name }),
+        updateGameName({ db }, id, body.name),
       );
       return c.json(toDetail(row, manifest, publicUrl));
     },

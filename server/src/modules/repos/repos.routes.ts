@@ -11,6 +11,8 @@ import {
   repoGameParamsSchema,
   repoImageParamsSchema,
   listRemoteGamesSchema,
+  listAllRemoteGamesSchema,
+  uploadRepoGameSchema,
 } from './repos.validation';
 import {
   listRepos,
@@ -20,9 +22,12 @@ import {
   deleteRepo,
   checkRepo,
   listRemoteGames,
+  listAllRemoteGames,
   getRemoteGame,
   proxyRemoteImage,
   importRepoGame,
+  uploadRepoGame,
+  removeRepoGame,
 } from './repos.controller';
 
 export const reposRouter = createAsyncRouter();
@@ -31,6 +36,15 @@ const adminOnly = authorize(role(ROLES.ADMIN));
 
 reposRouter.get('/', authenticate, adminOnly, validate(listReposSchema, 'query'), listRepos);
 reposRouter.post('/', authenticate, adminOnly, validate(createRepoSchema), createRepo);
+
+// Must be registered before '/:id' so "games" is not parsed as a repo id.
+reposRouter.get(
+  '/games',
+  authenticate,
+  adminOnly,
+  validate(listAllRemoteGamesSchema, 'query'),
+  listAllRemoteGames,
+);
 
 reposRouter.get('/:id', authenticate, adminOnly, validate(repoIdParamsSchema, 'params'), getRepo);
 reposRouter.patch(
@@ -64,6 +78,22 @@ reposRouter.get(
   validate(repoIdParamsSchema, 'params'),
   validate(listRemoteGamesSchema, 'query'),
   listRemoteGames,
+);
+// Registered before '/:id/games/:gameId' so "upload" is not parsed as a game id.
+reposRouter.post(
+  '/:id/games/upload',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  validate(uploadRepoGameSchema),
+  uploadRepoGame,
+);
+reposRouter.delete(
+  '/:id/games/:gameId',
+  authenticate,
+  adminOnly,
+  validate(repoGameParamsSchema, 'params'),
+  removeRepoGame,
 );
 reposRouter.get(
   '/:id/games/:gameId',

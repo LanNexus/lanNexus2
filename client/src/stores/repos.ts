@@ -6,18 +6,24 @@ import type {
   RemoteGameSummary,
   RemoteGameDetail,
   RepoHealth,
+  AggregatedRemoteGame,
+  RepoFetchStatus,
   CreateRepoPayload,
   UpdateRepoPayload,
   ListReposParams,
   ListRemoteGamesParams,
+  ListAllRemoteGamesParams,
 } from '../api/repos';
 import type { Game } from '../api/games';
 
 /**
  * Upstream repositories may omit optional fields; fill in safe defaults so
- * views never have to guard against undefined collections or sizes.
+ * views never have to guard against undefined collections or sizes. The
+ * generic preserves provenance fields (repoId/repoName) added during
+ * aggregation.
  */
-function normalizeRemoteGame(game: RemoteGameSummary): RemoteGameSummary {
+function normalizeRemoteGame<T extends RemoteGameSummary>(game: T): T {
+  const size = Number(game.size);
   return {
     ...game,
     type: typeof game.type === 'string' && game.type.length > 0 ? game.type : 'Other',
@@ -25,7 +31,7 @@ function normalizeRemoteGame(game: RemoteGameSummary): RemoteGameSummary {
     description: game.description ?? null,
     needsKey: Boolean(game.needsKey),
     executables: Array.isArray(game.executables) ? game.executables : [],
-    size: Number.isFinite(game.size) ? game.size : 0,
+    size: Number.isFinite(size) ? size : 0,
     updatedAt: game.updatedAt || '',
   };
 }
@@ -43,12 +49,28 @@ export const useReposStore = defineStore('repos', () => {
   const healthMap = ref<Record<number, RepoHealth>>({});
   const healthLoading = ref<Record<number, boolean>>({});
 
-  // Remote games state
+  // Remote games state (single repo)
   const remoteGames = ref<RemoteGameSummary[]>([]);
   const remoteMeta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
   const remoteLoading = ref(false);
   const remoteSearchTerm = ref('');
-  const importingIds = ref<string[]>([]);
+
+  // Remote games state (all repos aggregated)
+  const allRemoteGames = ref<AggregatedRemoteGame[]>([]);
+  const allRemoteMeta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
+  const allRemoteLoading = ref(false);
+  const allRemoteSearchTerm = ref('');
+  const repoStatuses = ref<RepoFetchStatus[]>([]);
+  const allRemoteTruncated = ref(false);
+
+  // In-flight imports keyed by "repoId:gameId" so the same game id from two
+  // different repositories never shares spinner state.
+  const importingKeys = ref<string[]>([]);
+
+  // In-flight uploads (local game -> repo) and removals (repo -> gone), keyed
+  // by "repoId:gameId".
+  const uploadingKeys = ref<string[]>([]);
+  const removingKeys = ref<string[]>([]);
 
   const hasRepos = computed(() => repos.value.length > 0);
   const totalPages = computed(() => meta.value.totalPages);
@@ -158,17 +180,50 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
+  function importKey(repoId: number, gameId: string): string {
+    return `${repoId}:${gameId}`;
+  }
+
   async function importGame(repoId: number, gameId: string): Promise<Game> {
-    importingIds.value = [...importingIds.value, gameId];
+    const key = importKey(repoId, gameId);
+    importingKeys.value = [...importingKeys.value, key];
     try {
       return await reposApi.importRemoteGame(repoId, gameId);
     } finally {
-      importingIds.value = importingIds.value.filter((id) => id !== gameId);
+      importingKeys.value = importingKeys.value.filter((k) => k !== key);
     }
   }
 
-  function isImporting(gameId: string): boolean {
-    return importingIds.value.includes(gameId);
+  function isImporting(repoId: number, gameId: string): boolean {
+    return importingKeys.value.includes(importKey(repoId, gameId));
+  }
+
+  async function uploadGameToRepo(repoId: number, gameId: string): Promise<RemoteGameDetail> {
+    const key = importKey(repoId, gameId);
+    uploadingKeys.value = [...uploadingKeys.value, key];
+    try {
+      return await reposApi.uploadGameToRepo(repoId, gameId);
+    } finally {
+      uploadingKeys.value = uploadingKeys.value.filter((k) => k !== key);
+    }
+  }
+
+  async function removeGameFromRepo(repoId: number, gameId: string): Promise<void> {
+    const key = importKey(repoId, gameId);
+    removingKeys.value = [...removingKeys.value, key];
+    try {
+      await reposApi.removeGameFromRepo(repoId, gameId);
+    } finally {
+      removingKeys.value = removingKeys.value.filter((k) => k !== key);
+    }
+  }
+
+  function isUploading(repoId: number, gameId: string): boolean {
+    return uploadingKeys.value.includes(importKey(repoId, gameId));
+  }
+
+  function isRemoving(repoId: number, gameId: string): boolean {
+    return removingKeys.value.includes(importKey(repoId, gameId));
   }
 
   function setRemoteSearch(term: string) {
@@ -178,6 +233,45 @@ export const useReposStore = defineStore('repos', () => {
   function clearRemoteGames() {
     remoteGames.value = [];
     remoteMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
+  }
+
+  let allRemoteRequestId = 0;
+
+  async function fetchAllRemoteGames(params?: ListAllRemoteGamesParams) {
+    // Ignore responses from superseded requests (rapid search / pagination).
+    const requestId = ++allRemoteRequestId;
+    allRemoteLoading.value = true;
+    repoStatuses.value = [];
+    allRemoteTruncated.value = false;
+    try {
+      const result = await reposApi.listAllRemoteGames({
+        search: allRemoteSearchTerm.value || undefined,
+        ...params,
+      });
+      if (requestId !== allRemoteRequestId) return;
+      allRemoteGames.value = result.items.map((item) => normalizeRemoteGame(item));
+      allRemoteMeta.value = result.meta;
+      repoStatuses.value = result.repos;
+      allRemoteTruncated.value = Boolean(result.truncated);
+    } catch (err) {
+      // A superseded request must not surface a stale error over fresh data.
+      if (requestId === allRemoteRequestId) throw err;
+    } finally {
+      if (requestId === allRemoteRequestId) allRemoteLoading.value = false;
+    }
+  }
+
+  function setAllRemoteSearch(term: string) {
+    allRemoteSearchTerm.value = term;
+  }
+
+  function clearAllRemoteGames() {
+    allRemoteRequestId++;
+    allRemoteGames.value = [];
+    allRemoteMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
+    allRemoteSearchTerm.value = '';
+    repoStatuses.value = [];
+    allRemoteTruncated.value = false;
   }
 
   function clearCurrent() {
@@ -197,7 +291,15 @@ export const useReposStore = defineStore('repos', () => {
     remoteMeta,
     remoteLoading,
     remoteSearchTerm,
-    importingIds,
+    allRemoteGames,
+    allRemoteMeta,
+    allRemoteLoading,
+    allRemoteSearchTerm,
+    repoStatuses,
+    allRemoteTruncated,
+    importingKeys,
+    uploadingKeys,
+    removingKeys,
     // Getters
     hasRepos,
     totalPages,
@@ -213,10 +315,17 @@ export const useReposStore = defineStore('repos', () => {
     setSearch,
     fetchRemoteGames,
     fetchRemoteGame,
+    fetchAllRemoteGames,
     importGame,
     isImporting,
+    uploadGameToRepo,
+    removeGameFromRepo,
+    isUploading,
+    isRemoving,
     setRemoteSearch,
+    setAllRemoteSearch,
     clearRemoteGames,
+    clearAllRemoteGames,
     clearCurrent,
   };
 });

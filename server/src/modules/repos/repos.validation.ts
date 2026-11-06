@@ -35,12 +35,32 @@ const baseUrlSchema = z
   )
   .transform((value) => value.replace(/\/+$/, ''));
 
+/**
+ * Repo auth token. An empty string clears the stored token (mapped to null);
+ * omitting the field leaves it unchanged on update. Tokens are write-only
+ * through the API: they are never returned by any endpoint.
+ */
+const authTokenSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed === '' ? null : trimmed;
+  },
+  z.string().min(1).max(512).nullable().optional(),
+);
+
 export const createRepoSchema = z.object({
   name: z.string().trim().min(1).max(255),
   baseUrl: baseUrlSchema,
+  authToken: authTokenSchema,
 });
 
 export const updateRepoSchema = createRepoSchema.partial();
+
+/** Body for uploading a local game to a registered repository. */
+export const uploadRepoGameSchema = z.object({
+  gameId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'Invalid game id'),
+});
 
 export const listReposSchema = z.object({
   page: z.coerce.number().int().positive().optional(),
@@ -74,10 +94,15 @@ export const listRemoteGamesSchema = z.object({
   status: z.string().max(50).optional(),
 });
 
+/** The aggregated endpoint accepts the same filters as the per-repo listing. */
+export const listAllRemoteGamesSchema = listRemoteGamesSchema;
+
 export type CreateRepoInput = z.infer<typeof createRepoSchema>;
 export type UpdateRepoInput = z.infer<typeof updateRepoSchema>;
+export type UploadRepoGameInput = z.infer<typeof uploadRepoGameSchema>;
 export type ListReposQuery = z.infer<typeof listReposSchema>;
 export type RepoIdParams = z.infer<typeof repoIdParamsSchema>;
 export type RepoGameParams = z.infer<typeof repoGameParamsSchema>;
 export type RepoImageParams = z.infer<typeof repoImageParamsSchema>;
 export type ListRemoteGamesQuery = z.infer<typeof listRemoteGamesSchema>;
+export type ListAllRemoteGamesQuery = z.infer<typeof listAllRemoteGamesSchema>;

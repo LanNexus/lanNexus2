@@ -5,8 +5,6 @@ import { ZodError } from 'zod';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
 import { createGamesRouter } from '@/modules/games/games.routes';
-import { createAdminRouter } from '@/modules/admin/admin.routes';
-import { renderIndexPage } from '@/modules/web/index.page';
 import { createIngestService } from '@/ingest/ingest.service';
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
@@ -32,26 +30,18 @@ export function createApp(deps: AppDeps): Hono {
     c.json({ status: 'ok', timestamp: new Date().toISOString() }),
   );
 
-  // Self-contained upload page. Served at /upload because the admin console
-  // already owns GET /. The page has no external assets and reads its data
-  // from the same-origin JSON API.
-  app.get('/upload', (c) =>
-    c.body(renderIndexPage(), 200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-cache',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY',
-    }),
-  );
-
   const ingest = createIngestService({ config, db });
   app.route('/games', createGamesRouter({ config, db, ingest }));
-  app.route('/', createAdminRouter({ config, db, ingest }));
 
   app.notFound((c) => c.json({ message: 'Not found', code: 'NOT_FOUND' }, 404));
 
   app.onError((err, c) => {
     if (err instanceof AppError) {
+      const headers: Record<string, string> = {};
+      if (err.code === 'UNAUTHORIZED') {
+        // RFC 6750: a 401 response to a bearer challenge should advertise it.
+        headers['WWW-Authenticate'] = 'Bearer';
+      }
       return c.json(
         {
           message: err.message,
@@ -59,6 +49,7 @@ export function createApp(deps: AppDeps): Hono {
           ...(err.details !== undefined ? { details: err.details } : {}),
         },
         err.statusCode as ContentfulStatusCode,
+        headers,
       );
     }
     if (err instanceof ZodError) {

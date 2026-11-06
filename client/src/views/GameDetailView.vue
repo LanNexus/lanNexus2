@@ -172,7 +172,7 @@ onUnmounted(() => {
       </div>
 
       <!-- External IDs -->
-      <div v-if="game.rawgId || game.steamGridDbId || game.steamAppId" class="mb-6">
+      <div v-if="game.rawgId || game.igdbId || game.steamGridDbId || game.steamAppId" class="mb-6">
         <div class="bg-base-100 rounded-xl p-6 shadow">
           <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">External IDs</h3>
           <table class="table table-sm">
@@ -187,6 +187,19 @@ onUnmounted(() => {
                     class="link link-hover"
                   >
                     {{ game.rawgId }}
+                  </a>
+                </td>
+              </tr>
+              <tr v-if="game.igdbId">
+                <td class="font-medium text-sm opacity-60 w-32">IGDB</td>
+                <td class="font-mono text-sm">
+                  <a
+                    :href="`https://www.igdb.com/games/${game.igdbId}`"
+                    target="_blank"
+                    rel="noopener"
+                    class="link link-hover"
+                  >
+                    {{ game.igdbId }}
                   </a>
                 </td>
               </tr>

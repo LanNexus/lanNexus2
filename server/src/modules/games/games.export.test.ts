@@ -62,6 +62,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -116,6 +117,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -171,6 +173,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -221,6 +224,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -272,6 +276,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -300,6 +305,56 @@ describe('exportGame', () => {
     expect(manifest.icon).toBe('/uploads/games/nonexistent.png');
   });
 
+  it('never reads files outside the uploads directory', () => {
+    const game = {
+      id: 'traversal-test',
+      name: 'Traversal Game',
+      type: 'Other',
+      status: 'Draft',
+      // Not a file column: must never be treated as a path.
+      description: '/uploads/../../../../etc/passwd',
+      icon: '/uploads/../secret.png',
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      igdbId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+    const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
+
+    // Non-file columns are preserved verbatim; file columns that escape the
+    // uploads directory keep their original URL instead of being read.
+    expect(manifest.description).toBe('/uploads/../../../../etc/passwd');
+    expect(manifest.icon).toBe('/uploads/../secret.png');
+    expect(zip.getEntries().filter((e) => e.entryName.startsWith('images/'))).toHaveLength(0);
+  });
+
   it('sanitizes game name in filename', () => {
     const game = {
       id: 'sanitize-test',
@@ -319,6 +374,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,

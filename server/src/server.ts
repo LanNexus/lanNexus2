@@ -9,6 +9,20 @@ const server = createServer(app);
 // Initialize WebSocket server on the same HTTP server
 initWebSocketServer(server);
 
+// Bun terminates the process on unhandled rejections by default. Log them
+// instead so a stray async error cannot take the API down.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
+// An uncaught exception leaves the process in an unknown state. Log it and
+// shut down so a supervisor can restart cleanly.
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+  server.close(() => process.exit(1));
+  setTimeout(() => process.exit(1), 5000).unref();
+});
+
 server.listen(env.PORT, () => {
   console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}`);
 });

@@ -1,16 +1,10 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { getGameById } from '@/db/games.repository';
 import { parseManifest } from '@/ingest/manifest';
-import {
-  createTestContext,
-  PUBLIC_URL,
-  TestContext,
-  updateForm,
-  uploadForm,
-} from './helpers/app';
-import { JPG_BYTES, makeGameZip, PNG_BYTES } from './helpers/zip';
+import { createTestContext, PUBLIC_URL, TestContext, uploadForm } from './helpers/app';
+import { makeGameZip, PNG_BYTES } from './helpers/zip';
 
 describe('PATCH /games/:id', () => {
   let ctx: TestContext;
@@ -139,11 +133,11 @@ describe('PATCH /games/:id', () => {
     expect(res.status).toBe(200);
 
     const after = getGameById(ctx.db, 'game-1');
-    expect(Date.parse(after?.updated_at ?? '')).toBeGreaterThanOrEqual(beforeTime);
+    expect(Date.parse(after?.updated_at ?? '')).toBeGreaterThan(beforeTime);
     const afterManifestTime = Date.parse(
       String(parseManifest(after?.manifest ?? '').updatedAt ?? ''),
     );
-    expect(afterManifestTime).toBeGreaterThanOrEqual(beforeManifestTime);
+    expect(afterManifestTime).toBeGreaterThan(beforeManifestTime);
   });
 
   it('rejects a missing, empty, or overlong name', async () => {
@@ -175,193 +169,5 @@ describe('PATCH /games/:id', () => {
 
     const invalid = await patch('bad.id', { name: 'New Name' });
     expect(invalid.status).toBe(404);
-  });
-});
-
-describe('POST /games/:id (admin form)', () => {
-  let ctx: TestContext;
-
-  beforeEach(() => {
-    ctx = createTestContext();
-  });
-
-  afterEach(() => {
-    ctx.cleanup();
-  });
-
-  async function upload(zip: Uint8Array) {
-    return ctx.app.request('/games', { method: 'POST', body: uploadForm(zip) });
-  }
-
-  function submit(id: string, form: FormData) {
-    return ctx.app.request(`/games/${id}`, { method: 'POST', body: form });
-  }
-
-  it('renames via multipart and redirects to the edit page', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Old Name' }));
-
-    const res = await submit('game-1', updateForm('Renamed'));
-    expect(res.status).toBe(303);
-    expect(res.headers.get('location')).toBe('/games/game-1/edit?saved=1');
-
-    const row = getGameById(ctx.db, 'game-1');
-    expect(row?.name).toBe('Renamed');
-    expect(parseManifest(row?.manifest ?? '').name).toBe('Renamed');
-  });
-
-  it('stores an uploaded icon safely and updates both representations', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Game One' }, { 'icon.png': PNG_BYTES }));
-
-    const res = await submit(
-      'game-1',
-      updateForm(undefined, JPG_BYTES, 'photo.jpg', 'image/jpeg'),
-    );
-    expect(res.status).toBe(303);
-
-    const row = getGameById(ctx.db, 'game-1');
-    expect(row?.name).toBe('Game One');
-    expect(row?.icon).toMatch(/^images\/icon-[A-Za-z0-9_-]+\.jpg$/);
-
-    const filename = String(row?.icon).slice('images/'.length);
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', filename))).toBe(true);
-    expect(parseManifest(row?.manifest ?? '').icon).toBe(row?.icon);
-
-    const detailRes = await ctx.app.request('/games/game-1');
-    const detail = (await detailRes.json()) as Record<string, unknown>;
-    expect(detail.icon).toBe(`${PUBLIC_URL}/games/game-1/images/${filename}`);
-
-    const manifestRes = await ctx.app.request('/games/game-1/manifest');
-    const rawManifest = (await manifestRes.json()) as Record<string, unknown>;
-    expect(rawManifest.name).toBe('Game One');
-    expect(rawManifest.icon).toBe(row?.icon);
-  });
-
-  it('serves the newly uploaded icon', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Game One' }, { 'icon.png': PNG_BYTES }));
-    await submit('game-1', updateForm(undefined, PNG_BYTES, 'new.png', 'image/png'));
-
-    const row = getGameById(ctx.db, 'game-1');
-    const filename = String(row?.icon).slice('images/'.length);
-    const res = await ctx.app.request(`/games/game-1/images/${filename}`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toBe('image/png');
-  });
-
-  it('removes the previous icon file when nothing references it', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Game One' }, { 'icon.png': PNG_BYTES }));
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'icon.png'))).toBe(true);
-
-    const res = await submit('game-1', updateForm(undefined, PNG_BYTES, 'new.png'));
-    expect(res.status).toBe(303);
-
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'icon.png'))).toBe(false);
-  });
-
-  it('keeps the previous icon when another image field still references it', async () => {
-    await upload(
-      makeGameZip(
-        { id: 'game-1', name: 'Game One', icon: 'images/icon.png', logo: 'images/icon.png' },
-        { 'icon.png': PNG_BYTES },
-      ),
-    );
-
-    const res = await submit('game-1', updateForm(undefined, PNG_BYTES, 'new.png'));
-    expect(res.status).toBe(303);
-
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'icon.png'))).toBe(true);
-  });
-
-  it('preserves the manifest icon and its file when only the name changes', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Game One' }, { 'icon.png': PNG_BYTES }));
-
-    const res = await submit('game-1', updateForm('Renamed'));
-    expect(res.status).toBe(303);
-
-    const row = getGameById(ctx.db, 'game-1');
-    expect(row?.name).toBe('Renamed');
-    expect(row?.icon).toBe('images/icon.png');
-    expect(parseManifest(row?.manifest ?? '').icon).toBe('images/icon.png');
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'icon.png'))).toBe(true);
-  });
-
-  it('applies a name change and an icon replacement in one submission', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Game One' }, { 'icon.png': PNG_BYTES }));
-
-    const res = await submit(
-      'game-1',
-      updateForm('Renamed', JPG_BYTES, 'photo.jpg', 'image/jpeg'),
-    );
-    expect(res.status).toBe(303);
-
-    const row = getGameById(ctx.db, 'game-1');
-    expect(row?.name).toBe('Renamed');
-    expect(row?.icon).toMatch(/^images\/icon-[A-Za-z0-9_-]+\.jpg$/);
-
-    const manifest = parseManifest(row?.manifest ?? '');
-    expect(manifest.name).toBe('Renamed');
-    expect(manifest.icon).toBe(row?.icon);
-    const filename = String(row?.icon).slice('images/'.length);
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', filename))).toBe(true);
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'icon.png'))).toBe(false);
-  });
-
-  it('keeps the previous icon referenced by a nested passthrough field', async () => {
-    await upload(
-      makeGameZip(
-        {
-          id: 'game-1',
-          name: 'Game One',
-          icon: 'images/old.png',
-          gallery: { items: [{ url: 'images/old.png' }] },
-          screenshots: ['images/old.png'],
-        },
-        { 'old.png': PNG_BYTES },
-      ),
-    );
-
-    const res = await submit('game-1', updateForm(undefined, PNG_BYTES, 'new.png'));
-    expect(res.status).toBe(303);
-
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(true);
-  });
-
-  it('rejects a whitespace-only name without staging an icon', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Old Name' }));
-
-    const res = await submit('game-1', updateForm('   ', PNG_BYTES, 'new.png'));
-    expect(res.status).toBe(400);
-    expect(await res.text()).toContain('Name is required');
-
-    expect(getGameById(ctx.db, 'game-1')?.name).toBe('Old Name');
-    expect(readdirSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1'))).toEqual([]);
-  });
-
-  it('rejects an empty name and leaves the game unchanged', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Old Name' }));
-
-    const res = await submit('game-1', updateForm(''));
-    expect(res.status).toBe(400);
-    expect(res.headers.get('content-type')).toContain('text/html');
-    expect(await res.text()).toContain('Name is required');
-    expect(getGameById(ctx.db, 'game-1')?.name).toBe('Old Name');
-  });
-
-  it('rejects a submission with no fields', async () => {
-    await upload(makeGameZip({ id: 'game-1', name: 'Old Name' }));
-
-    const res = await submit('game-1', updateForm());
-    expect(res.status).toBe(400);
-    expect(res.headers.get('content-type')).toContain('text/html');
-    expect(await res.text()).toContain('Nothing to update');
-  });
-
-  it('returns an HTML 404 for an unknown or invalid id', async () => {
-    const missing = await submit('missing', updateForm('Name'));
-    expect(missing.status).toBe(404);
-    expect(missing.headers.get('content-type')).toContain('text/html');
-
-    const invalid = await submit('bad.id', updateForm('Name'));
-    expect(invalid.status).toBe(404);
-    expect(invalid.headers.get('content-type')).toContain('text/html');
   });
 });

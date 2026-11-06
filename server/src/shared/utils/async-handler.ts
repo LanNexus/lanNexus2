@@ -60,8 +60,14 @@ function wrapHandler(handler: any, method: string): any {
     if (result && typeof (result as any).catch === 'function') {
       return (result as Promise<any>)
         .catch(next)
-        .then((value) => sendResponse(res, value));
+        .then((value) => sendResponse(res, value))
+        .catch(() => {
+          // The error was already forwarded, or the response could not be
+          // sent (e.g. the client disconnected). Never leave this unhandled.
+        });
     }
+    // Sync handler returning a plain value — send it now.
+    sendResponse(res, result);
     return result;
   };
 }

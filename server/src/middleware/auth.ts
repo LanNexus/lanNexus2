@@ -1,8 +1,11 @@
 import type { Request, Response, NextFunction } from 'express';
 import { validateSessionToken, parseSessionCookie, createSessionCookie, clearSessionCookie } from '../auth/session';
 import { UnauthorizedError } from '../shared/errors';
+import { asyncHandler } from '../shared/utils/async-handler';
 
-export async function authenticate(req: Request, res: Response, next: NextFunction) {
+// Express 4 does not catch async middleware rejections, so wrap it to forward
+// errors (e.g. a database failure) to the error handler instead of hanging.
+export const authenticate = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const token = parseSessionCookie(req.headers.cookie);
   if (!token) {
     return next(new UnauthorizedError('No session cookie'));
@@ -21,7 +24,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   req.user = user;
   req.sessionId = session.id;
   next();
-}
+});
 
 declare global {
   namespace Express {

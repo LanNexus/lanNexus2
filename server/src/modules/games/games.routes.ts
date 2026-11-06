@@ -5,8 +5,6 @@ import { authenticate } from '../../middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { uploadImage, uploadArchive, handleMulterError } from '../../middleware/upload';
-import { env } from '../../config';
-// env used in /finder/status route below
 import {
   createGameSchema,
   updateGameSchema,
@@ -15,6 +13,7 @@ import {
   getAssetsSchema,
   importGameSchema,
   finderDetailsSchema,
+  rawgDetailsSchema,
 } from './games.validation';
 import { getProviderStatus } from './finder/finder.service';
 import { gameStatusQuerySchema } from '../query/query.validation';
@@ -106,6 +105,7 @@ gamesRouter.get(
   '/finder/details/:externalId',
   authenticate,
   adminOnly,
+  validate(rawgDetailsSchema, 'params'),
   getFinderDetails,
 );
 gamesRouter.get(

@@ -72,6 +72,7 @@ describe('repoManifestSchema', () => {
       ['install', 's'.repeat(16_001)],
       ['steamAppId', '1'.repeat(51)],
       ['rawgId', '2'.repeat(51)],
+      ['igdbId', 'i'.repeat(51)],
       ['steamGridDbId', '3'.repeat(51)],
       ['archive', 'a'.repeat(2001)],
       ['status', 's'.repeat(51)],
@@ -90,6 +91,7 @@ describe('repoManifestSchema', () => {
       ['install', 's'.repeat(16_000)],
       ['executable', 'e'.repeat(255)],
       ['steamAppId', '1'.repeat(50)],
+      ['igdbId', 'i'.repeat(50)],
       ['archive', 'a'.repeat(2000)],
       ['status', 's'.repeat(50)],
     ];
@@ -166,6 +168,7 @@ describe('buildGameInsert', () => {
         executables: ['run.exe', 'helper.exe'],
         steamAppId: '123',
         rawgId: 'rawg-1',
+        igdbId: 'igdb-1',
         steamGridDbId: 'sgdb-1',
         archive: 'archive/game.zip',
         gamedigType: 'minecraft',
@@ -207,6 +210,7 @@ describe('buildGameInsert', () => {
     expect(insert.archive).toBe('/uploads/games/archives/new-game.zip');
     expect(insert.steamAppId).toBe('123');
     expect(insert.rawgId).toBe('rawg-1');
+    expect(insert.igdbId).toBe('igdb-1');
     expect(insert.steamGridDbId).toBe('sgdb-1');
     expect(insert.gamedigType).toBe('minecraft');
     expect(insert.queryPort).toBe(25565);
@@ -271,6 +275,7 @@ describe('buildGameInsert', () => {
     expect(insert.executables).toBeNull();
     expect(insert.steamAppId).toBeNull();
     expect(insert.rawgId).toBeNull();
+    expect(insert.igdbId).toBeNull();
     expect(insert.steamGridDbId).toBeNull();
     expect(insert.gamedigType).toBeNull();
     expect(insert.queryPort).toBeNull();
@@ -290,5 +295,15 @@ describe('buildGameInsert', () => {
     expect(insert.playBlockly).toBeNull();
     expect(insert.stopBlockly).toBeNull();
     expect(insert.queryBlockly).toBeNull();
+  });
+
+  it('maps an explicit igdbId and treats null as absent', () => {
+    const withId = repoManifestSchema.parse(baseManifest({ igdbId: 'igdb-42' }));
+    const withIdInsert = buildGameInsert(withId, extracted, { repoId: 1, newId: 'id-igdb-1' });
+    expect(withIdInsert.igdbId).toBe('igdb-42');
+
+    const explicitNull = repoManifestSchema.parse(baseManifest({ igdbId: null }));
+    const nullInsert = buildGameInsert(explicitNull, extracted, { repoId: 1, newId: 'id-igdb-2' });
+    expect(nullInsert.igdbId).toBeNull();
   });
 });

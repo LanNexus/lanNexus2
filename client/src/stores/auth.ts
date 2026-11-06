@@ -7,17 +7,27 @@ import { useThemeStore } from './theme';
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<AuthUser | null>(null);
   const loading = ref(false);
+  /** True once the session has been resolved, so guards can tell "not loaded yet" from "logged out". */
+  const loaded = ref(false);
+  let loadRequest: Promise<void> | null = null;
 
-  async function loadUser() {
+  function loadUser(): Promise<void> {
+    if (loaded.value) return Promise.resolve();
+    if (loadRequest) return loadRequest;
     loading.value = true;
-    try {
-      user.value = await authApi.me();
-      useThemeStore().initFromUser(user.value?.themeMode);
-    } catch {
-      user.value = null;
-    } finally {
-      loading.value = false;
-    }
+    loadRequest = (async () => {
+      try {
+        user.value = await authApi.me();
+        useThemeStore().initFromUser(user.value?.themeMode);
+      } catch {
+        user.value = null;
+      } finally {
+        loading.value = false;
+        loaded.value = true;
+        loadRequest = null;
+      }
+    })();
+    return loadRequest;
   }
 
   async function login(email: string, password: string) {
@@ -51,5 +61,5 @@ export const useAuthStore = defineStore('auth', () => {
     await authApi.updatePassword(payload);
   }
 
-  return { user, loading, loadUser, login, register, logout, updateProfile, updatePassword };
+  return { user, loading, loaded, loadUser, login, register, logout, updateProfile, updatePassword };
 });

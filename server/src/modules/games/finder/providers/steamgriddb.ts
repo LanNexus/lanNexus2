@@ -9,7 +9,7 @@
  */
 
 import { env } from '../../../../config';
-import { InternalError } from '../../../../shared/errors';
+import { InternalError, BadGatewayError } from '../../../../shared/errors';
 import type { FinderGame, FinderGameDetails, FinderAssets, FinderAsset } from '../types';
 
 const BASE_URL = 'https://www.steamgriddb.com/api/v2';
@@ -40,19 +40,32 @@ async function request<T>(path: string): Promise<T> {
     throw new InternalError('SteamGridDB API key is not configured');
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    headers: {
-      Authorization: `Bearer ${env.STEAMGRIDDB_API_KEY}`,
-    },
-  });
-
-  if (!res.ok) {
-    throw new InternalError(`SteamGridDB API error: ${res.status} ${res.statusText}`);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      headers: {
+        Authorization: `Bearer ${env.STEAMGRIDDB_API_KEY}`,
+      },
+      signal: AbortSignal.timeout(env.FINDER_HTTP_TIMEOUT_MS),
+    });
+  } catch {
+    throw new BadGatewayError('SteamGridDB API request failed');
   }
 
-  const json = (await res.json()) as SteamGridDbResponse<T>;
+  if (!res.ok) {
+    throw new BadGatewayError(
+      `SteamGridDB API error: ${res.status} ${res.statusText || 'upstream error'}`,
+    );
+  }
+
+  let json: SteamGridDbResponse<T>;
+  try {
+    json = (await res.json()) as SteamGridDbResponse<T>;
+  } catch {
+    throw new BadGatewayError('SteamGridDB API returned an invalid response');
+  }
   if (!json.success) {
-    throw new InternalError('SteamGridDB API returned an error');
+    throw new BadGatewayError('SteamGridDB API returned an error');
   }
 
   return json.data;

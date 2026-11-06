@@ -7,6 +7,7 @@
  * Returns: Steam App ID, name, metascore, platforms, capsule image.
  */
 
+import { env } from '../../../../config';
 import type { FinderGame } from '../types';
 
 const STEAM_SEARCH_URL = 'https://store.steampowered.com/api/storesearch/';
@@ -39,10 +40,20 @@ export interface SteamMatch {
 export async function searchSteamStore(term: string): Promise<SteamMatch[]> {
   const url = `${STEAM_SEARCH_URL}?term=${encodeURIComponent(term)}&l=en&cc=US`;
 
-  const res = await fetch(url);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(env.FINDER_HTTP_TIMEOUT_MS) });
+  } catch {
+    return [];
+  }
   if (!res.ok) return [];
 
-  const data = (await res.json()) as SteamSearchResponse;
+  let data: SteamSearchResponse;
+  try {
+    data = (await res.json()) as SteamSearchResponse;
+  } catch {
+    return [];
+  }
   if (!data.items?.length) return [];
 
   return data.items.map((item) => ({

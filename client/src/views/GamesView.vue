@@ -44,13 +44,8 @@ onMounted(() => {
       </button>
     </template>
 
-    <!-- Empty state -->
-    <div v-if="!loading && !store.hasGames" class="flex flex-col items-center justify-center py-16">
-      <p class="text-sm opacity-50">No games found.</p>
-    </div>
-
     <!-- Games grid -->
-    <div v-if="store.hasGames" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
       <GameCard v-for="game in games" :key="game.id" :game="game" />
       <!-- Import card (admin only) -->
       <div
@@ -66,7 +61,7 @@ onMounted(() => {
       <!-- Import from a remote repository (admin only) -->
       <router-link
         v-if="isAdmin"
-        to="/repos"
+        to="/repos/games"
         class="card bg-base-100 shadow-md hover:shadow-xl transition-all border-2 border-dashed border-base-300 flex items-center justify-center min-h-[200px]"
       >
         <div class="text-center p-6">

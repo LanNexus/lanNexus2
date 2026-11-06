@@ -9,7 +9,7 @@
  */
 
 import { env } from '../../../../config';
-import { InternalError } from '../../../../shared/errors';
+import { InternalError, BadRequestError, BadGatewayError } from '../../../../shared/errors';
 import type { FinderGame, FinderGameDetails } from '../types';
 
 const BASE_URL = 'https://api.rawg.io/api';
@@ -48,12 +48,26 @@ async function request<T>(path: string, params: Record<string, string> = {}): Pr
     url.searchParams.set(key, value);
   }
 
-  const res = await fetch(url.toString());
-  if (!res.ok) {
-    throw new InternalError(`RAWG API error: ${res.status} ${res.statusText}`);
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      signal: AbortSignal.timeout(env.FINDER_HTTP_TIMEOUT_MS),
+    });
+  } catch {
+    // Do not include the fetch error message: it can contain the request URL,
+    // which carries the API key as a query parameter.
+    throw new BadGatewayError('RAWG API request failed');
   }
 
-  return (await res.json()) as T;
+  if (!res.ok) {
+    throw new BadGatewayError(`RAWG API error: ${res.status} ${res.statusText || 'upstream error'}`);
+  }
+
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new BadGatewayError('RAWG API returned an invalid response');
+  }
 }
 
 function mapGame(game: RawgGame, provider = 'rawg'): FinderGame {
@@ -88,12 +102,15 @@ export const rawgProvider = {
   },
 
   async getDetails(externalId: string): Promise<FinderGameDetails> {
+    if (!/^\d+$/.test(externalId)) {
+      throw new BadRequestError('RAWG ID must be numeric');
+    }
     const game = await request<RawgDetailResponse>(`/games/${externalId}`);
     return {
       ...mapGame(game),
       description: game.description_raw ?? null,
       screenshots: game.short_screenshots?.map((s) => s.image) ?? [],
-      steamAppId: game.steam_appid ?? null,
+      steamAppId: game.steam_appid != null ? String(game.steam_appid) : null,
       onSteam: game.stores?.some((s) => s.store.name === 'Steam') ?? false,
     };
   },

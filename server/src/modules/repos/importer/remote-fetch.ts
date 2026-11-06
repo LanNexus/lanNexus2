@@ -11,6 +11,12 @@ export interface SafeFetchOptions {
   /** Block hosts that resolve to loopback / private / link-local addresses. */
   denyPrivate?: boolean;
   accept?: string;
+  /** HTTP method. Defaults to GET. */
+  method?: string;
+  /** Request body. Re-sent on same-origin 307/308 redirects. */
+  body?: RequestInit['body'];
+  /** Extra request headers (e.g. authorization). Never sent cross-origin. */
+  headers?: Record<string, string>;
 }
 
 /** Normalize and validate a repo base URL. */
@@ -120,6 +126,10 @@ async function assertPublicHost(hostname: string): Promise<void> {
  */
 export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Response> {
   let current = url;
+  let method = opts.method ?? 'GET';
+  let body = opts.body;
+  const headers: Record<string, string> = { ...opts.headers };
+  if (opts.accept) headers.accept = opts.accept;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const parsed = new URL(current);
@@ -128,9 +138,12 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
     }
 
     const response = await fetch(current, {
+      method,
       redirect: 'manual',
       signal: AbortSignal.timeout(opts.timeoutMs),
-      headers: opts.accept ? { accept: opts.accept } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      // GET/HEAD requests must not carry a body; fetch rejects one.
+      body: method === 'GET' || method === 'HEAD' ? undefined : body,
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -144,9 +157,33 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
         throw new BadRequestError('Repository redirected too many times');
       }
       const next = new URL(location, current);
+
+      // Never follow a cross-origin redirect while the request carries an
+      // auth token: the target is untrusted and would receive the credential.
+      // Credential-free reads (imports, lists, images) keep the previous
+      // follow-redirect behavior so CDN/signing redirects still work.
+      // Comparing against the current hop (not the original) closes the
+      // repo -> evil -> repo token-replay gap.
+      if (next.origin !== parsed.origin && headers.authorization !== undefined) {
+        throw new BadRequestError('Repository redirected to a different origin');
+      }
       if (next.protocol !== 'http:' && next.protocol !== 'https:') {
         throw new BadRequestError('Repository redirected to an unsupported protocol');
       }
+
+      // 303, and 301/302 for non-GET/HEAD, converts the request to GET and
+      // drops the body. 307/308 re-issue the original method and body.
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) &&
+          method !== 'GET' &&
+          method !== 'HEAD')
+      ) {
+        method = 'GET';
+        body = undefined;
+        delete headers['content-type'];
+      }
+
       current = next.toString();
       continue;
     }

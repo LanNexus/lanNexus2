@@ -5,6 +5,7 @@ export interface Game {
   steamGridDbId: string | null;
   steamAppId: string | null;
   rawgId: string | null;
+  igdbId: string | null;
   name: string;
   description: string | null;
   icon: string | null;
@@ -50,6 +51,9 @@ export interface FinderGame {
   rating: number | null;
   thumbnail: string | null;
   provider: string;
+  rawgId?: string | null;
+  igdbId?: string | null;
+  steamAppId?: string | null;
 }
 
 export interface FinderAsset {
@@ -179,7 +183,9 @@ export async function exportGame(id: string): Promise<Blob> {
 
 // Game finder status
 export async function getFinderStatus() {
-  const { data } = await api.get<{ rawg: boolean; steamgriddb: boolean }>('/games/finder/status');
+  const { data } = await api.get<{ rawg: boolean; steamgriddb: boolean; igdb: boolean }>(
+    '/games/finder/status',
+  );
   return data;
 }
 
@@ -199,9 +205,11 @@ export async function getFinderIcon(gameId: string) {
   return data.icon;
 }
 
-// Get full game details from RAWG (description, steam ID)
-export async function getFinderDetails(externalId: string) {
-  const { data } = await api.get<FinderGameDetails>(`/games/finder/details/${externalId}`);
+// Get full game details from a specific provider (description, steam ID)
+export async function getFinderDetails(provider: string, externalId: string) {
+  const { data } = await api.get<FinderGameDetails>(
+    `/games/finder/details/${provider}/${externalId}`,
+  );
   return data;
 }
 
@@ -229,15 +237,28 @@ export async function getFinderAssets(gameId: string) {
   return data;
 }
 
+export interface GameDigType {
+  type: string;
+  name: string;
+  port: number | null;
+}
+
 export async function importFromFinder(payload: {
-  rawgId: string;
-  sgdbId: string;
+  rawgId?: string;
+  igdbId?: string;
+  sgdbId?: string;
   steamAppId?: string;
   assets?: { grid?: number; hero?: number; logo?: number; icon?: number };
-  overrides?: { name?: string; description?: string; type?: string; status?: string };
+  overrides?: Record<string, unknown>;
 }) {
   const { data } = await api.post<Game>('/games/finder/import', payload);
   return data;
+}
+
+// List all GameDig-supported protocols (for the finder's type picker)
+export async function listGameDigTypes() {
+  const { data } = await api.get<{ items: GameDigType[] }>('/query/types');
+  return data.items;
 }
 
 // Game keys API

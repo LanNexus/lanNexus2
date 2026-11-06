@@ -26,7 +26,6 @@ export class ValidationError extends AppError {
   }
 }
 
-// Reserved for the planned authentication work; no route uses these yet.
 export class UnauthorizedError extends AppError {
   constructor(message = 'Unauthorized') {
     super(401, 'UNAUTHORIZED', message);

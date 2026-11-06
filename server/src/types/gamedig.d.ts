@@ -47,6 +47,6 @@ declare module 'gamedig' {
     query(options: GameDigQueryOptions): Promise<GameDigState>;
   }
 
-  export const games: Record<string, { options: Record<string, unknown> }>;
+  export const games: Record<string, { name: string; options: Record<string, unknown> }>;
   export const protocols: Record<string, unknown>;
 }

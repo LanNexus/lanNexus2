@@ -12,6 +12,8 @@ const props = defineProps<{
   submitting?: boolean;
   /** Error message to display. */
   error?: string;
+  /** Custom submit button label. Defaults to "Save Changes" (edit) or "Create Game". */
+  submitLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -50,6 +52,7 @@ const form = ref({
   steamGridDbId: props.game?.steamGridDbId ?? '',
   steamAppId: props.game?.steamAppId ?? '',
   rawgId: props.game?.rawgId ?? '',
+  igdbId: props.game?.igdbId ?? '',
   gamedigType: props.game?.gamedigType ?? '',
   queryPort: props.game?.queryPort != null ? String(props.game.queryPort) : '',
 });
@@ -150,6 +153,7 @@ function onSubmit() {
     steamGridDbId: form.value.steamGridDbId || undefined,
     steamAppId: form.value.steamAppId || undefined,
     rawgId: form.value.rawgId || undefined,
+    igdbId: form.value.igdbId || undefined,
     gamedigType: form.value.gamedigType || undefined,
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
     archive: archiveUrl.value || undefined,
@@ -319,14 +323,19 @@ function onSubmit() {
             placeholder="e.g. 327"
           />
           <FormField
+            v-model="form.igdbId"
+            label="IGDB ID"
+            id="igdbId"
+            name="igdbId"
+            placeholder="e.g. 1942"
+          />
+          <FormField
             v-model="form.steamGridDbId"
             label="SteamGridDB ID"
             id="steamGridDbId"
             name="steamGridDbId"
             placeholder="e.g. 12345"
           />
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <FormField
             v-model="form.steamAppId"
             label="Steam App ID"
@@ -409,7 +418,7 @@ function onSubmit() {
     <div class="flex gap-2">
       <button type="submit" class="btn btn-primary" :disabled="submitting">
         <span v-if="submitting" class="loading loading-spinner loading-sm"></span>
-        {{ isEdit ? 'Save Changes' : 'Create Game' }}
+        {{ submitLabel || (isEdit ? 'Save Changes' : 'Create Game') }}
       </button>
       <button type="button" class="btn btn-ghost" @click="emit('cancel')">
         Cancel

@@ -9,7 +9,7 @@ import { logger } from '@/shared/logger';
 import { isValidId } from './paths';
 import { parseMultipart, type UploadedFile } from './multipart';
 import { parseManifest, type Manifest } from './manifest';
-import { extractImages, readManifest } from './zip';
+import { extractImages, readManifest, type ZipLimits } from './zip';
 import { hashFile } from './hash';
 
 export interface IngestResult {
@@ -67,6 +67,17 @@ export class IngestService {
 
   constructor(private deps: IngestDeps) {}
 
+  /** Zip decompression bounds derived from configuration. */
+  private get zipLimits(): ZipLimits {
+    const { REPO_ZIP_MAX_ENTRY_BYTES, REPO_ZIP_MAX_TOTAL_BYTES, REPO_ZIP_MAX_ENTRIES } =
+      this.deps.config;
+    return {
+      maxEntryBytes: REPO_ZIP_MAX_ENTRY_BYTES,
+      maxTotalBytes: REPO_ZIP_MAX_TOTAL_BYTES,
+      maxEntries: REPO_ZIP_MAX_ENTRIES,
+    };
+  }
+
   /**
    * Stream a multipart upload to a temp file, then run it through the ingest
    * pipeline. The temp directory is always cleaned up.
@@ -74,7 +85,11 @@ export class IngestService {
   async upload(request: Request): Promise<IngestResult> {
     const tmpDir = path.join(this.deps.config.REPO_TMP_DIR, `req-${randomUUID()}`);
     try {
-      const uploaded: UploadedFile = await parseMultipart(request, tmpDir);
+      const uploaded: UploadedFile = await parseMultipart(
+        request,
+        tmpDir,
+        this.deps.config.REPO_MAX_UPLOAD_BYTES,
+      );
       return await this.ingestFile(uploaded.filePath, { zipInPlace: false });
     } finally {
       await cleanupQuietly(tmpDir, { recursive: true });
@@ -91,7 +106,7 @@ export class IngestService {
 
     const { sha256, size } = await hashFile(filePath);
 
-    const raw = await readManifest(filePath);
+    const raw = await readManifest(filePath, this.zipLimits);
     if (!raw) throw new ValidationError('ZIP does not contain manifest.json');
     const rawManifest = raw.toString('utf8');
     const manifest = parseManifest(rawManifest);
@@ -160,7 +175,7 @@ export class IngestService {
     let imagesInstalled = false;
 
     try {
-      await extractImages(filePath, stagedImagesDir);
+      await extractImages(filePath, stagedImagesDir, this.zipLimits);
 
       // For in-place scans the zip is already at its final path; only a fresh
       // upload needs to be copied in and swapped.

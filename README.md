@@ -47,7 +47,7 @@ bun install
 bun run dev
 ```
 
-Serves the repo API on `http://localhost:4000`, plus a browser upload page at `/upload` and an admin console at `/`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` so archives already on disk are indexed immediately. See `repo/README.md` for details.
+Serves the repo API on `http://localhost:4000`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` so archives already on disk are indexed immediately. Set `REPO_AUTH_TOKEN` in `repo/.env` to require a bearer token on write endpoints; reads stay public. Admins can upload local games to a registered repository and remove them from the client's repository page. See `repo/README.md` for details.
 
 ## Database
 

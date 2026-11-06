@@ -1,18 +1,14 @@
 import type { Request, Response } from 'express';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/client';
-import { repos } from '../../db/schema';
-import {
-  BadRequestError,
-  BadGatewayError,
-  ConflictError,
-  NotFoundError,
-} from '../../shared/errors';
+import { games, repos } from '../../db/schema';
+import { BadGatewayError, ConflictError, NotFoundError } from '../../shared/errors';
 import { env } from '../../config';
 import { parsePagination } from '../../shared/utils/pagination';
 import { isUniqueConstraintError } from '../../db/errors';
 import { like } from '../../shared/utils/like';
 import { RepoResource } from './repos.resource';
+import { removeRemoteGame, uploadLocalGameToRepo } from './proxy.service';
 import {
   checkRepoHealth,
   mimeTypeFor,
@@ -22,11 +18,14 @@ import {
   safeFetch,
 } from './importer/remote-fetch';
 import { importGameFromRepo } from './importer/importer.service';
+import { AGGREGATE_MAX_TOTAL_GAMES, fetchAllRemoteGames } from './remote-aggregate';
 import type {
   CreateRepoInput,
+  ListAllRemoteGamesQuery,
   ListRemoteGamesQuery,
   ListReposQuery,
   UpdateRepoInput,
+  UploadRepoGameInput,
 } from './repos.validation';
 
 const LIST_MAX_BYTES = 10_000_000;
@@ -36,6 +35,22 @@ async function findRepoOrFail(id: number) {
   const [repo] = await db.select().from(repos).where(eq(repos.id, id)).limit(1);
   if (!repo) throw new NotFoundError('Repository not found');
   return repo;
+}
+
+/**
+ * Sort aggregated remote games by name (case-insensitive), then by repo and id
+ * so the order is deterministic across requests.
+ */
+function sortAggregatedGames(items: Record<string, unknown>[]): Record<string, unknown>[] {
+  return [...items].sort((a, b) => {
+    const nameA = String(a.name ?? '').toLowerCase();
+    const nameB = String(b.name ?? '').toLowerCase();
+    if (nameA !== nameB) return nameA.localeCompare(nameB);
+    const repoA = Number(a.repoId ?? 0);
+    const repoB = Number(b.repoId ?? 0);
+    if (repoA !== repoB) return repoA - repoB;
+    return String(a.id ?? '').localeCompare(String(b.id ?? ''));
+  });
 }
 
 export async function listRepos(req: Request) {
@@ -73,7 +88,9 @@ export async function getRepo(req: Request) {
 export async function createRepo(req: Request) {
   const input = req.body as CreateRepoInput;
   try {
-    const [repo] = await db.insert(repos).values({ name: input.name, baseUrl: input.baseUrl }).returning();
+    const [repo] = await db.insert(repos)
+      .values({ name: input.name, baseUrl: input.baseUrl, authToken: input.authToken ?? null })
+      .returning();
     return RepoResource.make(repo!);
   } catch (err) {
     if (isUniqueConstraintError(err)) {
@@ -90,9 +107,11 @@ export async function updateRepo(req: Request) {
 
   // Build the update conditionally: Drizzle throws "No values to set" for an
   // empty object, which would surface as a 500 instead of a no-op.
-  const updates: { name?: string; baseUrl?: string } = {};
+  // authToken uses undefined = keep, null = clear, string = replace.
+  const updates: { name?: string; baseUrl?: string; authToken?: string | null } = {};
   if (input.name !== undefined) updates.name = input.name;
   if (input.baseUrl !== undefined) updates.baseUrl = input.baseUrl;
+  if (input.authToken !== undefined) updates.authToken = input.authToken;
 
   if (Object.keys(updates).length > 0) {
     try {
@@ -170,6 +189,52 @@ export async function listRemoteGames(req: Request) {
   return { items, meta: data.meta ?? {} };
 }
 
+/**
+ * Aggregated, paginated list of every game from every registered repository.
+ * Repositories that cannot be reached are reported in `repos` with `ok: false`;
+ * any games they returned before failing are still included.
+ */
+export async function listAllRemoteGames(req: Request) {
+  const query = req.query as unknown as ListAllRemoteGamesQuery;
+  const { page, perPage, offset } = parsePagination(query);
+
+  const repoRows = await db.select().from(repos).orderBy(repos.name);
+
+  if (repoRows.length === 0) {
+    return {
+      items: [],
+      meta: { page, perPage, total: 0, totalPages: 0 },
+      repos: [],
+      truncated: false,
+    };
+  }
+
+  const { items, statuses, truncated } = await fetchAllRemoteGames(repoRows, {
+    search: query.search,
+    type: query.type,
+    status: query.status,
+    timeoutMs: env.REPO_HTTP_TIMEOUT_MS,
+    denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
+    apiPrefix: env.API_PREFIX,
+  });
+
+  const sorted = sortAggregatedGames(items);
+  // The shared budget already bounds `items`, so this slice is defensive only.
+  const capped = sorted.slice(0, AGGREGATE_MAX_TOTAL_GAMES);
+
+  return {
+    items: capped.slice(offset, offset + perPage),
+    meta: {
+      page,
+      perPage,
+      total: capped.length,
+      totalPages: Math.ceil(capped.length / perPage),
+    },
+    repos: statuses,
+    truncated: truncated || sorted.length > capped.length,
+  };
+}
+
 export async function getRemoteGame(req: Request) {
   const { id, gameId } = req.params as unknown as { id: number; gameId: string };
   const repo = await findRepoOrFail(Number(id));
@@ -236,4 +301,24 @@ export async function proxyRemoteImage(req: Request, res: Response) {
 export async function importRepoGame(req: Request) {
   const { id, gameId } = req.params as unknown as { id: number; gameId: string };
   return importGameFromRepo(Number(id), gameId);
+}
+
+/** Upload one of the local library's games to a registered repository. */
+export async function uploadRepoGame(req: Request) {
+  const { id } = req.params as unknown as { id: number };
+  const { gameId } = req.body as UploadRepoGameInput;
+  const repo = await findRepoOrFail(Number(id));
+
+  const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
+  if (!game) throw new NotFoundError('Game not found');
+
+  return uploadLocalGameToRepo(repo, game);
+}
+
+/** Remove a game from a registered repository. */
+export async function removeRepoGame(req: Request, res: Response) {
+  const { id, gameId } = req.params as unknown as { id: number; gameId: string };
+  const repo = await findRepoOrFail(Number(id));
+  await removeRemoteGame(repo, gameId);
+  res.status(204);
 }
