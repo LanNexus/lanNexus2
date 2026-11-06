@@ -164,7 +164,10 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
       // follow-redirect behavior so CDN/signing redirects still work.
       // Comparing against the current hop (not the original) closes the
       // repo -> evil -> repo token-replay gap.
-      if (next.origin !== parsed.origin && headers.authorization !== undefined) {
+      const hasAuthorization = Object.keys(headers).some(
+        (name) => name.toLowerCase() === 'authorization',
+      );
+      if (next.origin !== parsed.origin && hasAuthorization) {
         throw new BadRequestError('Repository redirected to a different origin');
       }
       if (next.protocol !== 'http:' && next.protocol !== 'https:') {

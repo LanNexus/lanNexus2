@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import AdmZip from 'adm-zip';
-import { exportGame } from './games.export';
+import { exportGame, resolveUploadPath } from './games.export';
 import type { Game } from '../../db/schema';
 
 // Use a temp directory for test files so we don't touch the real uploads dir
@@ -396,5 +396,37 @@ describe('exportGame', () => {
     const { filename } = exportTest(game);
     expect(filename).not.toMatch(/[ &!@#]/);
     expect(filename).toContain('sanitize-test');
+  });
+});
+
+describe('resolveUploadPath', () => {
+  const dir = path.join(TEST_DIR, 'uploads');
+
+  it('resolves a nested upload path', () => {
+    expect(resolveUploadPath('/uploads/games/icon.png', dir)).toBe(
+      path.join(dir, 'games', 'icon.png'),
+    );
+  });
+
+  it('returns null for URLs outside the /uploads/ prefix', () => {
+    expect(resolveUploadPath('/uploads-evil/secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('/other/secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('https://evil.test/uploads/secret.png', dir)).toBeNull();
+  });
+
+  it('returns null for paths that escape the uploads directory', () => {
+    expect(resolveUploadPath('/uploads/../secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('/uploads/../../etc/passwd', dir)).toBeNull();
+  });
+
+  it('returns null for a sibling directory that shares the uploads prefix', () => {
+    // A bare startsWith(base) check would wrongly accept this; the separator
+    // is what keeps /uploads-evil out.
+    expect(resolveUploadPath('/uploads/../uploads-evil/secret.png', dir)).toBeNull();
+  });
+
+  it('rejects the uploads directory itself (resolved === base)', () => {
+    // Reading the directory would fail with EISDIR; treat it as not-a-file.
+    expect(resolveUploadPath('/uploads/', dir)).toBeNull();
   });
 });

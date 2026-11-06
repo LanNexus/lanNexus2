@@ -26,7 +26,8 @@ export function resolveUploadPath(url: string, uploadsDir: string): string | nul
   if (!url.startsWith(UPLOADS_URL_PREFIX)) return null;
   const base = path.resolve(uploadsDir);
   const resolved = path.resolve(base, url.slice(UPLOADS_URL_PREFIX.length));
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
+  // Reject the uploads directory itself as well as anything escaping it.
+  if (resolved === base || !resolved.startsWith(base + path.sep)) return null;
   return resolved;
 }
 

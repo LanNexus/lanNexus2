@@ -21,6 +21,15 @@ describe('repo auth token', () => {
       const res = await ctx.app.request('/games', { method: 'POST', body: uploadForm(zip) });
       expect(res.status).toBe(201);
     });
+
+    it('treats an empty configured token as unconfigured', async () => {
+      ctx.cleanup();
+      ctx = createTestContext({ REPO_AUTH_TOKEN: '' });
+
+      const zip = makeGameZip({ id: 'game-1', name: 'Test Game' });
+      const res = await ctx.app.request('/games', { method: 'POST', body: uploadForm(zip) });
+      expect(res.status).toBe(201);
+    });
   });
 
   describe('when configured', () => {
@@ -69,6 +78,25 @@ describe('repo auth token', () => {
         body: uploadForm(zip),
       });
       expect(res.status).toBe(401);
+    });
+
+    it('rejects malformed authorization headers without falling back to open', async () => {
+      const zip = makeGameZip({ id: 'game-1', name: 'Test Game' });
+      const malformed = [
+        'Bearer', // scheme with no token
+        'Bearer   ', // scheme with only whitespace
+        TOKEN, // token without a scheme
+        `Bearer ${TOKEN} extra`, // trailing junk is not the exact token
+      ];
+
+      for (const authorization of malformed) {
+        const res = await ctx.app.request('/games', {
+          method: 'POST',
+          headers: { authorization },
+          body: uploadForm(zip),
+        });
+        expect(res.status).toBe(401);
+      }
     });
 
     it('accepts a valid token with a case-insensitive scheme', async () => {
