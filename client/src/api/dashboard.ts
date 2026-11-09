@@ -1,8 +1,9 @@
 import { api } from './axios';
 
 export interface DashboardPlayer {
+  userId: number;
   userName: string | null;
-  userEmail: string;
+  userEmail: string | null;
   avatarOptions?: Record<string, unknown> | null;
 }
 

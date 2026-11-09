@@ -4,7 +4,7 @@ interface EventMemberData {
   id: number;
   userId: number;
   displayName: string | null;
-  email: string;
+  email: string | null;
   role: string;
   avatarOptions: unknown;
   createdAt: string | Date;

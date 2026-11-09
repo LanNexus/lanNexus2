@@ -2,8 +2,9 @@
 import { getAvatarUrl } from '../api/avatars';
 
 export interface CardPlayer {
+  userId: number;
   userName: string | null;
-  userEmail: string;
+  userEmail: string | null;
   avatarOptions?: Record<string, unknown> | null;
 }
 
@@ -17,13 +18,8 @@ defineProps<{
   players: CardPlayer[];
 }>();
 
-const avatarCache = new Map<string, string>();
-
 function avatarSrc(email: string, avatarOptions?: Record<string, unknown> | null): string {
-  if (!avatarCache.has(email)) {
-    avatarCache.set(email, getAvatarUrl(avatarOptions || { seed: email }, 'svg'));
-  }
-  return avatarCache.get(email)!;
+  return getAvatarUrl(avatarOptions || { seed: email }, 'svg');
 }
 </script>
 
@@ -61,10 +57,10 @@ function avatarSrc(email: string, avatarOptions?: Record<string, unknown> | null
     <div v-if="players.length > 0" class="absolute bottom-0 left-0 right-0 z-10 flex items-end gap-1 p-2 bg-gradient-to-t from-black/60 to-transparent">
       <div
         v-for="player in players"
-        :key="player.userEmail"
+        :key="player.userId"
         class="w-8 h-8 rounded overflow-hidden bg-base-300 flex-shrink-0 ring-2 ring-white/30"
       >
-        <img :src="avatarSrc(player.userEmail, player.avatarOptions)" :alt="player.userName || player.userEmail" class="w-full h-full object-cover" />
+        <img :src="avatarSrc(String(player.userId), player.avatarOptions)" :alt="player.userName || player.userEmail || 'Player'" class="w-full h-full object-cover" />
       </div>
     </div>
   </div>

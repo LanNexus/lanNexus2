@@ -249,6 +249,7 @@ export async function getDashboard() {
       gameHeroImage: games.heroImage,
       userName: users.displayName,
       userEmail: users.email,
+      userId: users.id,
       avatarOptions: users.avatarOptions,
     })
     .from(playSessions)
@@ -265,7 +266,7 @@ export async function getDashboard() {
     gameLogo: string | null;
     gameHeaderImage: string | null;
     gameHeroImage: string | null;
-    players: Array<{ userName: string | null; userEmail: string; avatarOptions: any }>;
+    players: Array<{ userId: number; userName: string | null; userEmail: string | null; avatarOptions: unknown }>;
   }>();
 
   for (const row of activeSessionRows) {
@@ -282,8 +283,9 @@ export async function getDashboard() {
       });
     }
     const entry = gameMap.get(row.gameId)!;
-    if (!entry.players.some((p) => p.userEmail === row.userEmail)) {
+    if (!entry.players.some((p) => p.userId === row.userId)) {
       entry.players.push({
+        userId: row.userId,
         userName: row.userName,
         userEmail: row.userEmail,
         avatarOptions: row.avatarOptions,
@@ -301,6 +303,7 @@ export async function getDashboard() {
   const nowPlayers = nowGameId
     ? await db
         .select({
+          userId: users.id,
           userName: users.displayName,
           userEmail: users.email,
           avatarOptions: users.avatarOptions,
@@ -316,6 +319,7 @@ export async function getDashboard() {
   const nextPlayers = nextActivity?.gameId
     ? await db
         .select({
+          userId: users.id,
           userName: users.displayName,
           userEmail: users.email,
           avatarOptions: users.avatarOptions,
@@ -365,6 +369,7 @@ export async function getDashboard() {
           gameHeaderImage: currentActivity.gameHeaderImage,
           gameHeroImage: currentActivity.gameHeroImage,
           players: nowPlayers.map((p) => ({
+            userId: p.userId,
             userName: p.userName,
             userEmail: p.userEmail,
             avatarOptions: p.avatarOptions as Record<string, unknown> | null,
@@ -381,6 +386,7 @@ export async function getDashboard() {
             gameHeroImage: mostPlayedActive.gameHeroImage,
             playerCount: mostPlayedActive.players.length,
             players: nowPlayers.map((p) => ({
+              userId: p.userId,
               userName: p.userName,
               userEmail: p.userEmail,
               avatarOptions: p.avatarOptions as Record<string, unknown> | null,
@@ -401,6 +407,7 @@ export async function getDashboard() {
           gameHeaderImage: nextActivity.gameHeaderImage,
           gameHeroImage: nextActivity.gameHeroImage,
           players: nextPlayers.map((p) => ({
+            userId: p.userId,
             userName: p.userName,
             userEmail: p.userEmail,
             avatarOptions: p.avatarOptions as Record<string, unknown> | null,
@@ -416,6 +423,7 @@ export async function getDashboard() {
       gameHeroImage: g.gameHeroImage,
       playerCount: g.players.length,
       players: g.players.map((p) => ({
+        userId: p.userId,
         userName: p.userName,
         userEmail: p.userEmail,
         avatarOptions: p.avatarOptions as Record<string, unknown> | null,

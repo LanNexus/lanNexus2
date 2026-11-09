@@ -67,14 +67,8 @@ function formatTime(dateStr: string): string {
   });
 }
 
-const avatarCache = new Map<string, string>();
-
-function avatarSrc(session: { userEmail: string; avatarOptions?: Record<string, unknown> | null }): string {
-  const key = session.userEmail;
-  if (!avatarCache.has(key)) {
-    avatarCache.set(key, getAvatarUrl(session.avatarOptions || { seed: session.userEmail }, 'svg'));
-  }
-  return avatarCache.get(key)!;
+function avatarSrc(session: { userId: number; userEmail: string | null; avatarOptions?: Record<string, unknown> | null }): string {
+  return getAvatarUrl(session.avatarOptions || { seed: String(session.userId) }, 'svg');
 }
 
 const maxTopGameSeconds = computed(() => {
@@ -177,7 +171,7 @@ onUnmounted(() => {
               <td>
                 <div class="flex items-center gap-2">
                   <div class="w-8 h-8 rounded-lg overflow-hidden bg-base-300 flex-shrink-0">
-                    <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail" class="w-full h-full object-cover" />
+                    <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail || 'Player'" class="w-full h-full object-cover" />
                   </div>
                   <span class="font-medium text-sm">{{ session.userName || session.userEmail }}</span>
                 </div>

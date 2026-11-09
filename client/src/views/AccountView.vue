@@ -67,14 +67,17 @@ function formatDuration(startedAt: string): string {
 
 onMounted(async () => {
   if (user.value) {
-    email.value = user.value.email;
+    email.value = user.value.email ?? '';
     displayName.value = user.value.displayName || '';
   }
   await sessionsStore.fetchAllSessions({ mode: 'active' });
   try {
-    discordLinked.value = await getDiscordStatus();
+    await auth.loadConfig();
+    if (auth.discordEnabled) {
+      discordLinked.value = await getDiscordStatus();
+    }
   } catch {
-    // Discord OAuth might not be configured
+    discordError.value = 'Failed to load Discord settings. Please refresh to try again.';
   }
   timer = setInterval(() => { now.value = Date.now(); }, 10000);
 });
@@ -257,11 +260,10 @@ async function submitPassword() {
       </div>
 
       <!-- Discord Connection -->
-      <div class="card bg-base-100 shadow-md">
+      <div v-if="discordError" class="alert alert-error text-sm py-2">{{ discordError }}</div>
+      <div v-if="auth.discordEnabled" class="card bg-base-100 shadow-md">
         <div class="card-body">
           <h2 class="card-title">Discord</h2>
-
-          <div v-if="discordError" class="alert alert-error text-sm py-2">{{ discordError }}</div>
 
           <div v-if="discordLinked" class="flex items-center gap-3 mt-2">
             <span class="text-sm opacity-80">Discord account linked</span>

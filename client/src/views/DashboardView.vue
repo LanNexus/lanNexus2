@@ -43,12 +43,8 @@ function formatDuration(seconds: number): string {
   return `${hours}h ${mins % 60}m`;
 }
 
-const avatarCache = new Map<string, string>();
 function avatarSrc(email: string, avatarOptions?: Record<string, unknown> | null): string {
-  if (!avatarCache.has(email)) {
-    avatarCache.set(email, getAvatarUrl(avatarOptions || { seed: email }, 'svg'));
-  }
-  return avatarCache.get(email)!;
+  return getAvatarUrl(avatarOptions || { seed: email }, 'svg');
 }
 
 function switchTab() {
@@ -98,10 +94,10 @@ onUnmounted(() => {
             <div v-if="nowDisplay.players.length > 0" class="flex items-center gap-2 pt-2 flex-wrap">
               <div
                 v-for="player in nowDisplay.players"
-                :key="player.userEmail"
+                :key="player.userId"
                 class="w-10 h-10 rounded-lg overflow-hidden ring-2 ring-white/30 flex-shrink-0"
               >
-                <img :src="avatarSrc(player.userEmail, player.avatarOptions)" :alt="player.userName || player.userEmail" class="w-full h-full object-cover" />
+                <img :src="avatarSrc(String(player.userId), player.avatarOptions)" :alt="player.userName || player.userEmail || 'Player'" class="w-full h-full object-cover" />
               </div>
             </div>
           </div>
@@ -128,10 +124,10 @@ onUnmounted(() => {
             <div v-if="nextEvent.players.length > 0" class="flex items-center gap-2 pt-2 flex-wrap">
               <div
                 v-for="player in nextEvent.players"
-                :key="player.userEmail"
+                :key="player.userId"
                 class="w-10 h-10 rounded-lg overflow-hidden ring-2 ring-white/30 flex-shrink-0"
               >
-                <img :src="avatarSrc(player.userEmail, player.avatarOptions)" :alt="player.userName || player.userEmail" class="w-full h-full object-cover" />
+                <img :src="avatarSrc(String(player.userId), player.avatarOptions)" :alt="player.userName || player.userEmail || 'Player'" class="w-full h-full object-cover" />
               </div>
             </div>
           </div>

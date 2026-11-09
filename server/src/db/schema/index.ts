@@ -1,5 +1,6 @@
 export { users } from './users';
 export { sessions } from './sessions';
+export { serverIdentity, basicCredentials, desktopLogins } from './desktop-auth';
 export { games, type Game, type NewGame } from './games';
 export { repos, type Repo, type NewRepo } from './repos';
 export { gameKeys, type GameKey, type NewGameKey } from './game-keys';

@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { db } from '../../db/client';
 import { users } from '../../db/schema';
 import { eq, ne, and } from 'drizzle-orm';
-import { ConflictError, UnauthorizedError, BadRequestError } from '../../shared/errors';
+import { ConflictError, UnauthorizedError, BadRequestError, ForbiddenError } from '../../shared/errors';
 import { isUniqueConstraintError } from '../../db/errors';
 import { hashPassword, verifyPassword } from '../../auth/crypto';
 import { createSession, createSessionCookie, clearSessionCookie, invalidateSession } from '../../auth/session';
@@ -83,6 +83,9 @@ export async function me(req: Request) {
 
 export async function updateProfile(req: Request) {
   const input = req.body as UpdateProfileInput;
+  if (req.sessionKind === 'desktop-basic' && input.email !== undefined) {
+    throw new ForbiddenError('Basic players cannot claim an email; sign in with Discord to link an account');
+  }
   const userId = req.user!.id;
 
   // Check email uniqueness if changing email
@@ -115,6 +118,9 @@ export async function updateProfile(req: Request) {
 }
 
 export async function updatePassword(req: Request, res: Response) {
+  if (req.sessionKind === 'desktop-basic') {
+    throw new ForbiddenError('Basic players must verify an account before setting a password');
+  }
   const input = req.body as UpdatePasswordInput;
   const userId = req.user!.id;
 

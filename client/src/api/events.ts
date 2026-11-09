@@ -66,7 +66,7 @@ export interface EventMember {
   id: number;
   userId: number;
   displayName: string | null;
-  email: string;
+  email: string | null;
   role: string;
   avatarOptions: Record<string, unknown> | null;
   joinedAt: string;
@@ -75,7 +75,7 @@ export interface EventMember {
 export interface EventUser {
   id: number;
   displayName: string | null;
-  email: string;
+  email: string | null;
   role: string;
   avatarOptions: Record<string, unknown> | null;
 }

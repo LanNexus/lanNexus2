@@ -92,6 +92,7 @@ export interface SerializedEvent {
 }
 
 export type WSEvent =
+  | { type: 'connection:ready'; payload: Record<string, never> }
   | { type: 'game:created'; payload: SerializedGame }
   | { type: 'game:updated'; payload: SerializedGame }
   | { type: 'game:deleted'; payload: { id: string } }

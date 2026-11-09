@@ -1,6 +1,8 @@
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { validateSessionToken, parseSessionCookie } from '../auth/session';
+import { resolveRequestSession } from '@/auth/request-session';
+import { UnauthorizedError } from '@/shared/errors';
+import { logger } from '@/shared/utils/logger';
 import type { WSEvent } from './events';
 import type { AuthenticatedSocket } from './types';
 
@@ -10,49 +12,41 @@ let wss: WebSocketServer | null = null;
  * Initialize the WebSocket server on the existing HTTP server.
  * Clients connect to the same port at the /ws path.
  */
-export function initWebSocketServer(server: Server): void {
+export function initWebSocketServer(server: Server): WebSocketServer {
   wss = new WebSocketServer({ server, path: '/ws' });
+  const currentServer = wss;
 
   wss.on('connection', (ws: WebSocket, req) => {
-    // Authenticate via session cookie from the upgrade request
-    const token = parseSessionCookie(req.headers.cookie);
-
-    if (!token) {
-      ws.close(4001, 'Authentication required');
-      return;
-    }
-
-    validateSessionToken(token).then((result) => {
-      if (!result.session || !result.user) {
-        ws.close(4001, 'Invalid session');
-        return;
-      }
-
+    const authenticateSocket = async () => {
+      const { user } = await resolveRequestSession(req.headers);
+      if (ws.readyState !== WebSocket.OPEN) return;
       const socket = ws as AuthenticatedSocket;
-      socket.user = result.user;
+      socket.user = user;
+    };
+    const rejectSocket = (error: unknown) => {
+      const socket = ws as AuthenticatedSocket;
+      socket.user = undefined;
+      if (!(error instanceof UnauthorizedError)) logger.error('WebSocket session validation failed');
+      ws.close(error instanceof UnauthorizedError ? 4001 : 1011, 'Session validation failed');
+    };
+    // Error listeners must exist even when a socket closes during authentication.
+    ws.on('error', () => logger.warn('WebSocket connection error'));
+    authenticateSocket().then(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const socket = ws as AuthenticatedSocket;
       socket.isAlive = true;
-
-      // Heartbeat: respond to pings
       socket.on('pong', () => {
         socket.isAlive = true;
+        // Long-lived sockets must notice revoked sessions and policy changes.
+        void authenticateSocket().catch(rejectSocket);
       });
-
-      socket.on('close', () => {
-        // Connection closed — no cleanup needed beyond GC
-      });
-
-      socket.on('error', () => {
-        // Error — connection will close
-      });
-    }).catch(() => {
-      ws.close(4001, 'Authentication failed');
-    });
+      socket.send(JSON.stringify({ type: 'connection:ready', payload: {} }));
+    }).catch(rejectSocket);
   });
 
   // Heartbeat interval: terminate dead connections
   const interval = setInterval(() => {
-    if (!wss) return;
-    wss.clients.forEach((ws) => {
+    currentServer.clients.forEach((ws) => {
       const socket = ws as AuthenticatedSocket;
       if (socket.isAlive === false) {
         socket.terminate();
@@ -65,7 +59,9 @@ export function initWebSocketServer(server: Server): void {
 
   wss.on('close', () => {
     clearInterval(interval);
+    if (wss === currentServer) wss = null;
   });
+  return currentServer;
 }
 
 /**

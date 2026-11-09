@@ -62,7 +62,8 @@ export function parseQParameter(rawQ: unknown): Record<string, unknown> {
 
 /**
  * Normalize options so that DiceBear receives arrays for all choice fields.
- * Scalar keys are preserved as-is. Unknown/null/undefined values are stripped.
+ * Scalar keys are preserved as-is. Null/undefined values are stripped.
+ * Explicit feature choices are always visible unless a probability is supplied.
  */
 export function normalizeOptions(input: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -83,6 +84,17 @@ export function normalizeOptions(input: Record<string, unknown>): Record<string,
       // Wrap scalar in single-element array
       result[key] = [value];
     }
+  }
+
+  for (const feature of ['accessories', 'facialHair', 'top'] as const) {
+    const probability = `${feature}Probability`;
+    if (!Object.hasOwn(input, feature) || result[probability] !== undefined) continue;
+    const value = input[feature];
+    if (value === undefined) continue;
+    const choices = Array.isArray(value) ? value : [value];
+    result[probability] = choices.some((choice) =>
+      typeof choice === 'string' && choice.length > 0 && choice !== 'blank' && choice !== 'noHair'
+    ) ? 100 : 0;
   }
 
   return result;

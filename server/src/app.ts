@@ -6,6 +6,7 @@ import { APP_ROOT, env } from './config';
 import { requestLogger } from './middleware/request-logger';
 import { errorHandler } from './middleware/error';
 import { authRouter } from './modules/auth/auth.routes';
+import { desktopAuthRouter } from '@/modules/auth/desktop.routes';
 import { keysRouter } from './modules/keys/keys.routes';
 import { gamesRouter } from './modules/games/games.routes';
 import { adminRouter } from './modules/admin/admin.routes';
@@ -48,6 +49,7 @@ export function createApp() {
 
   // Routes
   app.use(env.API_PREFIX, authRouter);
+  app.use(env.API_PREFIX, desktopAuthRouter);
   app.use(`${env.API_PREFIX}/games`, keysRouter);
   app.use(`${env.API_PREFIX}/games`, gamesRouter);
   app.use(`${env.API_PREFIX}/admin`, adminRouter);

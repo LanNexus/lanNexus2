@@ -19,7 +19,9 @@ defineProps<{
         <figure v-if="game.imageCard || game.headerImage" class="bg-base-300 rounded-t-3xl overflow-hidden">
           <img :src="game.imageCard || game.headerImage!" :alt="game.name" class="w-full h-auto" />
         </figure>
-
+        <div v-else class="card-body min-h-[200px] items-center justify-center text-center">
+          <h2 class="card-title">{{ game.name }}</h2>
+        </div>
       </div>
     </router-link>
   </div>

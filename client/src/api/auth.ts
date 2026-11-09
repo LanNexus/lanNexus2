@@ -2,11 +2,23 @@ import { api } from './axios';
 
 export interface AuthUser {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
   avatarOptions?: Record<string, unknown> | null;
   themeMode?: string;
   role?: string;
+}
+
+export interface AuthConfig {
+  serverId: string;
+  serverName: string;
+  mode: 'basic' | 'discord';
+  protocolVersion: number;
+}
+
+export async function getAuthConfig() {
+  const { data } = await api.get<AuthConfig>('/auth/config');
+  return data;
 }
 
 export async function login(email: string, password: string) {

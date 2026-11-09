@@ -597,6 +597,8 @@ Open `http://localhost:5173`.
 
 ### LAN access
 
+The API runs a native client UDP discovery responder on `0.0.0.0:50000`. It accepts only `lannexus://get_ip` and unicasts JSON (`protocol`, `port`, `serverName`, `version`, `maintenance`) to the sender's IP and source port. The native client binds port `0` for an OS-assigned reply port. It advertises HTTP on `PORT`, not the Vite port. `SERVER_NAME` defaults to `LAN Nexus Server`; set `UDP_DISCOVERY_ENABLED=false` to disable discovery. Allow server UDP `50000`, client application UDP replies, and the API's TCP port through LAN firewalls. Startup/socket failures are logged without stopping HTTP.
+
 There is no mDNS/Avahi responder. Vite binds to `0.0.0.0`, so other devices on the LAN reach the app at `http://<host-ip>:5173` (the client proxy then talks to the API on `localhost:3000` of the host). `.local` hostnames are no longer advertised; use the host's IP address.
 
 When using Discord login, register the callback URL that matches how you reach the server, e.g. `http://<host-ip>:3000/api/v1/auth/discord/callback` in the Discord Developer Portal.

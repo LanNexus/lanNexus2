@@ -52,7 +52,7 @@ function formatTime(dateStr: string): string {
 onMounted(async () => {
   try {
     const user = await store.getUser(id);
-    email.value = user.email;
+    email.value = user.email ?? '';
     displayName.value = user.displayName || '';
     role.value = user.role;
   } catch {
@@ -69,7 +69,7 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     await store.updateUser(id, {
-      email: email.value,
+      ...(email.value ? { email: email.value } : {}),
       displayName: displayName.value || null,
       role: role.value,
     });

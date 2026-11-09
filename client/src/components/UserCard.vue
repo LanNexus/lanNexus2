@@ -22,7 +22,7 @@ function avatarSrc(): string {
       <div class="flex items-start gap-4">
         <div class="avatar">
           <div class="w-12 h-12 rounded-lg overflow-hidden bg-base-300">
-            <img :src="avatarSrc()" :alt="user.displayName || user.email" class="w-full h-full object-cover" />
+            <img :src="avatarSrc()" :alt="user.displayName || user.email || 'Player'" class="w-full h-full object-cover" />
           </div>
         </div>
         <div class="min-w-0 flex-1">
@@ -39,7 +39,7 @@ function avatarSrc(): string {
         <button
           class="btn btn-sm btn-error"
           :disabled="user.id === currentUserId"
-          @click="emit('delete', user.id, user.email)"
+          @click="emit('delete', user.id, user.email || user.displayName || 'Player')"
         >
           Delete
         </button>

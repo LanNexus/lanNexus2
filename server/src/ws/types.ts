@@ -6,6 +6,6 @@ import type { SessionUser } from '../auth/session';
  * Attached during the upgrade handshake.
  */
 export interface AuthenticatedSocket extends WebSocket {
-  user: SessionUser;
+  user?: SessionUser;
   isAlive: boolean;
 }

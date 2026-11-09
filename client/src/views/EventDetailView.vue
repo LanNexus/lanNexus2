@@ -190,7 +190,7 @@ onMounted(async () => {
                 <img
                   v-if="member.avatarOptions"
                   :src="getAvatarUrl(member.avatarOptions)"
-                  :alt="member.displayName || member.email"
+                  :alt="member.displayName || member.email || 'Player'"
                   class="w-full h-full"
                 />
                 <div
@@ -259,7 +259,7 @@ onMounted(async () => {
                     <img
                       v-if="user.avatarOptions"
                       :src="getAvatarUrl(user.avatarOptions)"
-                      :alt="user.displayName || user.email"
+                      :alt="user.displayName || user.email || 'Player'"
                       class="w-full h-full"
                     />
                     <div

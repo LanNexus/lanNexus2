@@ -7,6 +7,13 @@ import { useThemeStore } from './theme';
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<AuthUser | null>(null);
   const loading = ref(false);
+  const discordEnabled = ref(false);
+
+  async function loadConfig() {
+    discordEnabled.value = false;
+    const config = await authApi.getAuthConfig();
+    discordEnabled.value = config.mode === 'discord';
+  }
 
   async function loadUser() {
     loading.value = true;
@@ -51,5 +58,5 @@ export const useAuthStore = defineStore('auth', () => {
     await authApi.updatePassword(payload);
   }
 
-  return { user, loading, loadUser, login, register, logout, updateProfile, updatePassword };
+  return { user, loading, discordEnabled, loadConfig, loadUser, login, register, logout, updateProfile, updatePassword };
 });

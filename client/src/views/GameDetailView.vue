@@ -98,7 +98,7 @@ async function handleStop() {
 }
 
 function avatarSrc(session: PlaySession): string {
-  return getAvatarUrl(session.avatarOptions || { seed: session.userEmail }, 'svg');
+  return getAvatarUrl(session.avatarOptions || { seed: String(session.userId) }, 'svg');
 }
 
 function formatDuration(startedAt: string): string {
@@ -304,7 +304,7 @@ onUnmounted(() => {
               class="flex items-center gap-2 bg-base-200 rounded-lg px-3 py-2"
             >
               <div class="w-8 h-8 rounded-lg overflow-hidden bg-base-300 flex-shrink-0">
-                <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail" class="w-full h-full object-cover" />
+                <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail || 'Player'" class="w-full h-full object-cover" />
               </div>
               <div class="flex items-center gap-2">
                 <span

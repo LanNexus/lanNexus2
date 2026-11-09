@@ -3,7 +3,7 @@ import { Resource } from '../../shared/resources/resource';
 /** Fields we're willing to expose for a user in API responses. */
 export type UserSerializable = {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
   avatarOptions?: unknown;
   themeMode?: string;

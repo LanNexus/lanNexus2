@@ -27,6 +27,8 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
+  SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
+  UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
 
   // SQLite database file. Relative paths are resolved against the server/
   // directory so the process works regardless of the current working
@@ -43,8 +45,8 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 
   // Discord OAuth
-  DISCORD_CLIENT_ID: z.string().min(1).optional(),
-  DISCORD_CLIENT_SECRET: z.string().min(1).optional(),
+  DISCORD_CLIENT_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().min(1).optional()),
+  DISCORD_CLIENT_SECRET: z.preprocess((value) => value === '' ? undefined : value, z.string().min(1).optional()),
   DISCORD_REDIRECT_URI: optionalUrl,
   FRONTEND_URL: optionalUrl,
 
