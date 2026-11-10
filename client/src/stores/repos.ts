@@ -5,6 +5,8 @@ import type {
   Repo,
   RemoteGameSummary,
   RemoteGameDetail,
+  RemoteServerSummary,
+  RemoteServerDetail,
   RepoHealth,
   AggregatedRemoteGame,
   RepoFetchStatus,
@@ -13,8 +15,10 @@ import type {
   ListReposParams,
   ListRemoteGamesParams,
   ListAllRemoteGamesParams,
+  ListRemoteServersParams,
 } from '../api/repos';
 import type { Game } from '../api/games';
+import type { Server } from '../api/servers';
 
 /**
  * Upstream repositories may omit optional fields; fill in safe defaults so
@@ -33,6 +37,25 @@ function normalizeRemoteGame<T extends RemoteGameSummary>(game: T): T {
     executables: Array.isArray(game.executables) ? game.executables : [],
     size: Number.isFinite(size) ? size : 0,
     updatedAt: game.updatedAt || '',
+  };
+}
+
+/**
+ * Remote servers carry no images and their summary is a flat record; fill in
+ * safe defaults so views never have to guard against undefined sizes or
+ * missing game links.
+ */
+function normalizeRemoteServer<T extends RemoteServerSummary>(server: T): T {
+  const size = Number(server.size);
+  return {
+    ...server,
+    name: typeof server.name === 'string' && server.name.length > 0 ? server.name : 'Unnamed Server',
+    gameId: server.gameId ?? null,
+    gameName: server.gameName ?? null,
+    gamedigType: server.gamedigType ?? null,
+    status: server.status ?? null,
+    size: Number.isFinite(size) ? size : 0,
+    updatedAt: server.updatedAt || '',
   };
 }
 
@@ -72,9 +95,21 @@ export const useReposStore = defineStore('repos', () => {
   const uploadingKeys = ref<string[]>([]);
   const removingKeys = ref<string[]>([]);
 
+  // Remote servers state (single repo)
+  const remoteServers = ref<RemoteServerSummary[]>([]);
+  const remoteServerMeta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
+  const remoteServerLoading = ref(false);
+  const remoteServerSearchTerm = ref('');
+
+  // In-flight server imports/uploads/removals keyed by "repoId:serverId".
+  const importingServerKeys = ref<string[]>([]);
+  const uploadingServerKeys = ref<string[]>([]);
+  const removingServerKeys = ref<string[]>([]);
+
   const hasRepos = computed(() => repos.value.length > 0);
   const totalPages = computed(() => meta.value.totalPages);
   const remoteTotalPages = computed(() => remoteMeta.value.totalPages);
+  const remoteServerTotalPages = computed(() => remoteServerMeta.value.totalPages);
 
   async function fetchRepos(params?: ListReposParams) {
     loading.value = true;
@@ -235,6 +270,99 @@ export const useReposStore = defineStore('repos', () => {
     remoteMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
   }
 
+  function remoteServerKey(repoId: number, serverId: string): string {
+    return `${repoId}:${serverId}`;
+  }
+
+  let remoteServerRequestId = 0;
+
+  async function fetchRemoteServers(repoId: number, params?: ListRemoteServersParams) {
+    // Ignore responses from superseded requests (rapid search / pagination).
+    const requestId = ++remoteServerRequestId;
+    remoteServerLoading.value = true;
+    try {
+      const result = await reposApi.listRemoteServers(repoId, {
+        search: remoteServerSearchTerm.value || undefined,
+        ...params,
+      });
+      if (requestId !== remoteServerRequestId) return;
+      remoteServers.value = result.items.map(normalizeRemoteServer);
+      remoteServerMeta.value = result.meta;
+    } catch (err) {
+      // A superseded request must not surface a stale error over fresh data.
+      if (requestId === remoteServerRequestId) throw err;
+    } finally {
+      if (requestId === remoteServerRequestId) remoteServerLoading.value = false;
+    }
+  }
+
+  async function fetchRemoteServer(
+    repoId: number,
+    serverId: string,
+  ): Promise<RemoteServerDetail | null> {
+    try {
+      const detail = await reposApi.getRemoteServer(repoId, serverId);
+      return normalizeRemoteServer(detail) as RemoteServerDetail;
+    } catch {
+      return null;
+    }
+  }
+
+  async function importServer(repoId: number, serverId: string): Promise<Server> {
+    const key = remoteServerKey(repoId, serverId);
+    importingServerKeys.value = [...importingServerKeys.value, key];
+    try {
+      return await reposApi.importRemoteServer(repoId, serverId);
+    } finally {
+      importingServerKeys.value = importingServerKeys.value.filter((k) => k !== key);
+    }
+  }
+
+  function isImportingServer(repoId: number, serverId: string): boolean {
+    return importingServerKeys.value.includes(remoteServerKey(repoId, serverId));
+  }
+
+  async function uploadServerToRepo(
+    repoId: number,
+    serverId: string,
+  ): Promise<RemoteServerDetail> {
+    const key = remoteServerKey(repoId, serverId);
+    uploadingServerKeys.value = [...uploadingServerKeys.value, key];
+    try {
+      return await reposApi.uploadServerToRepo(repoId, serverId);
+    } finally {
+      uploadingServerKeys.value = uploadingServerKeys.value.filter((k) => k !== key);
+    }
+  }
+
+  async function removeServerFromRepo(repoId: number, serverId: string): Promise<void> {
+    const key = remoteServerKey(repoId, serverId);
+    removingServerKeys.value = [...removingServerKeys.value, key];
+    try {
+      await reposApi.removeServerFromRepo(repoId, serverId);
+    } finally {
+      removingServerKeys.value = removingServerKeys.value.filter((k) => k !== key);
+    }
+  }
+
+  function isUploadingServer(repoId: number, serverId: string): boolean {
+    return uploadingServerKeys.value.includes(remoteServerKey(repoId, serverId));
+  }
+
+  function isRemovingServer(repoId: number, serverId: string): boolean {
+    return removingServerKeys.value.includes(remoteServerKey(repoId, serverId));
+  }
+
+  function setRemoteServerSearch(term: string) {
+    remoteServerSearchTerm.value = term;
+  }
+
+  function clearRemoteServers() {
+    remoteServerRequestId++;
+    remoteServers.value = [];
+    remoteServerMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
+  }
+
   let allRemoteRequestId = 0;
 
   async function fetchAllRemoteGames(params?: ListAllRemoteGamesParams) {
@@ -300,10 +428,18 @@ export const useReposStore = defineStore('repos', () => {
     importingKeys,
     uploadingKeys,
     removingKeys,
+    remoteServers,
+    remoteServerMeta,
+    remoteServerLoading,
+    remoteServerSearchTerm,
+    importingServerKeys,
+    uploadingServerKeys,
+    removingServerKeys,
     // Getters
     hasRepos,
     totalPages,
     remoteTotalPages,
+    remoteServerTotalPages,
     // Actions
     fetchRepos,
     fetchRepo,
@@ -326,6 +462,16 @@ export const useReposStore = defineStore('repos', () => {
     setAllRemoteSearch,
     clearRemoteGames,
     clearAllRemoteGames,
+    fetchRemoteServers,
+    fetchRemoteServer,
+    importServer,
+    isImportingServer,
+    uploadServerToRepo,
+    removeServerFromRepo,
+    isUploadingServer,
+    isRemovingServer,
+    setRemoteServerSearch,
+    clearRemoteServers,
     clearCurrent,
   };
 });

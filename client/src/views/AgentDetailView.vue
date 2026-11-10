@@ -15,6 +15,8 @@ const { current: agent, loading } = storeToRefs(store);
 
 const error = ref('');
 
+let unsubscribeAgentEvents: (() => void) | null = null;
+
 function formatDateTime(dateStr: string | null): string {
   if (!dateStr) return 'Never';
   return new Date(dateStr).toLocaleString(undefined, {
@@ -43,6 +45,7 @@ onMounted(async () => {
     router.replace('/');
     return;
   }
+  unsubscribeAgentEvents = store.subscribeToAgentEvents();
   await store.fetchAgent(Number(route.params.id));
 });
 
@@ -57,6 +60,7 @@ watch(
 );
 
 onUnmounted(() => {
+  unsubscribeAgentEvents?.();
   store.clearCurrent();
   store.clearLogs();
 });
@@ -91,6 +95,10 @@ onUnmounted(() => {
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">OS</dt>
             <dd class="font-medium text-sm">{{ agent.os }}</dd>
+          </div>
+          <div v-if="agent.hostname" class="flex justify-between gap-4">
+            <dt class="opacity-60 text-sm">Hostname</dt>
+            <dd class="font-mono text-sm">{{ agent.hostname }}</dd>
           </div>
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">IP Address</dt>

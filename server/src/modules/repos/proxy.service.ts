@@ -33,19 +33,19 @@ async function sumGameFileBytes(game: Game): Promise<number> {
   return total;
 }
 
-function requireToken(repo: Repo): string {
+export function requireToken(repo: Repo): string {
   if (!repo.authToken) {
     throw new BadRequestError('Repository has no auth token configured');
   }
   return repo.authToken;
 }
 
-function authHeaders(token: string): Record<string, string> {
+export function authHeaders(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
 
 /** Map a rejected token to a client-actionable error, never echoing upstream. */
-function rejectToken(): never {
+export function rejectToken(): never {
   throw new BadRequestError('Repository rejected the auth token');
 }
 

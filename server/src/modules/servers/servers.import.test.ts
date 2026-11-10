@@ -1,0 +1,315 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import AdmZip from 'adm-zip';
+import { Database } from 'bun:sqlite';
+import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
+import { eq } from 'drizzle-orm';
+import * as schema from '../../db/schema';
+import { agents, games, serverConfigs, servers } from '../../db/schema';
+import {
+  SERVER_ARCHIVE_UPLOAD_DIR,
+  SERVER_CONFIG_UPLOAD_DIR,
+  serverArchiveUrlToPath,
+  serverConfigUrlToPath,
+} from '../../middleware/upload';
+import { BadRequestError } from '../../shared/errors';
+
+// importServerFromPath writes rows through the db singleton. Swap it for an
+// isolated in-memory database (real schema, real migrations) so the import can
+// be exercised end to end without touching the developer's database file.
+const sqlite = new Database(':memory:');
+sqlite.run('PRAGMA foreign_keys = ON;');
+const db = drizzle(sqlite, { schema });
+migrate(db, { migrationsFolder: path.join(import.meta.dir, '../../db/migrations') });
+
+mock.module('../../db/client', () => ({ db }));
+
+const { importServer, importServerFromPath } = await import('./servers.export');
+
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-import-test-'));
+const GAME_ID = '95426a01-2fae-42ae-b76a-98c40f81fa67';
+const ARCHIVE_BYTES = Buffer.from('server-archive-contents');
+const CONFIG_BYTES = Buffer.from('cfg-content');
+const createdFiles: string[] = [];
+
+function buildZip(entries: Record<string, Buffer | string>): Buffer {
+  const zip = new AdmZip();
+  for (const [name, data] of Object.entries(entries)) {
+    zip.addFile(name, Buffer.isBuffer(data) ? data : Buffer.from(data));
+  }
+  return zip.toBuffer();
+}
+
+function writeZip(name: string, entries: Record<string, Buffer | string>): string {
+  const filePath = path.join(TMP_ROOT, name);
+  fs.writeFileSync(filePath, buildZip(entries));
+  return filePath;
+}
+
+function listDir(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+}
+
+async function catchError(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  throw new Error('Expected the promise to reject, but it resolved');
+}
+
+describe('importServerFromPath', () => {
+  beforeEach(async () => {
+    await db.delete(serverConfigs);
+    await db.delete(servers);
+    await db.delete(games);
+    await db.delete(agents);
+    await db.insert(games).values({ id: GAME_ID, name: 'Test Game', type: 'fps' });
+  });
+
+  afterEach(() => {
+    for (const file of createdFiles) {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        /* ignore */
+      }
+    }
+    createdFiles.length = 0;
+  });
+
+  afterAll(() => {
+    sqlite.close();
+    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+  });
+
+  it('records provenance and imports unassigned with agentIdMode ignore', async () => {
+    const manifest = {
+      id: 1,
+      name: 'Remote Server',
+      gameId: GAME_ID,
+      agentId: 999,
+      archive_filename: 'archive/server-archive.zip',
+      configs: [
+        {
+          name: 'Server Config',
+          description: null,
+          filename: 'server.cfg',
+          size: CONFIG_BYTES.length,
+        },
+      ],
+    };
+    const zipPath = writeZip('with-archive.zip', {
+      'game-server.json': JSON.stringify(manifest),
+      'archive/server-archive.zip': ARCHIVE_BYTES,
+      'configs/server.cfg': CONFIG_BYTES,
+    });
+
+    const server = await importServerFromPath(zipPath, {
+      sourceRepoId: 42,
+      sourceServerId: 'remote-1',
+      agentIdMode: 'ignore',
+    });
+
+    expect(server.sourceRepoId).toBe(42);
+    expect(server.sourceServerId).toBe('remote-1');
+    expect(server.agentId).toBeNull();
+    expect(server.gameId).toBe(GAME_ID);
+    expect(server.name).toBe('Remote Server');
+    expect(server.status).toBe('stopped');
+    expect(server.installStatus).toBe('idle');
+    expect(server.isInstalled).toBe(false);
+    expect(server.pid).toBeNull();
+    expect(server.archive).toMatch(/^\/uploads\/servers\/archives\/[0-9a-f-]{36}\.zip$/);
+    expect(server.archiveChecksum).toBe(
+      crypto.createHash('sha256').update(ARCHIVE_BYTES).digest('hex'),
+    );
+
+    const archivePath = serverArchiveUrlToPath(server.archive!);
+    expect(archivePath).not.toBeNull();
+    expect(fs.existsSync(archivePath!)).toBe(true);
+    createdFiles.push(archivePath!);
+
+    const configs = await db
+      .select()
+      .from(serverConfigs)
+      .where(eq(serverConfigs.serverId, server.id));
+    expect(configs).toHaveLength(1);
+    expect(configs[0]!.filename).toBe('server.cfg');
+    expect(configs[0]!.name).toBe('Server Config');
+    expect(configs[0]!.size).toBe(CONFIG_BYTES.length);
+
+    const configPath = serverConfigUrlToPath(configs[0]!.url);
+    expect(configPath).not.toBeNull();
+    expect(fs.existsSync(configPath!)).toBe(true);
+    createdFiles.push(configPath!);
+
+    const [row] = await db.select().from(servers).where(eq(servers.id, server.id)).limit(1);
+    expect(row!.sourceRepoId).toBe(42);
+    expect(row!.sourceServerId).toBe('remote-1');
+  });
+
+  it('resolves an existing agent id by default and records no provenance', async () => {
+    const [agent] = await db
+      .insert(agents)
+      .values({ name: 'Agent 1', os: 'linux', ip: '10.0.0.1' })
+      .returning();
+    const manifest = { id: 1, name: 'Remote Server', gameId: GAME_ID, agentId: agent!.id };
+    const zipPath = writeZip('resolve-agent.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const server = await importServerFromPath(zipPath);
+
+    expect(server.agentId).toBe(agent!.id);
+    expect(server.sourceRepoId).toBeNull();
+    expect(server.sourceServerId).toBeNull();
+  });
+
+  it('imports unassigned when the agent id does not exist locally', async () => {
+    const manifest = { id: 1, name: 'Remote Server', gameId: GAME_ID, agentId: 9999 };
+    const zipPath = writeZip('missing-agent.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const server = await importServerFromPath(zipPath);
+
+    expect(server.agentId).toBeNull();
+  });
+
+  it('resolves the game by name when gameId is absent', async () => {
+    const manifest = { id: 1, name: 'Remote Server', game_name: 'Test Game' };
+    const zipPath = writeZip('by-name.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const server = await importServerFromPath(zipPath);
+
+    expect(server.gameId).toBe(GAME_ID);
+  });
+
+  it('rejects an import whose game is missing and leaves nothing behind', async () => {
+    const manifest = { id: 1, name: 'Remote Server', gameId: 'missing-game', game_name: null };
+    const zipPath = writeZip('missing-game.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const archivesBefore = listDir(SERVER_ARCHIVE_UPLOAD_DIR);
+    const configsBefore = listDir(SERVER_CONFIG_UPLOAD_DIR);
+
+    const err = await catchError(importServerFromPath(zipPath));
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('The game for this server does not exist');
+
+    expect(await db.select().from(servers)).toHaveLength(0);
+    expect(await db.select().from(serverConfigs)).toHaveLength(0);
+    expect(listDir(SERVER_ARCHIVE_UPLOAD_DIR)).toEqual(archivesBefore);
+    expect(listDir(SERVER_CONFIG_UPLOAD_DIR)).toEqual(configsBefore);
+  });
+
+  it('rejects a file that is not a zip archive', async () => {
+    const filePath = path.join(TMP_ROOT, 'not-a.zip');
+    fs.writeFileSync(filePath, 'plain text');
+
+    const err = await catchError(importServerFromPath(filePath));
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('Invalid ZIP file');
+  });
+
+  it('rejects a zip without game-server.json', async () => {
+    const zipPath = writeZip('no-manifest.zip', { 'other.txt': 'hi' });
+
+    const err = await catchError(importServerFromPath(zipPath));
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('Import zip is missing game-server.json');
+  });
+
+  it('rejects an oversized manifest before parsing', async () => {
+    const manifest = {
+      id: 1,
+      name: 'Remote Server',
+      gameId: GAME_ID,
+      // Passthrough field used to push the manifest past the size cap.
+      padding: 'a'.repeat(1_000_001),
+    };
+    const zipPath = writeZip('huge-manifest.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const err = await catchError(importServerFromPath(zipPath));
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('game-server.json is too large');
+    expect(await db.select().from(servers)).toHaveLength(0);
+  });
+
+  it('enforces the per-entry cap passed by remote imports', async () => {
+    const manifest = {
+      id: 1,
+      name: 'Remote Server',
+      gameId: GAME_ID,
+      archive_filename: 'archive/server-archive.zip',
+    };
+    const zipPath = writeZip('over-cap.zip', {
+      'game-server.json': JSON.stringify(manifest),
+      'archive/server-archive.zip': Buffer.alloc(100, 1),
+    });
+
+    const archivesBefore = listDir(SERVER_ARCHIVE_UPLOAD_DIR);
+    const err = await catchError(
+      importServerFromPath(zipPath, { maxEntryBytes: 10, maxTotalBytes: 10 }),
+    );
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('Import archive entry is too large');
+    expect(await db.select().from(servers)).toHaveLength(0);
+    expect(listDir(SERVER_ARCHIVE_UPLOAD_DIR)).toEqual(archivesBefore);
+  });
+
+  it('removes extracted files and the server row when config extraction fails', async () => {
+    const manifest = {
+      id: 1,
+      name: 'Remote Server',
+      gameId: GAME_ID,
+      archive_filename: 'archive/server-archive.zip',
+      configs: [{ name: 'Good Config', filename: 'good.cfg', size: CONFIG_BYTES.length }],
+    };
+    const zipPath = writeZip('bad-config.zip', {
+      'game-server.json': JSON.stringify(manifest),
+      'archive/server-archive.zip': ARCHIVE_BYTES,
+      'configs/good.cfg': CONFIG_BYTES,
+      'configs/..evil.cfg': 'evil',
+    });
+
+    const archivesBefore = listDir(SERVER_ARCHIVE_UPLOAD_DIR);
+    const configsBefore = listDir(SERVER_CONFIG_UPLOAD_DIR);
+
+    const err = await catchError(importServerFromPath(zipPath));
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('Import zip contains an invalid config entry');
+
+    expect(await db.select().from(servers)).toHaveLength(0);
+    expect(await db.select().from(serverConfigs)).toHaveLength(0);
+    expect(listDir(SERVER_ARCHIVE_UPLOAD_DIR)).toEqual(archivesBefore);
+    expect(listDir(SERVER_CONFIG_UPLOAD_DIR)).toEqual(configsBefore);
+  });
+
+  it('importServer deletes the uploaded file after importing', async () => {
+    const manifest = { id: 1, name: 'Remote Server', gameId: GAME_ID };
+    const zipPath = writeZip('wrapper.zip', {
+      'game-server.json': JSON.stringify(manifest),
+    });
+
+    const server = await importServer({ path: zipPath } as unknown as Express.Multer.File);
+
+    expect(server.id).toBeGreaterThan(0);
+    expect(fs.existsSync(zipPath)).toBe(false);
+  });
+});

@@ -4,7 +4,13 @@ export const agents = sqliteTable('agents', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull(),
   os: text('os').notNull(),
+  hostname: text('hostname'),
   ip: text('ip').notNull(),
+  // Port the agent's HTTP API listens on. Falls back to AGENT_API_PORT.
+  apiPort: integer('api_port'),
+  // Bearer token agents present to the register endpoint, agent auth
+  // middleware, and the agent WebSocket. Never serialized by AgentResource.
+  token: text('token'),
   status: text('status').notNull().default('offline'),
   version: text('version'),
   lastSeen: integer('last_seen', { mode: 'timestamp' }),
@@ -12,6 +18,7 @@ export const agents = sqliteTable('agents', {
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$onUpdateFn(() => new Date()),
 }, (table) => ({
   nameUnique: uniqueIndex('agents_name_unique').on(table.name),
+  tokenUnique: uniqueIndex('agents_token_unique').on(table.token),
 }));
 
 export const agentLogs = sqliteTable('agent_logs', {

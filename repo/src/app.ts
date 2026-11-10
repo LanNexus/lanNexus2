@@ -5,7 +5,9 @@ import { ZodError } from 'zod';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
 import { createGamesRouter } from '@/modules/games/games.routes';
+import { createServersRouter } from '@/modules/servers/servers.routes';
 import { createIngestService } from '@/ingest/ingest.service';
+import { createServerIngestService } from '@/ingest/servers-ingest';
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 
@@ -31,7 +33,9 @@ export function createApp(deps: AppDeps): Hono {
   );
 
   const ingest = createIngestService({ config, db });
+  const serverIngest = createServerIngestService({ config, db });
   app.route('/games', createGamesRouter({ config, db, ingest }));
+  app.route('/servers', createServersRouter({ config, db, ingest: serverIngest }));
 
   app.notFound((c) => c.json({ message: 'Not found', code: 'NOT_FOUND' }, 404));
 

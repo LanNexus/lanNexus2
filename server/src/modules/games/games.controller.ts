@@ -1,17 +1,18 @@
 import type { Request, Response } from 'express';
 import { db } from '../../db/client';
-import { games } from '../../db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { games, serverConfigs, servers } from '../../db/schema';
+import { eq, and, sql, inArray, isNull } from 'drizzle-orm';
 import { like } from '../../shared/utils/like';
 import crypto from 'node:crypto';
 import { NotFoundError, ConflictError, BadRequestError } from '../../shared/errors';
 import fs from 'node:fs';
-import { archiveUrlToPath } from '../../middleware/upload';
+import { archiveUrlToPath, serverArchiveUrlToPath, serverConfigUrlToPath } from '../../middleware/upload';
 import { GameResource } from './games.resource';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
 import { UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '../../middleware/upload';
 import { exportGame } from './games.export';
+import { ServerResource } from '../servers/servers.resource';
 import { env } from '../../config';
 import { queryGameServer } from '../query/gamedig.service';
 import { GameStatusResource } from '../query/query.resource';
@@ -197,15 +198,65 @@ export async function updateGame(req: Request) {
   const [existing] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Game not found');
 
-  // Clean up old archive file if it's being replaced or removed
-  if (existing.archive && existing.archive !== input.archive) {
+  // Clean up old archive file if it is being replaced or removed. An omitted
+  // archive field must not delete the file the row still points at.
+  if (existing.archive && input.archive !== undefined && existing.archive !== input.archive) {
     const filePath = archiveUrlToPath(existing.archive);
     if (filePath) {
       try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
     }
   }
 
-  await db.update(games).set(input).where(eq(games.id, id));
+  const { name: inputName, ...rest } = input;
+  const updates: Partial<typeof games.$inferInsert> = { ...rest };
+  if (inputName !== undefined) updates.name = inputName;
+
+  await db.update(games).set(updates).where(eq(games.id, id));
+
+  // Auto-named servers follow the game name.
+  if (updates.name && updates.name !== existing.name) {
+    await db
+      .update(servers)
+      .set({ name: `${updates.name} Server` })
+      .where(and(eq(servers.gameId, id), eq(servers.nameAuto, true)));
+  }
+
+  // Servers that inherited the game's gamedig type / query port follow updates.
+  // A server with a deliberate override (a different value) is left alone.
+  if (updates.gamedigType !== undefined && updates.gamedigType !== existing.gamedigType) {
+    await db
+      .update(servers)
+      .set({ gamedigType: updates.gamedigType })
+      .where(and(
+        eq(servers.gameId, id),
+        existing.gamedigType == null
+          ? isNull(servers.gamedigType)
+          : eq(servers.gamedigType, existing.gamedigType),
+      ));
+  }
+  if (updates.queryPort !== undefined && updates.queryPort !== existing.queryPort) {
+    await db
+      .update(servers)
+      .set({ queryPort: updates.queryPort })
+      .where(and(
+        eq(servers.gameId, id),
+        existing.queryPort == null
+          ? isNull(servers.queryPort)
+          : eq(servers.queryPort, existing.queryPort),
+      ));
+  }
+
+  // Push the propagated server changes to connected clients.
+  if (
+    (updates.name && updates.name !== existing.name) ||
+    (updates.gamedigType !== undefined && updates.gamedigType !== existing.gamedigType) ||
+    (updates.queryPort !== undefined && updates.queryPort !== existing.queryPort)
+  ) {
+    const updatedServers = await db.select().from(servers).where(eq(servers.gameId, id));
+    for (const row of updatedServers) {
+      broadcast({ type: 'server:updated', payload: ServerResource.make(row) as never });
+    }
+  }
 
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   const resource = GameResource.make(game!);
@@ -218,16 +269,37 @@ export async function deleteGame(req: Request) {
   const [existing] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Game not found');
 
-  // Clean up archive file from disk
+  // Capture server files before the cascade removes their rows.
+  const gameServers = await db.select().from(servers).where(eq(servers.gameId, id));
+  const serverIds = gameServers.map((server) => server.id);
+  const configRows =
+    serverIds.length > 0
+      ? await db.select().from(serverConfigs).where(inArray(serverConfigs.serverId, serverIds))
+      : [];
+
+  await db.delete(games).where(eq(games.id, id));
+  broadcast({ type: 'game:deleted', payload: { id } });
+
+  // Clean up files from disk after the rows are gone.
   if (existing.archive) {
     const filePath = archiveUrlToPath(existing.archive);
     if (filePath) {
       try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
     }
   }
-
-  await db.delete(games).where(eq(games.id, id));
-  broadcast({ type: 'game:deleted', payload: { id } });
+  for (const server of gameServers) {
+    if (!server.archive) continue;
+    const filePath = serverArchiveUrlToPath(server.archive);
+    if (filePath) {
+      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
+    }
+  }
+  for (const config of configRows) {
+    const filePath = serverConfigUrlToPath(config.url);
+    if (filePath) {
+      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
+    }
+  }
 }
 
 // ── Game finder integration ────────────────────────────────────────────────

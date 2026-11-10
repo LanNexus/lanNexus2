@@ -40,6 +40,72 @@ export interface SerializedGame {
   updatedAt: Date | string;
 }
 
+/** Shape of a serialized server as returned by ServerResource.make() */
+export interface SerializedServer {
+  id: number;
+  name: string;
+  nameAuto: boolean;
+  gameId: string;
+  agentId: number | null;
+  sourceRepoId: number | null;
+  sourceServerId: string | null;
+  archive: string | null;
+  archiveChecksum: string | null;
+  executable: string | null;
+  gamedigType: string | null;
+  queryPort: number | null;
+  serverPort: number | null;
+  maxPlayers: number | null;
+  serverConfig: Record<string, unknown> | null;
+  status: string;
+  installStatus: string;
+  isInstalled: boolean;
+  pid: number | null;
+  currentPlayers: number | null;
+  autoStart: boolean;
+  install: string | null;
+  uninstall: string | null;
+  play: string | null;
+  stop: string | null;
+  query: string | null;
+  installBlockly: Record<string, unknown> | null;
+  uninstallBlockly: Record<string, unknown> | null;
+  playBlockly: Record<string, unknown> | null;
+  stopBlockly: Record<string, unknown> | null;
+  queryBlockly: Record<string, unknown> | null;
+  gameName: string | null;
+  agentName: string | null;
+  agentIp: string | null;
+  agentStatus: string | null;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+}
+
+/** Shape of a serialized agent as returned by AgentResource.make() */
+export interface SerializedAgent {
+  id: number;
+  name: string;
+  os: string;
+  hostname: string | null;
+  ip: string;
+  apiPort: number | null;
+  status: string;
+  version: string | null;
+  lastSeen: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Shape of a serialized agent log as returned by AgentLogResource.make() */
+export interface SerializedAgentLog {
+  id: number;
+  agentId: number;
+  timestamp: Date | string;
+  level: string;
+  message: string;
+  createdAt: Date | string;
+}
+
 /** Shape of a serialized key as returned by KeyResource.make() */
 export interface SerializedKey {
   id: number;
@@ -107,4 +173,29 @@ export type WSEvent =
   | { type: 'activity:deleted'; payload: { id: string } }
   | { type: 'event:created'; payload: SerializedEvent }
   | { type: 'event:updated'; payload: SerializedEvent }
-  | { type: 'event:deleted'; payload: { id: string } };
+  | { type: 'event:deleted'; payload: { id: string } }
+  | { type: 'server:created'; payload: SerializedServer }
+  | { type: 'server:updated'; payload: SerializedServer }
+  | { type: 'server:deleted'; payload: { id: number } }
+  | {
+      type: 'server:status';
+      payload: {
+        id: number;
+        status?: string;
+        installStatus?: string;
+        isInstalled?: boolean;
+        autoStart?: boolean;
+        currentPlayers?: number | null;
+        pid?: number | null;
+        agentId?: number | null;
+      };
+    }
+  | { type: 'agent:offline'; payload: { id: number } }
+  | { type: 'agent:online'; payload: { id: number } }
+  | { type: 'agent:updated'; payload: SerializedAgent }
+  | { type: 'agent:log'; payload: SerializedAgentLog }
+  | {
+      type: 'server:ready';
+      payload: { gameId: string; server: SerializedServer; ipAddress: string; serverPort: number };
+    }
+  | { type: 'server:unavailable'; payload: { gameId: string } };

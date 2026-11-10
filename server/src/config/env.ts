@@ -76,6 +76,16 @@ const envSchema = z.object({
   GAMEDIG_TIMEOUT_MS: optionalNumber.default(15000),
   GAMEDIG_CACHE_TTL_MS: optionalNumber.default(10000),
   GAMEDIG_SSRF_DENY_PRIVATE: optionalBoolean.default(true),
+
+  // Game server lifecycle (central server -> agent HTTP API)
+  // Fallback port for agents that do not have api_port set.
+  AGENT_API_PORT: optionalNumber.default(3001),
+  // Base URL agents use to download archives. Must be reachable from agents.
+  AGENT_ACCESS_URL: optionalUrl,
+  // Timeout for outbound install/start/stop triggers.
+  AGENT_HTTP_TIMEOUT_MS: optionalNumber.default(5000),
+  // A server stuck in "starting" longer than this is reset by get-or-start.
+  SERVER_STARTING_TIMEOUT_MS: optionalNumber.default(120000),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -118,6 +128,8 @@ export const env = Object.freeze({
   CORS_ORIGIN: data.CORS_ORIGIN ?? (data.APP_URL ? appUrl : '*'),
   DISCORD_REDIRECT_URI:
     data.DISCORD_REDIRECT_URI ?? withPort(appUrl, 3000, '/api/v1/auth/discord/callback'),
+  // Agents download archives straight from the API server, not the client.
+  AGENT_ACCESS_URL: data.AGENT_ACCESS_URL ?? `http://localhost:${data.PORT}`,
 });
 export type Env = typeof env;
 

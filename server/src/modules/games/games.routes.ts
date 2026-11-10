@@ -17,6 +17,7 @@ import {
 } from './games.validation';
 import { getProviderStatus } from './finder/finder.service';
 import { gameStatusQuerySchema } from '../query/query.validation';
+import { getOrStart } from '../servers/servers.lifecycle';
 import {
   uploadImages,
   uploadGameArchive,
@@ -51,6 +52,10 @@ gamesRouter.get('/:id', getGame);
 
 // Game server status query (authenticated — host required, port optional)
 gamesRouter.get('/:id/status', authenticate, validate(gameStatusQuerySchema, 'query'), getGameStatus);
+
+// Get a running server for this game, starting/installing one if needed.
+// Called by the game client's `get_or_start_server` block runtime.
+gamesRouter.post('/:id/get-or-start', authenticate, getOrStart);
 
 // Write operations (admin only)
 const adminOnly = authorize(role(ROLES.ADMIN));

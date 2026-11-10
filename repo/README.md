@@ -1,8 +1,8 @@
 # lanNexus2 Repo
 
 A standalone Bun + Hono + SQLite service that ingests lanNexus2 game-export
-archives, indexes their manifest metadata, and serves a REST API for browsing
-and downloading them.
+and game-server export archives, indexes their manifest metadata, and serves a
+REST API for browsing and downloading them.
 
 ## Requirements
 
@@ -18,9 +18,9 @@ bun run dev
 
 The server listens on `http://localhost:4000` by default.
 
-On first run, if the database contains no games, the server automatically runs
-a scan of `REPO_ZIPS_DIR` so a fresh clone with archives already on disk is
-immediately usable.
+On first run, an empty games table triggers a scan of `REPO_ZIPS_DIR` and an
+empty servers table triggers a scan of `REPO_SERVER_ZIPS_DIR`, so a fresh clone
+with archives already on disk is immediately usable.
 
 ## Re-indexing while the server is stopped
 
@@ -49,11 +49,12 @@ missing or invalid.
 | `PORT` | `4000` | HTTP port the server listens on. |
 | `REPO_DB_PATH` | `./data/repo.db` | Path to the SQLite database file. Created automatically, including its parent directory. |
 | `REPO_ZIPS_DIR` | `./zips` | Directory where ingested game archives are stored as `<game-id>.zip`. |
-| `REPO_IMAGES_DIR` | `./images` | Directory where extracted export images are stored as `<game-id>/<file>`. |
+| `REPO_SERVER_ZIPS_DIR` | `./server-zips` | Directory where ingested game-server export archives are stored as `<server-id>.zip`. |
+| `REPO_IMAGES_DIR` | `./images` | Directory where extracted game export images are stored as `<game-id>/<file>`. |
 | `REPO_TMP_DIR` | `./tmp` | Scratch directory for uploads and staged ingest files. |
 | `REPO_PUBLIC_URL` | `http://localhost:4000` | Public base URL used to build absolute image and download URLs in API responses. Trailing slashes are stripped. |
 | `REPO_CORS_ORIGIN` | _(unset)_ | When set, enables CORS for exactly this origin. When empty, CORS is disabled. |
-| `REPO_AUTH_TOKEN` | _(unset)_ | When set, write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`) require `Authorization: Bearer <token>`. Reads stay public. When empty, writes are open. |
+| `REPO_AUTH_TOKEN` | _(unset)_ | When set, write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`, `PATCH /servers/:id`, `DELETE /servers/:id`) require `Authorization: Bearer <token>`. Reads stay public. When empty, writes are open. |
 | `REPO_MAX_UPLOAD_BYTES` | `2147483648` | Maximum accepted upload size in bytes (2 GiB). Oversized bodies are rejected before being stored. |
 | `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a single zip entry (512 MiB). |
 | `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across all extracted entries in a single pass (2 GiB). |
@@ -66,12 +67,13 @@ See `.env.example` for a ready-to-edit template.
 ## Storage layout
 
 ```
-zips/<game-id>.zip       ingested game archives
-images/<game-id>/<file>  images extracted from the export archive
-data/repo.db             SQLite database
+zips/<game-id>.zip          ingested game archives
+server-zips/<server-id>.zip ingested game-server export archives
+images/<game-id>/<file>     images extracted from the game export archive
+data/repo.db                SQLite database
 ```
 
-`zips/`, `images/`, `data/`, and `tmp/` are gitignored, along with `.env`,
+`zips/`, `images/`, `server-zips/`, `data/`, and `tmp/` are gitignored, along with `.env`,
 `node_modules/`, `dist/`, `*.log`, and `coverage/`.
 
 ## CLI
@@ -84,29 +86,34 @@ bun run scan --json       # machine-readable JSON summary
 bun run scan --no-prune   # index without deleting rows for missing zips
 ```
 
-Walks `REPO_ZIPS_DIR`, indexes every valid archive, normalizes each filename to
-its manifest id, and prunes database rows whose archive file is gone. Pass
-`--no-prune` to skip pruning. Orphaned image directories are removed too. Files
-must match `^[A-Za-z0-9_-]+\.zip$` to be considered.
+Runs the game and server scans concurrently: the game scan walks
+`REPO_ZIPS_DIR` and the server scan walks `REPO_SERVER_ZIPS_DIR`. Each indexes
+every valid archive, normalizes the filename to its manifest id, and prunes
+database rows whose archive file is gone. Pass `--no-prune` to skip pruning.
+Orphaned game image directories are removed too; server archives are stored
+whole and never extracted, so there is no image cleanup. Files must match
+`^[A-Za-z0-9_-]+\.zip$` to be considered.
 
-The summary contains:
+The summary is `{ games: <summary>, servers: <summary> }`, where each summary
+contains:
 
 | Field | Meaning |
 |---|---|
 | `scanned` | Zip files found in the directory. |
-| `ingested` | Newly indexed games (including re-ingests with changed content). |
-| `skipped` | Games already present with the same content hash. |
+| `ingested` | Newly indexed items (including re-ingests with changed content). |
+| `skipped` | Items already present with the same content hash. |
 | `pruned` | Database rows removed because their zip file disappeared. |
 | `errors` | Files or rows that could not be processed. |
 
-The command exits with code 1 when any errors occurred. It cannot run while the
-server is up: the server holds `tmp/repo.lock` for its lifetime, and the scan
-exits if that lock is already held.
+The command exits with code 1 when either scan reports errors. It cannot run
+while the server is up: the server holds `tmp/repo.lock` for its lifetime, and
+the scan exits if that lock is already held.
 
 ## API
 
 Reads are public. When `REPO_AUTH_TOKEN` is set, the write endpoints
-(`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`) require an
+(`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`,
+`PATCH /servers/:id`, `DELETE /servers/:id`) require an
 `Authorization: Bearer <token>` header; requests with a missing or invalid token
 receive `401` with `{ "message": "Invalid or missing auth token", "code": "UNAUTHORIZED" }`.
 
@@ -293,6 +300,142 @@ Deletes the game's zip, extracted image directory, and database row.
 curl -X DELETE http://localhost:4000/games/game-a
 ```
 
+### GET /servers
+
+Lists game servers as summary objects.
+
+Query parameters:
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `search` | string | — | Case-insensitive substring match against name and game name. |
+| `gameId` | string | — | Exact match on the linked game id. |
+| `page` | integer >= 1 | `1` | Page number. |
+| `limit` / `perPage` | integer 1–100 | `20` | Items per page (aliases). Maximum 100. |
+
+Results are ordered by name ascending, then updated time descending.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "12",
+      "name": "Alpha Server",
+      "gameId": "game-a",
+      "gameName": "Alpha",
+      "gamedigType": "valve",
+      "status": "stopped",
+      "downloadUrl": "http://localhost:4000/servers/12/download",
+      "size": 123456,
+      "sha256": "…",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "meta": { "page": 1, "perPage": 20, "total": 1, "totalPages": 1 }
+}
+```
+
+### GET /servers/:id
+
+Returns the full server detail: the `game-server.json` manifest exactly as
+exported (extra fields preserved), with a server-computed
+`downloadUrl` / `size` / `sha256` added. Server manifests carry no image fields,
+so nothing is rewritten. `downloadUrl` is the absolute URL of
+`GET /servers/:id/download`.
+
+The `:id` is a string. Exported manifests may carry a numeric `id`, which the
+repo normalizes to a string on ingest.
+
+**Response 200**
+
+```json
+{
+  "id": "12",
+  "name": "Alpha Server",
+  "gameId": "game-a",
+  "game_name": "Alpha",
+  "gamedigType": "valve",
+  "status": "stopped",
+  "downloadUrl": "http://localhost:4000/servers/12/download",
+  "size": 123456,
+  "sha256": "…"
+}
+```
+
+### GET /servers/:id/manifest
+
+Returns the raw `game-server.json` contents exactly as stored,
+with `Content-Type: application/json; charset=utf-8`.
+
+### GET /servers/:id/download
+
+Streams the stored export zip with the same headers, conditional requests, and
+byte-range support as `GET /games/:id/download`.
+
+### PATCH /servers/:id
+
+Requires the auth token when `REPO_AUTH_TOKEN` is configured.
+
+Renames a server from a JSON body. The name is trimmed, required, and limited
+to 255 characters. The edit is written to both the `servers.name` column (used
+by list/search) and the stored manifest (used by the detail and manifest
+endpoints), and advances `updated_at` and the manifest's `updatedAt`.
+`created_at`, `ingested_at`, `sha256`, and `size` are left untouched.
+
+Request: `application/json`
+
+```json
+{ "name": "New name" }
+```
+
+**Response 200** — the same flat server detail object returned by
+`GET /servers/:id`.
+
+**Response 400** — `VALIDATION_ERROR` with a `details` field for a missing,
+blank, or over-long name; malformed JSON returns `{ message, code }` without
+`details`.
+
+**Response 404** — unknown or invalid id.
+
+```bash
+curl -X PATCH http://localhost:4000/servers/12 \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"New name"}'
+```
+
+### POST /servers
+
+Ingests a game-server export. Requires the auth token when `REPO_AUTH_TOKEN` is
+configured.
+
+Request: `multipart/form-data` with a single file in the field named `file`.
+The body is streamed to a temporary file, so uploads are not buffered in
+memory. Uploads are serialized per server id to avoid concurrent writes.
+
+Responses:
+
+- `201 Created` — new server or changed content (returns the server detail).
+- `200 OK` — the same archive was already indexed (identical sha256).
+
+```bash
+curl -X POST http://localhost:4000/servers \
+  -F "file=@./my-server.zip"
+```
+
+### DELETE /servers/:id
+
+Requires the auth token when `REPO_AUTH_TOKEN` is configured.
+
+Deletes the server's zip and database row.
+
+**Response 204** with an empty body.
+
+```bash
+curl -X DELETE http://localhost:4000/servers/12
+```
+
 ## Response format
 
 Responses are flat objects. There is no `success` boolean and no `data` wrapper.
@@ -336,7 +479,25 @@ During ingest:
   misnamed import does not create a duplicate entry.
 
 Uploads are staged in `REPO_TMP_DIR` and swapped into place atomically; a failed
-ingest rolls back the previous zip and images.
+ingest rolls back the previous zip (and images for games).
+
+### Game-server exports
+
+Server exports are validated and stored differently from games:
+
+- The archive must contain `game-server.json` at the root.
+- The manifest `id` may be a number or a string; numbers are normalized to
+  strings to match the text primary key. After normalization the id must match
+  `^[A-Za-z0-9_-]{1,64}$`.
+- `game-server.json` is limited to 1 MB so a malicious archive cannot force a
+  large allocation before parsing.
+- Only identity fields (`name`, `gameId`, `game_name`, `gamedigType`,
+  `status`, `archive_filename`, `configs`) are strictly validated; everything
+  else is preserved verbatim.
+- The whole zip is stored under `server-zips/<server-id>.zip`. Nothing is
+  extracted, so there is no image directory and no orphan cleanup.
+- Re-uploading an identical archive (same sha256) is a no-op that returns
+  `200 OK`.
 
 ### Manual edits and re-ingest
 
@@ -350,12 +511,16 @@ untouched. Manual edits are serialized per game id together with ingests and
 deletes, so a rename cannot interleave with a concurrent ingest or delete of
 the same game.
 
+Server renames follow the same rules: `PATCH /servers/:id` edits the stored
+manifest only, and re-ingesting a changed server archive overwrites the edit.
+
 ## Security notes
 
 - **Optional write authentication.** Set `REPO_AUTH_TOKEN` to require a bearer
-  token on `POST /games`, `PATCH /games/:id`, and `DELETE /games/:id`. Reads
-  stay public. When no token is set the service is open, so it is intended for
-  trusted LAN use only; do not expose it to the public internet without a token.
+  token on the `/games` and `/servers` write endpoints (`POST`, `PATCH`,
+  `DELETE`). Reads stay public. When no token is set the service is open, so it
+  is intended for trusted LAN use only; do not expose it to the public internet
+  without a token.
 - **Upload and zip-bomb limits.** Uploads are capped by `REPO_MAX_UPLOAD_BYTES`
   and rejected before being stored. Zip decompression is bounded per entry,
   in total per pass, and by entry count (`REPO_ZIP_MAX_ENTRY_BYTES`,

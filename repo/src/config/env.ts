@@ -31,6 +31,7 @@ const envSchema = z.object({
   REPO_DB_PATH: z.string().min(1).default('./data/repo.db'),
   REPO_ZIPS_DIR: z.string().min(1).default('./zips'),
   REPO_IMAGES_DIR: z.string().min(1).default('./images'),
+  REPO_SERVER_ZIPS_DIR: z.string().min(1).default('./server-zips'),
   REPO_TMP_DIR: z.string().min(1).default('./tmp'),
 
   // When set, write endpoints (POST/PATCH/DELETE /games) require
@@ -95,6 +96,7 @@ export function loadConfig(): AppConfig {
     REPO_DB_PATH: resolvePath(data.REPO_DB_PATH),
     REPO_ZIPS_DIR: resolvePath(data.REPO_ZIPS_DIR),
     REPO_IMAGES_DIR: resolvePath(data.REPO_IMAGES_DIR),
+    REPO_SERVER_ZIPS_DIR: resolvePath(data.REPO_SERVER_ZIPS_DIR),
     REPO_TMP_DIR: resolvePath(data.REPO_TMP_DIR),
     REPO_PUBLIC_URL: repoPublicUrl.replace(/\/+$/, ''),
   });

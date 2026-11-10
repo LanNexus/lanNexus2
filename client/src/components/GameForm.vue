@@ -4,6 +4,7 @@ import type { Game } from '../api/games';
 import FormField from './FormField.vue';
 import RunScripts from './RunScripts.vue';
 import { useGamesStore } from '../stores/games';
+import { DEFAULT_SERVER_CONFIGS } from '../blocky';
 
 const props = defineProps<{
   /** Existing game to edit. Omit for create mode. */
@@ -22,6 +23,9 @@ const emit = defineEmits<{
 }>();
 
 const store = useGamesStore();
+
+// Run scripts editor — flushed before submit so pending block edits are saved.
+const runScriptsRef = ref<InstanceType<typeof RunScripts> | null>(null);
 
 const isEdit = computed(() => !!props.game);
 
@@ -140,6 +144,9 @@ function removeArchive() {
 }
 
 function onSubmit() {
+  // Flush any block edits that have not emitted a change event yet.
+  runScriptsRef.value?.flush();
+
   const payload: Record<string, unknown> = {
     name: form.value.name,
     description: form.value.description || undefined,
@@ -400,6 +407,11 @@ function onSubmit() {
 
     <!-- Run Scripts -->
     <RunScripts
+      ref="runScriptsRef"
+      editor-type="both"
+      :include-game-key="form.needsKey"
+      :server-configs="DEFAULT_SERVER_CONFIGS"
+      :custom-vars="true"
       :install="scripts.install"
       :uninstall="scripts.uninstall"
       :play="scripts.play"

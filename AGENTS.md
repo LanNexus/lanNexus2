@@ -296,19 +296,23 @@ The callback redirects to the frontend with query params on failure:
 
 ## Remote Repo Imports
 
-The main server can register remote lanNexus2 repo APIs, browse their games, import one as a full local copy (metadata, images, nested game archive), and upload local games to or remove them from a repo. Every endpoint requires an authenticated **admin** session, and the browser never talks to the remote repo directly — the server proxies game lists, details, and images.
+The main server can register remote lanNexus2 repo APIs, browse their games and game servers, import one as a full local copy (metadata, images, nested game archive, or server archive and configs), and upload local games or servers to or remove them from a repo. Every endpoint requires an authenticated **admin** session, and the browser never talks to the remote repo directly — the server proxies game lists, details, and images.
 
 ### Module layout (`server/src/modules/repos/`)
 
 ```
 repos.routes.ts / repos.controller.ts / repos.validation.ts / repos.resource.ts
+repos.servers.validation.ts / repos.servers.controller.ts
 remote-aggregate.ts        # fetch every game from every repo (paging, caps, partial failures)
 proxy.service.ts          # export a local game and upload/remove it on a repo (bearer auth)
+servers.proxy.ts          # export a local server and upload/remove it on a repo (bearer auth)
 importer/
-  ├── remote-fetch.ts      # safeFetch, health checks, image URL rewriting
-  ├── zip-extract.ts       # yauzl streaming extraction of images/ and archive/
-  ├── manifest-map.ts      # remote manifest schema + local NewGame mapping
-  └── importer.service.ts  # manifest -> download -> extract -> insert
+  ├── remote-fetch.ts           # safeFetch, health checks, image URL rewriting
+  ├── zip-extract.ts            # yauzl streaming extraction of images/ and archive/
+  ├── manifest-map.ts           # remote manifest schema + local NewGame mapping
+  ├── importer.service.ts       # manifest -> download -> extract -> insert
+  ├── servers.manifest-map.ts   # remote server manifest schema + id normalization
+  └── servers.importer.ts       # manifest -> download -> importServerFromPath
 ```
 
 ### Routes (`server/src/modules/repos/repos.routes.ts`)
@@ -330,6 +334,11 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | `GET` | `/api/v1/repos/:id/games/:gameId` | Remote game detail |
 | `GET` | `/api/v1/repos/:id/games/:gameId/images/:file` | Admin-only image proxy |
 | `POST` | `/api/v1/repos/:id/games/:gameId/import` | Import a full local copy; returns the new `GameResource` |
+| `GET` | `/api/v1/repos/:id/servers` | Forward page/perPage/search/gameId to the remote repo |
+| `POST` | `/api/v1/repos/:id/servers/upload` | Upload a local server to the repo; body `{ serverId }`; returns the remote server detail; registered before `/:id/servers/:serverId` |
+| `DELETE` | `/api/v1/repos/:id/servers/:serverId` | Remove a server from the repo |
+| `GET` | `/api/v1/repos/:id/servers/:serverId` | Remote server detail |
+| `POST` | `/api/v1/repos/:id/servers/:serverId/import` | Import a full local copy; returns the new `ServerResource` |
 
 `baseUrl` must be http(s), carry no credentials/query/hash, and has trailing slashes stripped.
 
@@ -340,6 +349,17 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 3. Stream-extract `images/*` and `archive/*` entries with `yauzl`; all other entries are ignored and nothing is buffered in memory.
 4. Insert a fresh `games` row with a new UUID, mapping remote file names to local upload URLs.
 5. On any failure, delete the partially written files and the temp zip.
+
+### Server import and upload flow
+
+`POST /repos/:id/servers/:serverId/import`:
+
+1. Fetch and validate `GET {baseUrl}/servers/{id}/manifest` (Zod, 1 MB cap); the manifest id must match the requested server (numeric ids are compared as strings).
+2. Download `GET {baseUrl}/servers/{id}/download` to a temp zip, capped at `min(REPO_IMPORT_MAX_BYTES, REPO_UPLOAD_MAX_BYTES)` because `AdmZip` buffers the whole export in memory, and verify the ZIP magic bytes.
+3. Call `importServerFromPath` from `servers.export.ts` with `agentIdMode: 'ignore'` (always unassigned) and the repo/server provenance. The game is resolved by `gameId`, falling back to `game_name`; the import fails when the game is missing locally.
+4. Insert a fresh `servers` row and broadcast `server:created`. On any failure, delete the temp zip.
+
+`POST /repos/:id/servers/upload` exports the local server (archive + configs + `game-server.json`), checks the combined file size against `REPO_UPLOAD_MAX_BYTES`, and POSTs it to the repo; `DELETE /repos/:id/servers/:serverId` removes it. Both use the per-repo bearer token like the game routes.
 
 ### Repos table (`server/src/db/schema/repos.ts`)
 
@@ -352,6 +372,8 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | `created_at` / `updated_at` | timestamp | Standard |
 
 `games.source_repo_id` (int) and `games.source_game_id` (varchar(64)) record where an imported game came from. There is deliberately no foreign key, so deleting a repo does not mutate imported game history; index `games_source_idx` covers lookups. `GameResource` exposes both fields.
+
+`servers.source_repo_id` (int) and `servers.source_server_id` (text) record where an imported server came from, added by migration `0006_superb_forge.sql` with the same no-FK treatment and index `servers_source_idx`. `ServerResource` and the `server:created` WebSocket event expose both fields.
 
 ### Per-repo auth token
 
@@ -366,8 +388,8 @@ All are optional:
 | Variable | Default | Description |
 |---|---|---|
 | `REPO_HTTP_TIMEOUT_MS` | 15000 | Timeout for list/detail/image/health requests |
-| `REPO_UPLOAD_TIMEOUT_MS` | 1800000 | Timeout for uploading a local game to a repo |
-| `REPO_UPLOAD_MAX_BYTES` | 536870912 | Max combined size of a local game's files for upload |
+| `REPO_UPLOAD_TIMEOUT_MS` | 1800000 | Timeout for uploading a local game or server to a repo |
+| `REPO_UPLOAD_MAX_BYTES` | 536870912 | Max combined size of a local game's or server's files for upload |
 | `REPO_IMPORT_TIMEOUT_MS` | 1800000 | Timeout for the archive download |
 | `REPO_IMPORT_MAX_BYTES` | 21474836480 | Max size of the downloaded export zip |
 | `REPO_IMPORT_MAX_ENTRY_BYTES` | 5368709120 | Max decompressed size of a single zip entry |
@@ -383,6 +405,10 @@ All of these are read from the process environment / `server/.env`; the defaults
 2. **No foreign key on provenance columns** — `source_repo_id`/`source_game_id` are plain columns, so repo deletion leaves imported games untouched.
 3. **Image URLs are rewritten locally** — Remote `icon`/`logo`/etc. become `/api/v1/repos/:id/games/:gameId/images/:file` proxy URLs, so browsers never depend on the remote hostname (e.g. an internal service name) resolving.
 4. **`safeFetch` follows redirects manually** — Each hop re-validates the host when `REPO_SSRF_DENY_PRIVATE` is true; max 3 redirects. It accepts method/body/headers and never follows a cross-origin redirect when an `authorization` header is present, so a repo cannot replay the token to an untrusted host.
+5. **Server ids are only unique per exporting instance** — The exported manifest id is an auto-increment integer on the source host, normalized to a string by the repo. Two different lanNexus2 instances can export servers with the same id, so a repo keyed by id holds one or the other, not both.
+6. **Server import download is capped tighter** — `AdmZip` buffers the whole export in memory during import, so the remote download is capped at `min(REPO_IMPORT_MAX_BYTES, REPO_UPLOAD_MAX_BYTES)` rather than `REPO_IMPORT_MAX_BYTES` alone. Remote imports also pass that same budget as the per-entry/aggregate decompressed size cap, and `game-server.json` is rejected above 1 MB.
+7. **Remote imports create a fresh, unassigned server** — `importServerFromPath` runs with `agentIdMode: 'ignore'`; remote agent ids are meaningless locally.
+8. **Server import fails without the linked game** — The game is resolved by `gameId` then `game_name`; if neither matches a local game, the import throws `BadRequestError`.
 
 ## Game Finder
 
@@ -465,6 +491,275 @@ IGDB requires a Twitch developer application. Create one at https://dev.twitch.t
 3. **Artwork is optional** — SteamGridDB outages are swallowed during import, and downloaded artwork that is later overridden is deleted.
 4. **Circuit state is in-process** — restarting the server clears the cooldown.
 
+## Game Servers
+
+A game server is a dedicated-server instance linking a game to an agent (a host machine). It carries its own archive, optional per-server script overrides, and downloadable config files. A game may have several servers (one per agent) forming a pool, so `get-or-start` can pick a host at launch time.
+
+### Module layout (`server/src/modules/servers/`)
+
+```
+servers.routes.ts            # route definitions (reads, admin writes, lifecycle, agent reporting)
+servers.controller.ts        # CRUD, archive/config upload, live GameDig status
+servers.validation.ts        # Zod schemas and status enums
+servers.resource.ts          # ServerResource / ServerConfigResource
+servers.service.ts           # script/gamedig/port/executable resolution, agent base URL
+servers.lifecycle.ts         # install/uninstall/start/stop triggers, agent status reporting, get-or-start
+servers.export.ts            # export/import zip assembly and parsing
+servers.export.controller.ts # export/import HTTP handlers
+agent-trigger.ts             # fire-and-forget POST to the agent HTTP API
+parse-id.ts                  # numeric route-param parsing
+```
+
+### Tables (`server/src/db/schema/servers.ts`)
+
+`servers`:
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | int autoincrement PK | |
+| `name` | text | |
+| `name_auto` | boolean | True when `name` is derived from the game name; added by migration `0005_talented_bullseye.sql` |
+| `game_id` | text FK → games.id | `onDelete: cascade` |
+| `agent_id` | int FK → agents.id | Nullable; `onDelete: set null` |
+| `source_repo_id` / `source_server_id` | int / text | Provenance for servers imported from a remote repo; no FK, index `servers_source_idx`; added by migration `0006_superb_forge.sql` |
+| `archive` / `archive_checksum` | text | Server archive URL and SHA-256 |
+| `executable` / `gamedig_type` / `query_port` / `server_port` / `max_players` | | Per-server overrides |
+| `server_config` | text JSON | |
+| `status` | text | `stopped` / `starting` / `running` / `stopping` |
+| `install_status` | text | `idle` / `installing` / `failed` |
+| `is_installed` | boolean | |
+| `pid` / `current_players` | int | |
+| `auto_start` | boolean | |
+| `install` / `uninstall` / `play` / `stop` / `query` | text | Per-server script overrides |
+| `install_blockly` / `uninstall_blockly` / `play_blockly` / `stop_blockly` / `query_blockly` | text JSON | Matching Blockly workspace JSON |
+| `created_at` / `updated_at` | timestamp | Standard |
+
+Unique index `servers_game_agent_unique` on `(game_id, agent_id)`. SQLite treats NULLs as distinct, so a game may have multiple unassigned servers but at most one server per agent.
+
+`server_configs`:
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | int autoincrement PK | |
+| `server_id` | int FK → servers.id | `onDelete: cascade` |
+| `name` / `description` / `filename` | text | |
+| `path` / `url` | text | Filesystem path and public URL |
+| `size` | int | |
+| `created_at` | timestamp | |
+
+`agents.api_port` (int, nullable) was added by migration `0004_greedy_swordsman.sql`. When null, `AGENT_API_PORT` is used.
+
+### Routes (`server/src/modules/servers/servers.routes.ts`)
+
+Mounted at `${API_PREFIX}/servers` in `server/src/app.ts`.
+
+Reads (public):
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/servers` | Paginated list; supports `search`, `gameId`, `agentId`, `status` |
+| `GET` | `/api/v1/servers/:id` | Server detail, including game, agent, and configs |
+| `GET` | `/api/v1/servers/:id/configs` | Config files for the server |
+| `GET` | `/api/v1/servers/:id/status` | Admin only; live GameDig query |
+
+Admin writes:
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/v1/servers` | Create a server |
+| `PATCH` | `/api/v1/servers/:id` | Update fields |
+| `DELETE` | `/api/v1/servers/:id` | Delete server, its configs, and its files |
+| `POST` | `/api/v1/servers/:id/archive` | Multipart `archive` (ZIP); returns 201 |
+| `DELETE` | `/api/v1/servers/:id/archive` | Remove the archive; returns 200 with the row |
+| `POST` | `/api/v1/servers/:id/configs` | Multipart `file` plus optional `name`/`description`; returns 201 |
+| `DELETE` | `/api/v1/servers/:id/configs/:configId` | Delete one config file |
+| `GET` | `/api/v1/servers/:id/export` | Stream an export ZIP |
+| `POST` | `/api/v1/servers/import` | Multipart `file`; import an export ZIP |
+
+Lifecycle triggers (admin initiates, agent executes; all return 202 with the optimistic row):
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/v1/servers/:id/install` | Requires an archive |
+| `POST` | `/api/v1/servers/:id/uninstall` | |
+| `POST` | `/api/v1/servers/:id/start` | |
+| `POST` | `/api/v1/servers/:id/stop` | |
+
+Agent-facing reporting (public — agents have no session; trusted LAN):
+
+| Method | Path | Description |
+|---|---|---|
+| `PATCH` | `/api/v1/servers/:id/install-status` | Report install result |
+| `PATCH` | `/api/v1/servers/:id/run-status` | Report run state; broadcasts `server:ready` when `running` |
+| `POST` | `/api/v1/servers/:id/heartbeat` | Update player count / status |
+
+Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, registered in `games.routes.ts`).
+
+### Script resolution
+
+`servers.service.ts` resolves fields at trigger time:
+
+- Scripts and Blockly: `server.<op> ?? game.<op>` for each of `install`, `uninstall`, `play`, `stop`, `query`.
+- `gamedigType`: `server.gamedigType ?? game.gamedigType` only — it does not fall back to `game.type`.
+- `queryPort` and `executable`: `server.<field> ?? game.<field>`.
+
+### Auto-named servers
+
+`servers.name_auto` marks a server whose name is derived from its game rather than set manually:
+
+- Creating a server with a blank name sets `name = "<Game name> Server"` and `name_auto = true`.
+- Renaming a game rewrites the name of every server for that game with `name_auto = true` to `"<New game name> Server"`. Manually named servers are unchanged.
+- Changing a server's `gameId` re-derives its name when `name_auto` is true.
+
+### Game field propagation
+
+When a game's `gamedigType` or `queryPort` is updated, the new value propagates to servers for that game whose stored value matches the game's previous value (or is null when the previous value was null). Servers with a deliberate per-server override (a different value) are left unchanged.
+
+### Agent HTTP protocol
+
+The central server POSTs JSON to `http://{agent.ip}:{agent.apiPort ?? AGENT_API_PORT}/game-servers/:id/{install,uninstall,start,stop}`. Calls are fire-and-forget; a connection failure marks the agent offline and broadcasts `agent:offline`.
+
+| Operation | Payload fields |
+|---|---|
+| `install` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `archive`, `archive_checksum`, `server_port`, `max_players`, `server_config`, `install_script`, `install_blockly` |
+| `uninstall` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `uninstall_script`, `uninstall_blockly` |
+| `start` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `server_port`, `max_players`, `server_config`, `play_script`, `play_blockly` |
+| `stop` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `pid`, `stop_script`, `stop_blockly` |
+
+`archive` is an absolute URL built from `AGENT_ACCESS_URL`, which must be reachable from the agents. A `400` response whose body contains "already installed" refreshes `agents.last_seen`.
+
+### get-or-start
+
+`POST /api/v1/games/:id/get-or-start` resolves a server for a game:
+
+1. A running server on an online agent returns `200` with `{ ipAddress, serverPort, maxPlayers, gameId, serverId, connect }` and broadcasts `server:ready`.
+2. A server in `starting` returns `202` while it is younger than `SERVER_STARTING_TIMEOUT_MS`; older ones are reset to `stopped`.
+3. An installed, stopped server on an online agent is triggered to start and returns `202`.
+4. An installing server has `autoStart` forced on and returns `202`.
+5. Otherwise an online agent is chosen, a server row is created when needed, and an install is triggered; returns `202`.
+6. If no agent can host, broadcasts `server:unavailable` and returns `503`.
+
+The client waits for the `server:ready` WebSocket event after a `202`.
+
+### Export / import
+
+`GET /api/v1/servers/:id/export` streams a ZIP containing `game-server.json`, `archive/server-archive.zip` (when an archive exists), and `configs/*`. `POST /api/v1/servers/import` accepts that ZIP and recreates the server with fresh UUIDs and reset runtime state (`status`, `installStatus`, `pid`, etc.). The game is resolved by `gameId`, falling back to `game_name`.
+
+### WebSocket events
+
+`server:created`, `server:updated`, `server:deleted`, `server:status`, `server:ready`, `server:unavailable`, and `agent:offline`.
+
+### Environment variables (`server/src/config/env.ts`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_API_PORT` | 3001 | Fallback port for agents without `api_port` |
+| `AGENT_ACCESS_URL` | `http://localhost:3000` | Base URL agents use to download archives; must be reachable from agents |
+| `AGENT_HTTP_TIMEOUT_MS` | 5000 | Timeout for outbound lifecycle triggers |
+| `SERVER_STARTING_TIMEOUT_MS` | 120000 | A server stuck in `starting` longer than this is reset by get-or-start |
+
+### Gotchas
+
+1. **Server archives and configs have their own directories** — archives live under `/uploads/servers/archives`, configs under `/uploads/servers/configs`; game archives stay under `/uploads/games/archives`.
+2. **Uploads are forced downloads** — both server upload trees are served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. The generic `/uploads` mount also covers encoded-path bypasses (e.g. `/uploads//servers/configs/x.html`) with the same headers.
+3. **Agent endpoints are public** — agents have no session; these routes are trusted-LAN only.
+4. **Imports always create a new server** — there is no dedup or update-in-place path.
+5. **`DELETE /servers/:id/archive` returns 200 with the row** — it overrides the router's 204 default so the client can update without a refetch.
+6. **`agents.api_port` is nullable** — the trigger falls back to `AGENT_API_PORT`.
+7. **A blank server name is derived from the game** — it follows game renames when `name_auto` is set; manually named servers never change.
+8. **Game gamedig type / query port updates propagate to servers** — only servers that inherited the old value are updated; deliberate per-server overrides are left alone.
+
+### Client
+
+- `client/src/api/servers.ts` — typed API functions, including lifecycle triggers and export/import.
+- `client/src/stores/servers.ts` — `useServersStore()` with list/detail state and WebSocket subscriptions.
+- `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, config upload, lifecycle buttons, live status).
+- Routes and the "Servers" entry live in the Admin dropdown in `client/src/config/navigation.ts`.
+
+## Agent Service
+
+The agent is a Bun process that runs on a host machine, registers itself with the central server, streams logs and host info over a WebSocket, and serves the HTTP API the central server calls for game-server lifecycle triggers. This first phase is connectivity only: lifecycle jobs are accepted and stored locally, not executed.
+
+### Module layout (`agent/`)
+
+```
+agent/
+  src/
+    index.ts            # CLI entry point
+    config.ts           # args/env/defaults, URL helpers, state persistence
+    logger.ts           # console + file + WebSocket log forwarding
+    api/
+      server-client.ts  # registration, agent WebSocket, status reporting helpers
+      http-server.ts    # Bun.serve lifecycle API + /health
+    core/
+      agent.ts          # lifecycle orchestration, timers, signals
+      jobs.ts           # JSONL job queue + installed flags
+```
+
+### Running the agent
+
+```bash
+cd agent && bun install
+bun run dev -- --server http://<server-ip>:3000 --name "Living Room PC"
+```
+
+`--server` accepts a bare IP (port 3000 is assumed) or a full URL. The agent registers with `POST /api/v1/agents/register`, stores the issued token in `data/agent.json` (mode 0600), opens the WebSocket, and starts its HTTP API on port 3001. Re-running with a saved token re-registers idempotently; a `409` means the name is taken and the token must be supplied.
+
+### Agent identity and authentication
+
+- `agents.token` stores a SHA-256 hash of the bearer token (like session tokens). The raw token is returned once by the register endpoint and never serialized by `AgentResource`.
+- `POST /api/v1/agents/register` is public (trusted LAN) and rate-limited per address. With a valid token it updates the agent and returns the same token; without one it creates a new agent, rejecting duplicate names with `409 Conflict`. A tokenless admin-created agent is adopted by name and issued a token.
+- `server/src/middleware/agent-auth.ts` authenticates agent-facing HTTP routes via `Authorization: Bearer <token>`. Tokens are never accepted in the query string, where they could leak through logs and proxies.
+- `PATCH /servers/:id/install-status`, `PATCH /servers/:id/run-status`, and `POST /servers/:id/heartbeat` require agent auth, and an agent may only report for a server assigned to it. The request body never changes a server's assignment.
+
+### Agent WebSocket (`/ws/agent`)
+
+Separate from the user-facing `/ws` (session cookie). Both servers are created with `noServer: true` and routed by `server/src/ws/upgrade.ts` because the platform's built-in `ws` implementation crashes when two `WebSocketServer` instances share one HTTP server.
+
+Agent to server messages (`{ type, payload }`):
+
+| Type | Payload | Effect |
+|---|---|---|
+| `agent:hello` / `agent:info` | `{ name?, os?, hostname?, version?, ip?, apiPort? }` | Update provided fields; broadcast `agent:updated` |
+| `agent:log` | `{ level, message, timestamp? }` | Insert into `agent_logs` (100/10s rate limit, 10000-char clamp); broadcast `agent:log` |
+| `agent:heartbeat` | `{}` | Update `lastSeen` only |
+
+Server to agent: `{ type: 'agent:hello', payload: { agentId } }`.
+
+Agent events are broadcast to admin clients only, matching the admin-only REST endpoints. Connecting marks the agent online and broadcasts `agent:online`; the last socket closing marks it offline and broadcasts `agent:offline`. Invalid tokens are rejected with close code `4001`, which makes the agent clear its saved token and re-register.
+
+### Agent HTTP API
+
+Unauthenticated, trusted LAN only. The central server calls it at `http://{agent.ip}:{agent.apiPort ?? AGENT_API_PORT}`.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | `{ status, name, version, agentId, uptime }` |
+| `POST` | `/game-servers/:id/install` | Accept an install job; `400` containing `already installed` when the agent has it recorded |
+| `POST` | `/game-servers/:id/uninstall` | Accept an uninstall job |
+| `POST` | `/game-servers/:id/start` | Accept a start job |
+| `POST` | `/game-servers/:id/stop` | Accept a stop job |
+
+Jobs are appended to `data/jobs.jsonl` with status `pending`; execution is a later phase.
+
+### Data files (`agent/data/`)
+
+`agent.json` (registration state, 0600), `jobs.jsonl`, `installed.json`, `logs/agent.log`. Deleting `data/` forces a fresh registration.
+
+### Client
+
+- `client/src/stores/agents.ts` subscribes to `agent:online`, `agent:offline`, `agent:updated`, and `agent:log` over the existing `/ws` connection, so the Agents list, detail page, and logs update live.
+- `Agent` in `client/src/api/agents.ts` includes `hostname`.
+
+### Gotchas
+
+1. **Two WebSocket servers cannot share an HTTP server directly** — the built-in `ws` crashes during the handshake. Both are created with `noServer: true` and routed by `ws/upgrade.ts`.
+2. **Agent tokens are hashed at rest** — `agents.token` stores `SHA-256(token)`, matching the session-token pattern. A DB leak does not expose usable tokens.
+3. **Agent events are admin-only** — `broadcast(event, { roles: [ROLES.ADMIN] })` keeps agent status and logs consistent with the admin-only REST endpoints.
+4. **Registration is public but throttled** — self-registration is a deliberate LAN workflow; the endpoint is rate-limited per address and validates the reported IP. Treat the LAN as trusted.
+5. **The agent's HTTP API is unauthenticated** — trusted LAN only, matching the server's agent-facing routes. Request bodies are capped at 1 MB. Add a shared secret before enabling job execution.
+6. **`--server 192.168.1.10` assumes port 3000** — pass a full URL for any other port. `https://` URLs keep their default port.
+
 ## Permission System
 
 Laravel Gates-style: plain functions `(user, ...context) => boolean | Promise<boolean>`.
@@ -532,9 +827,12 @@ import { db } from '@/db/client';  // Drizzle instance singleton
 - `sessions.ts` — `sessions` table (id, userId, expiresAt)
 - `games.ts` — `games` table (UUID id, name, description, images, type, status, needsKey, executable(s), steamGridDbId/steamAppId/rawgId/igdbId, sourceRepoId/sourceGameId, timestamps)
 - `repos.ts` — `repos` table (id, name, baseUrl, authToken, timestamps)
+- `servers.ts` — `servers` table (id, name, gameId FK → games cascade, agentId FK → agents set null, archive, executable, gamedigType/queryPort/serverPort/maxPlayers, serverConfig, status/installStatus/isInstalled/pid/currentPlayers/autoStart, per-server script + blockly overrides, unique (gameId, agentId)) and `server_configs` (id, serverId FK → servers cascade, name, filename, url, size)
 - `index.ts` — barrel export of all schemas + types
 
 The `igdb_id` column was added by migration `0002_classy_namorita.sql` and is exposed as `igdbId` in `GameResource`, `SerializedGame` (`server/src/ws/events.ts`), and the client `Game` type. The remote repo manifest schema (`server/src/modules/repos/importer/manifest-map.ts`) also accepts `igdbId`.
+
+The `agents` table (`server/src/db/schema/agents.ts`) holds host machines; its `api_port` column was added by migration `0004_greedy_swordsman.sql` and falls back to `AGENT_API_PORT` for agent HTTP calls.
 
 ### Schema conventions
 
@@ -650,7 +948,7 @@ Vite proxy in `vite.config.ts`:
 
 ## Running the App
 
-The project runs as three plain processes — no containers.
+The project runs as plain processes — no containers.
 
 ### Services
 
@@ -658,14 +956,15 @@ The project runs as three plain processes — no containers.
 |---|---|---|---|
 | `app` | `server/` | 3000 | Express API — hot-reloads via `bun --hot run src/server.ts`, auto-migrates on start |
 | `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to `http://localhost:3000` |
-| `repo` | `repo/` | 4000 | Standalone game-repo service (Bun + Hono + SQLite) — JSON API only |
+| `repo` | `repo/` | 4000 | Standalone game and game-server repo service (Bun + Hono + SQLite) — JSON API only |
+| `agent` | `agent/` | 3001 | Host agent (Bun) — registers with the API, streams logs/info over `/ws/agent`, serves the lifecycle HTTP API |
 
 ### How it works
 
-- Each service runs directly on the host with its own package manager: `bun` for `server/` and `repo/`, `npm` for `client/`.
+- Each service runs directly on the host with its own package manager: `bun` for `server/`, `repo/`, and `agent/`, `npm` for `client/`.
 - The API opens `server/data/lannexus2.db` (SQLite) and applies pending migrations on startup.
 - The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to `http://localhost:3000`.
-- The repo service serves its JSON API under `/games`. It has no HTML interface; game archives are uploaded, listed, downloaded, renamed, and deleted through the API. Write endpoints can require a bearer token (`REPO_AUTH_TOKEN`); reads stay public.
+- The repo service serves its JSON API under `/games` and `/servers`. It has no HTML interface; game and game-server export archives are uploaded, listed, downloaded, renamed, and deleted through the API. Write endpoints can require a bearer token (`REPO_AUTH_TOKEN`); reads stay public.
 
 ### Environment variables
 
@@ -706,6 +1005,9 @@ cd client && npm install && npm run dev
 
 # Terminal 3 — game repo (optional)
 cd repo && bun install && bun run dev
+
+# Terminal 4 — host agent (optional, run on each game host)
+cd agent && bun install && bun run dev -- --server http://localhost:3000
 ```
 
 Open `http://localhost:5173`.
@@ -718,7 +1020,7 @@ When using Discord login, register the callback URL that matches how you reach t
 
 ### Gotchas
 
-1. **`node_modules` are installed per-service** — run `bun install` in `server/` and `repo/`, `npm install` in `client/`. There are no container-managed dependency volumes.
+1. **`node_modules` are installed per-service** — run `bun install` in `server/`, `repo/`, and `agent/`, `npm install` in `client/`. There are no container-managed dependency volumes.
 2. **Schema changes need migrations** — after modifying schema files in `server/src/db/schema/`, run `bun run db:generate` and commit the generated SQL. `bun run db:migrate` applies pending migrations, and the server also auto-migrates on start.
 3. **SQLite is a file, not a server** — stop the app before touching the DB file directly. Back it up by copying `server/data/lannexus2.db` (plus `-wal`/`-shm` if present) while the app is stopped.
 

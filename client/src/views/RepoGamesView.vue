@@ -295,6 +295,7 @@ onUnmounted(() => {
 
     <template #actions>
       <router-link to="/repos" class="btn btn-sm btn-ghost">Repositories</router-link>
+      <router-link :to="`/repos/${repoId}/servers`" class="btn btn-sm btn-ghost">Servers</router-link>
       <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload">
         <Upload :size="16" />
         Upload Game

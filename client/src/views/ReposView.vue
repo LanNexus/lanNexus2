@@ -157,6 +157,9 @@ onUnmounted(() => {
                   <router-link :to="`/repos/${repo.id}/games`" class="btn btn-sm btn-outline">
                     Browse Games
                   </router-link>
+                  <router-link :to="`/repos/${repo.id}/servers`" class="btn btn-sm btn-outline">
+                    Browse Servers
+                  </router-link>
                   <router-link :to="`/repos/${repo.id}/edit`" class="btn btn-sm btn-ghost">
                     Edit
                   </router-link>

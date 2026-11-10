@@ -8,10 +8,16 @@ import { APP_ROOT } from '../config';
 
 export const UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'games');
 export const ARCHIVE_UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'games', 'archives');
+export const SERVER_ARCHIVE_UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'servers', 'archives');
+export const SERVER_CONFIG_UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'servers', 'configs');
+export const SERVER_IMPORT_UPLOAD_DIR = path.join(APP_ROOT, 'tmp', 'server-imports');
 
 // Ensure upload directories exist at startup
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(ARCHIVE_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(SERVER_ARCHIVE_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(SERVER_CONFIG_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(SERVER_IMPORT_UPLOAD_DIR, { recursive: true });
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -37,25 +43,36 @@ const archiveStorage = multer.diskStorage({
 
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+
+/** Safe content type for a whitelist of image extensions. */
+export const EXTENSION_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
 function fileFilter(_req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) {
-  if (ALLOWED_MIME.includes(file.mimetype)) {
+  const ext = path.extname(file.originalname).toLowerCase();
+  // Require both an allowed MIME type and a matching extension so a labelled
+  // HTML upload cannot be stored with a renderable name.
+  if (ALLOWED_MIME.includes(file.mimetype) && IMAGE_EXTENSIONS.has(ext)) {
     cb(null, true);
   } else {
     cb(new BadRequestError(`Invalid file type: ${file.mimetype}. Allowed: JPEG, PNG, WebP, GIF`));
   }
 }
 
-const ALLOWED_ARCHIVE_MIME = [
-  'application/zip',
-  'application/x-zip-compressed',
-];
-
 function archiveFileFilter(_req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) {
+  // Require a .zip extension only; many clients send application/octet-stream.
+  // The controller verifies the ZIP magic bytes, which is the real check.
   const ext = path.extname(file.originalname).toLowerCase();
-  if (ALLOWED_ARCHIVE_MIME.includes(file.mimetype) && ext === '.zip') {
+  if (ext === '.zip') {
     cb(null, true);
   } else {
-    cb(new BadRequestError(`Invalid file type: ${file.mimetype}. Allowed: ZIP`));
+    cb(new BadRequestError('Invalid file type. Allowed: ZIP'));
   }
 }
 
@@ -68,6 +85,57 @@ export const uploadImage = multer({
 export const uploadArchive = multer({
   storage: archiveStorage,
   fileFilter: archiveFileFilter,
+  limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
+});
+
+// Server archives live in their own directory so a game archive can never be
+// aliased (and unlinked) through a server row.
+const serverArchiveStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, SERVER_ARCHIVE_UPLOAD_DIR);
+  },
+  filename: (_req, _file, cb) => {
+    cb(null, `${crypto.randomUUID()}.zip`);
+  },
+});
+
+export const uploadServerArchive = multer({
+  storage: serverArchiveStorage,
+  fileFilter: archiveFileFilter,
+  limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
+});
+
+const serverConfigStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, SERVER_CONFIG_UPLOAD_DIR);
+  },
+  filename: (_req, file, cb) => {
+    // Keep only ASCII alphanumerics in the extension so the stored name always
+    // matches serverConfigUrlToPath's resolver (and can be cleaned up later).
+    const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9]/g, '');
+    cb(null, `${crypto.randomUUID()}${ext ? `.${ext}` : ''}`);
+  },
+});
+
+// Server config files are downloaded by agents during install. Any file type
+// is allowed; they are served with Content-Disposition: attachment.
+export const uploadServerConfig = multer({
+  storage: serverConfigStorage,
+  limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB
+});
+
+// Import zips are temporary: they are extracted by the controller and deleted.
+const serverImportStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, SERVER_IMPORT_UPLOAD_DIR);
+  },
+  filename: (_req, _file, cb) => {
+    cb(null, `${crypto.randomUUID()}.zip`);
+  },
+});
+
+export const uploadServerImport = multer({
+  storage: serverImportStorage,
   limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
 });
 
@@ -97,10 +165,33 @@ export const UPLOAD_BASE_URL = '/uploads/games';
 /** The public URL path for an uploaded archive. */
 export const UPLOAD_ARCHIVE_BASE_URL = '/uploads/games/archives';
 
-/** Resolve filesystem path from a stored archive URL. */
+/** The public URL path for an uploaded server archive. */
+export const UPLOAD_SERVER_ARCHIVE_BASE_URL = '/uploads/servers/archives';
+
+/** The public URL path for an uploaded server config file. */
+export const UPLOAD_SERVER_CONFIG_BASE_URL = '/uploads/servers/configs';
+
+/** Resolve filesystem path from a stored game archive URL. */
 export function archiveUrlToPath(url: string): string | null {
   if (!url.startsWith(UPLOAD_ARCHIVE_BASE_URL + '/')) return null;
   const filename = url.slice(UPLOAD_ARCHIVE_BASE_URL.length + 1);
   if (!/^[a-zA-Z0-9_-]+\.zip$/.test(filename)) return null;
   return path.join(ARCHIVE_UPLOAD_DIR, filename);
+}
+
+/** Resolve filesystem path from a stored server archive URL. */
+export function serverArchiveUrlToPath(url: string): string | null {
+  if (!url.startsWith(UPLOAD_SERVER_ARCHIVE_BASE_URL + '/')) return null;
+  const filename = url.slice(UPLOAD_SERVER_ARCHIVE_BASE_URL.length + 1);
+  if (!/^[a-zA-Z0-9_-]+\.zip$/.test(filename)) return null;
+  return path.join(SERVER_ARCHIVE_UPLOAD_DIR, filename);
+}
+
+/** Resolve filesystem path from a stored server config URL. */
+export function serverConfigUrlToPath(url: string): string | null {
+  if (!url.startsWith(UPLOAD_SERVER_CONFIG_BASE_URL + '/')) return null;
+  const filename = url.slice(UPLOAD_SERVER_CONFIG_BASE_URL.length + 1);
+  // Reject dot segments and anything that is not a UUID-ish name + extension.
+  if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9]+)?$/.test(filename)) return null;
+  return path.join(SERVER_CONFIG_UPLOAD_DIR, filename);
 }

@@ -1,0 +1,1 @@
+ALTER TABLE `servers` ADD `name_auto` integer DEFAULT false NOT NULL;

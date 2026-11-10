@@ -1,6 +1,7 @@
 import { Unzip, UnzipInflate } from 'fflate';
 import type { UnzipFile } from 'fflate';
 import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { AppError, ValidationError } from '@/shared/errors';
 import { isSafeImageName } from '@/shared/images';
@@ -104,22 +105,44 @@ async function readZip(
 }
 
 /**
- * Read the raw bytes of `manifest.json` from a zip, or null if absent.
+ * Assert that a file starts with a ZIP magic number. Cheap sanity check before
+ * the more expensive manifest read.
  */
-export async function readManifest(
+export async function assertZipFile(filePath: string): Promise<void> {
+  const handle = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(buffer, 0, 4, 0);
+    if (bytesRead < 4) throw new ValidationError('Not a valid ZIP archive');
+    const magic = buffer.toString('hex');
+    if (magic !== '504b0304' && magic !== '504b0506' && magic !== '504b0708') {
+      throw new ValidationError('Not a valid ZIP archive');
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Read the raw bytes of a single JSON entry from a zip, or null if absent.
+ * Duplicate entries are rejected so a malformed archive cannot smuggle a
+ * second manifest past the first.
+ */
+export async function readJsonEntry(
   filePath: string,
+  entryName: string,
   limits: ZipLimits = DEFAULT_ZIP_LIMITS,
 ): Promise<Buffer | null> {
   const chunks: Uint8Array[] = [];
   let found = false;
 
   await readZip(filePath, (file) => {
-    if (file.name !== 'manifest.json') return;
+    if (file.name !== entryName) return;
     if (!isSafeEntryName(file.name)) {
       throw new ValidationError('Unsafe entry name in ZIP archive');
     }
     if (found) {
-      throw new ValidationError('ZIP archive contains duplicate manifest.json entries');
+      throw new ValidationError(`ZIP archive contains duplicate ${entryName} entries`);
     }
     found = true;
     file.ondata = (err, data) => {
@@ -131,6 +154,16 @@ export async function readManifest(
 
   if (!found) return null;
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}
+
+/**
+ * Read the raw bytes of `manifest.json` from a zip, or null if absent.
+ */
+export async function readManifest(
+  filePath: string,
+  limits: ZipLimits = DEFAULT_ZIP_LIMITS,
+): Promise<Buffer | null> {
+  return readJsonEntry(filePath, 'manifest.json', limits);
 }
 
 /**

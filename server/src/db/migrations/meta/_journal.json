@@ -29,6 +29,34 @@
       "when": 1793961114524,
       "tag": "0003_eager_blue_blade",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1793993342913,
+      "tag": "0004_greedy_swordsman",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1794046318730,
+      "tag": "0005_talented_bullseye",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1794049481078,
+      "tag": "0006_superb_forge",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1794049726797,
+      "tag": "0007_young_dark_beast",
+      "breakpoints": true
     }
   ]
 }

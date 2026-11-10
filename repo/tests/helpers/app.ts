@@ -25,8 +25,9 @@ export function createTestContext(overrides: Partial<AppConfig> = {}): TestConte
   const dataDir = path.join(dir, 'data');
   const zipsDir = path.join(dir, 'zips');
   const imagesDir = path.join(dir, 'images');
+  const serverZipsDir = path.join(dir, 'server-zips');
   const tmpDir = path.join(dir, 'tmp');
-  for (const sub of [dataDir, zipsDir, imagesDir, tmpDir]) {
+  for (const sub of [dataDir, zipsDir, imagesDir, serverZipsDir, tmpDir]) {
     mkdirSync(sub, { recursive: true });
   }
 
@@ -35,6 +36,7 @@ export function createTestContext(overrides: Partial<AppConfig> = {}): TestConte
     REPO_DB_PATH: path.join(dataDir, 'repo.db'),
     REPO_ZIPS_DIR: zipsDir,
     REPO_IMAGES_DIR: imagesDir,
+    REPO_SERVER_ZIPS_DIR: serverZipsDir,
     REPO_TMP_DIR: tmpDir,
     REPO_PUBLIC_URL: PUBLIC_URL,
     REPO_CORS_ORIGIN: undefined,

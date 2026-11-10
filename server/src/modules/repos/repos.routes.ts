@@ -15,6 +15,11 @@ import {
   uploadRepoGameSchema,
 } from './repos.validation';
 import {
+  repoServerParamsSchema,
+  uploadRepoServerSchema,
+  listRemoteServersSchema,
+} from './repos.servers.validation';
+import {
   listRepos,
   getRepo,
   createRepo,
@@ -29,6 +34,13 @@ import {
   uploadRepoGame,
   removeRepoGame,
 } from './repos.controller';
+import {
+  listRemoteServers,
+  getRemoteServer,
+  uploadRepoServer,
+  removeRepoServer,
+  importRepoServer,
+} from './repos.servers.controller';
 
 export const reposRouter = createAsyncRouter();
 
@@ -115,4 +127,44 @@ reposRouter.post(
   adminOnly,
   validate(repoGameParamsSchema, 'params'),
   importRepoGame,
+);
+
+reposRouter.get(
+  '/:id/servers',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  validate(listRemoteServersSchema, 'query'),
+  listRemoteServers,
+);
+// Registered before '/:id/servers/:serverId' so "upload" is not parsed as a
+// server id.
+reposRouter.post(
+  '/:id/servers/upload',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  validate(uploadRepoServerSchema),
+  uploadRepoServer,
+);
+reposRouter.delete(
+  '/:id/servers/:serverId',
+  authenticate,
+  adminOnly,
+  validate(repoServerParamsSchema, 'params'),
+  removeRepoServer,
+);
+reposRouter.get(
+  '/:id/servers/:serverId',
+  authenticate,
+  adminOnly,
+  validate(repoServerParamsSchema, 'params'),
+  getRemoteServer,
+);
+reposRouter.post(
+  '/:id/servers/:serverId/import',
+  authenticate,
+  adminOnly,
+  validate(repoServerParamsSchema, 'params'),
+  importRepoServer,
 );

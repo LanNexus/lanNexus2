@@ -9,3 +9,4 @@ export { events, type Event, type NewEvent } from './events';
 export { oauthAccounts, type OAuthAccount, type NewOAuthAccount } from './oauth-accounts';
 export { eventMembers, type EventMember, type NewEventMember } from './event-members';
 export { agents, agentLogs, type Agent, type NewAgent, type AgentLog, type NewAgentLog } from './agents';
+export { servers, serverConfigs, type Server, type NewServer, type ServerConfig, type NewServerConfig } from './servers';

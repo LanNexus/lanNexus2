@@ -35,11 +35,11 @@ export const games = sqliteTable('games', {
   stop: text('stop'),
   query: text('query'),
   // Blockly workspace JSON for visual editing of each script
-  installBlockly: text('install_blockly', { mode: 'json' }),
-  uninstallBlockly: text('uninstall_blockly', { mode: 'json' }),
-  playBlockly: text('play_blockly', { mode: 'json' }),
-  stopBlockly: text('stop_blockly', { mode: 'json' }),
-  queryBlockly: text('query_blockly', { mode: 'json' }),
+  installBlockly: text('install_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
+  uninstallBlockly: text('uninstall_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
+  playBlockly: text('play_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
+  stopBlockly: text('stop_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
+  queryBlockly: text('query_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$onUpdateFn(() => new Date()),
 }, (table) => ({

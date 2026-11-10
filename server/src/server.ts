@@ -1,13 +1,18 @@
 import { createServer } from 'node:http';
 import { createApp } from './app';
 import { initWebSocketServer } from './ws';
+import { initAgentWebSocketServer } from './ws/agent';
+import { installWebSocketUpgradeDispatcher } from './ws/upgrade';
 import { env } from './config';
 
 const app = createApp();
 const server = createServer(app);
 
-// Initialize WebSocket server on the same HTTP server
-initWebSocketServer(server);
+// Initialize WebSocket servers on the same HTTP server. Both are created with
+// `noServer` and share one upgrade dispatcher (see ws/upgrade.ts).
+const userWss = initWebSocketServer();
+const agentWss = initAgentWebSocketServer();
+installWebSocketUpgradeDispatcher(server, userWss, agentWss);
 
 // Bun terminates the process on unhandled rejections by default. Log them
 // instead so a stray async error cannot take the API down.

@@ -25,6 +25,7 @@ const STATUS_OPTIONS: { value: AgentStatus | ''; label: string }[] = [
 ];
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let unsubscribeAgentEvents: (() => void) | null = null;
 
 async function loadAgents() {
   await store.fetchAgents({ page: currentPage.value });
@@ -66,11 +67,13 @@ onMounted(() => {
     router.replace('/');
     return;
   }
+  unsubscribeAgentEvents = store.subscribeToAgentEvents();
   loadAgents();
 });
 
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
+  unsubscribeAgentEvents?.();
 });
 </script>
 
