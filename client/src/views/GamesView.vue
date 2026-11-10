@@ -45,12 +45,12 @@ onMounted(() => {
     </template>
 
     <!-- Games grid -->
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+    <div class="grid grid-cols-[repeat(auto-fill,133.333333px)] gap-4">
       <GameCard v-for="game in games" :key="game.id" :game="game" />
       <!-- Import card (admin only) -->
       <div
         v-if="isAdmin"
-        class="card bg-base-100 shadow-md hover:shadow-xl transition-all cursor-pointer border-2 border-dashed border-base-300 flex items-center justify-center min-h-[200px]"
+        class="card bg-base-100 shadow-md hover:shadow-xl transition-all cursor-pointer border-2 border-dashed border-base-300 flex items-center justify-center h-[200px]"
         @click="goToImport"
       >
         <div class="text-center p-6">
@@ -62,7 +62,7 @@ onMounted(() => {
       <router-link
         v-if="isAdmin"
         to="/repos/games"
-        class="card bg-base-100 shadow-md hover:shadow-xl transition-all border-2 border-dashed border-base-300 flex items-center justify-center min-h-[200px]"
+        class="card bg-base-100 shadow-md hover:shadow-xl transition-all border-2 border-dashed border-base-300 flex items-center justify-center h-[200px]"
       >
         <div class="text-center p-6">
           <HardDriveDownload class="w-8 h-8 mx-auto mb-2 opacity-40" />

@@ -7,6 +7,7 @@ import { env } from '@/config';
 import { startUdpDiscovery } from '@/discovery/udp';
 import { logger } from '@/shared/utils/logger';
 import { version } from '../package.json';
+import { getSignInBranding } from '@/modules/admin/branding';
 
 const app = createApp();
 const server = createServer(app);
@@ -39,7 +40,7 @@ server.listen(env.PORT, async () => {
       const discovery = await startUdpDiscovery({
         protocol: 'http',
         port: env.PORT,
-        serverName: env.SERVER_NAME,
+        get serverName() { return getSignInBranding().serverName; },
         version,
         maintenance: false,
       });

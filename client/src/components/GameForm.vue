@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import type { Game } from '../api/games';
+import type { Game, FinderArtworkImages } from '../api/games';
+import ArtworkPicker from './ArtworkPicker.vue';
 import FormField from './FormField.vue';
 import RunScripts from './RunScripts.vue';
 import { useGamesStore } from '../stores/games';
@@ -99,6 +100,16 @@ const imageUploading = ref<Record<ImageField, boolean>>({
   imageCard: false,
   heroImage: false,
 });
+
+const showArtworkPicker = ref(false);
+
+function applyArtwork(images: FinderArtworkImages, steamGridDbId: string) {
+  for (const field of ['imageCard', 'heroImage', 'logo', 'icon'] as const) {
+    if (images[field]) imageUrls.value[field] = images[field];
+  }
+  form.value.steamGridDbId = steamGridDbId;
+  showArtworkPicker.value = false;
+}
 
 async function onImageChange(field: ImageField, event: Event) {
   const input = event.target as HTMLInputElement;
@@ -241,7 +252,17 @@ function onSubmit() {
     <!-- Images -->
     <div class="card bg-base-100 shadow-md">
       <div class="card-body">
-        <h2 class="card-title">Images</h2>
+        <div class="flex items-center justify-between gap-4">
+          <h2 class="card-title">Images</h2>
+          <button v-if="game?.id" type="button" class="btn btn-sm btn-outline"
+            :disabled="submitting || Object.values(imageUploading).some(Boolean)"
+            @click="showArtworkPicker = true">Pick Artwork</button>
+        </div>
+
+        <Teleport to="body">
+          <ArtworkPicker v-if="showArtworkPicker" :name="form.name" :steam-grid-db-id="form.steamGridDbId"
+            @apply="applyArtwork" @close="showArtworkPicker = false" />
+        </Teleport>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div v-for="field in IMAGE_FIELDS" :key="field" class="flex flex-col gap-2">

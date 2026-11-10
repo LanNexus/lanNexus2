@@ -31,7 +31,13 @@ export function createApp() {
   const app = express();
 
   // Security
-  app.use(helmet());
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        'upgrade-insecure-requests': env.NODE_ENV === 'production' ? [] : null,
+      },
+    },
+  }));
   app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
 
   // Body parsing

@@ -72,6 +72,19 @@ export const getAssetsSchema = z.object({
 });
 export type GetAssetsQuery = z.infer<typeof getAssetsSchema>;
 
+export const downloadArtworkSchema = z.object({
+  sgdbId: z.string().regex(/^[1-9]\d*$/).max(50),
+  assets: z.object({
+    grid: z.number().int().positive().optional(),
+    hero: z.number().int().positive().optional(),
+    logo: z.number().int().positive().optional(),
+    icon: z.number().int().positive().optional(),
+  }).strict().refine((assets) => Object.values(assets).some((id) => id !== undefined), {
+    message: 'Select at least one artwork image',
+  }),
+});
+export type DownloadArtworkInput = z.infer<typeof downloadArtworkSchema>;
+
 export const importGameSchema = z
   .object({
     rawgId: z.string().max(50).optional(),

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
+import { isAxiosError } from 'axios';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { storeToRefs } from 'pinia';
@@ -21,8 +22,19 @@ onMounted(() => {
     router.replace('/');
     return;
   }
-  store.fetchUsers();
+  fetchUsers();
 });
+
+async function fetchUsers(page = store.meta.page) {
+  error.value = '';
+  try {
+    await store.fetchUsers({ page });
+  } catch (err) {
+    error.value = isAxiosError<{ message: string }>(err)
+      ? err.response?.data.message ?? err.message
+      : 'Failed to load users. Please try again.';
+  }
+}
 
 async function handleDelete(id: number, email: string) {
   error.value = '';
@@ -35,13 +47,16 @@ async function handleDelete(id: number, email: string) {
 }
 
 function handlePageChange(page: number) {
-  store.fetchUsers({ page });
+  fetchUsers(page);
 }
 </script>
 
 <template>
   <PageLayout :loading="store.loading">
     <template #title>Users</template>
+    <template #actions>
+      <button class="btn btn-outline btn-sm" :disabled="store.loading" @click="fetchUsers()">Refresh users</button>
+    </template>
 
     <div v-if="error" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
 

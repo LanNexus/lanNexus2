@@ -45,6 +45,12 @@ updates, and deletion. Game lists retain their filters and pagination, and loade
 games are refreshed after reconnecting. `/ws-events` is the admin event monitor;
 it does not need to be open for live updates.
 
+When editing a game, use **Images > Pick Artwork** to browse SteamGridDB cards,
+banners, logos, and icons in separate tabs. This requires `STEAMGRIDDB_API_KEY` on the API server.
+The picker uses the linked SteamGridDB game or lets you search for another match.
+Only selected images are replaced, downloaded locally, and applied when you
+click **Save Changes**; canceling the picker leaves the form unchanged.
+
 **3. Game repo** (`repo/`, optional)
 
 ```bash
@@ -101,13 +107,33 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 | `LOG_LEVEL` | `debug` | Server log level |
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | — | Discord OAuth login; optional and disabled when unset. The web client hides Discord login and account linking when disabled. |
 
+See the [environment setup guide](./ENVIRONMENT.md) for per-service `.env`
+files, all supported variables, defaults, and optional integrations.
+
 See `AGENTS.md` for the full architecture reference.
 
 ## Desktop sign-in
 
+Browser approval, success, and failure pages use the server's branded card
+layout and follow the browser's light or dark colour preference.
+
+Administrators can upload or remove a server logo under **Admin > Branding**.
+The **Server name** field changes the name in UDP discovery, the desktop API,
+the Discord sign-in message, and the header fallback. Leave it blank to use
+`SERVER_NAME`. Changes take effect on the next discovery probe without restarting.
+PNG, JPEG, WebP, GIF, and SVG images up to 2 MB are accepted. SVG logos must be
+self-contained and at most 2048 by 2048 pixels; they are converted to PNG before
+storage so active SVG content is never served to browsers. The logo
+replaces the server-name label on the right of all desktop sign-in pages;
+removing it restores the name. Branding is stored in the API's SQLite database
+and persists across restarts, so include the database in backups.
+
 The desktop keeps its own display name and avatar. Each API server has a
 persistent instance ID in its database and owns its accounts, permissions and
 sessions independently.
+
+Desktop sign-in accounts are included in **Admin > Users**. Use **Refresh users**
+to reload accounts created while that page was open; the list is not live-updated.
 
 - With Discord configured, the desktop opens the system browser to approve
   sign-in using this server's Discord application. Existing linked accounts are
@@ -129,12 +155,13 @@ sessions independently.
 Use HTTPS, including on LANs: Windows credential storage protects credentials
 at rest, not traffic over HTTP. Configure `DISCORD_REDIRECT_URI` to the reachable
 API callback URL and register that exact URL in Discord's developer portal.
-The browser and desktop must reach the same API/database instance.
-Connect using the same hostname as `DISCORD_REDIRECT_URI`: OAuth state cookies
-are host-scoped, so an IP address and a DNS name are not interchangeable for
-this flow. A remote desktop cannot use a callback configured as `localhost`.
-Desktop sign-in reports a configuration error before opening the browser if
-the selected hostname differs from the configured callback hostname.
+The browser and desktop must reach the same API/database instance. Desktop
+sign-in can connect to the API through a different hostname (for example, its
+discovered LAN IP) because OAuth state is bound to the pending desktop sign-in
+on the server. The callback itself must still reach the same API; a remote
+desktop cannot use a callback configured as `localhost`. Regular web sign-in
+continues to require the same hostname for the initial request and callback
+because it uses a browser state cookie.
 
 Desktop protocol version 1 (all paths are relative to `API_PREFIX`):
 
@@ -143,8 +170,7 @@ Desktop protocol version 1 (all paths are relative to `API_PREFIX`):
 | GET | `/auth/config` | Public server ID, name, mode (`basic`/`discord`) and protocol version |
 | POST | `/auth/desktop/basic` | Create/reconnect with `{ reconnectToken, displayName, avatarOptions? }` |
 | POST | `/auth/desktop/start` | Begin Discord approval with `{ displayName, avatarOptions?, reconnectToken? }` |
-| GET | `/auth/desktop/verify/:id` | Browser confirmation page |
-| POST | `/auth/desktop/approve` | Browser-only CSRF-protected continuation to Discord |
+| GET | `/auth/desktop/verify/:id` | Browser confirmation page with a direct Discord authorization link |
 | POST | `/auth/desktop/poll` | Redeem with `{ requestId, pollSecret }`; poll every two seconds |
 | POST | `/auth/desktop/cancel` | Cancel using the same request credentials |
 | POST | `/auth/desktop/forget` | Revoke the current bearer session and optional owned reconnect credential |

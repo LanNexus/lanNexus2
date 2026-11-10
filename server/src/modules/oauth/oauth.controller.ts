@@ -8,7 +8,9 @@ import { discord, createDiscordAuthURL, discordOAuthEnabled } from './discord-cl
 import { env } from '../../config';
 import { ConflictError, BadRequestError, InternalError } from '../../shared/errors';
 import { OAuth2RequestError, type OAuth2Tokens } from 'arctic';
-import { denyDesktopLogin, finishDesktopLogin, pendingDesktopLogin } from '@/modules/auth/desktop.service';
+import { denyDesktopLogin, finishDesktopLogin, pendingDesktopLoginByOAuthState } from '@/modules/auth/desktop.service';
+import { renderDesktopSignInPage } from '@/modules/auth/desktop.view';
+import { getSignInBranding } from '@/modules/admin/branding';
 
 const PROVIDER_DISCORD = 'discord';
 
@@ -38,23 +40,25 @@ export async function discordCallback(req: Request, res: Response) {
     return res.redirect(`${env.FRONTEND_URL}?error=discord_not_configured`);
   }
 
-  const saved = parseOAuthStateCookie(req.headers.cookie);
   const state = typeof req.query.state === 'string' ? req.query.state : undefined;
+  const cookieState = parseOAuthStateCookie(req.headers.cookie);
+  const desktopLogin = state ? pendingDesktopLoginByOAuthState(state) : null;
+  const saved = cookieState?.state === state ? cookieState : null;
+  const desktopRequestId = desktopLogin?.id
+    ?? (saved?.desktopRequestId && saved.state === state ? saved.desktopRequestId : undefined);
+  const codeVerifier = desktopLogin?.oauthCodeVerifier ?? saved?.codeVerifier;
   const fail = (reason: string) => {
     res.setHeader('Set-Cookie', clearOAuthStateCookie());
-    if (saved?.desktopRequestId && saved.state === state) {
-      denyDesktopLogin(saved.desktopRequestId, saved.state);
-      res.type('html').send('<!doctype html><html lang="en"><title>Desktop sign-in unsuccessful</title><h1>Sign-in unsuccessful</h1><p>Return to LAN Nexus and retry sign-in.</p></html>');
+    if (desktopRequestId && state) {
+      denyDesktopLogin(desktopRequestId, state);
+      res.type('html').send(renderDesktopSignInPage({ status: 'denied', ...getSignInBranding() }));
       return;
     }
     return res.redirect(`${env.FRONTEND_URL}?error=${reason}`);
   };
 
-  if (!saved || saved.state !== state) return fail('invalid_state');
-  if (saved.desktopRequestId) {
-    const pending = pendingDesktopLogin(saved.desktopRequestId);
-    if (pending.oauthState !== state) return fail('invalid_state');
-  }
+  if (!state || (!desktopLogin && !saved)) return fail('invalid_state');
+  if (!codeVerifier) return fail('invalid_state');
 
   // Discord may redirect with an error (e.g. user denied permission)
   const error = req.query.error as string | undefined;
@@ -70,7 +74,7 @@ export async function discordCallback(req: Request, res: Response) {
 
   // Exchange code for tokens
   try {
-    const tokens = await discord.validateAuthorizationCode(code, saved.codeVerifier);
+    const tokens = await discord.validateAuthorizationCode(code, codeVerifier);
 
     // Fetch Discord user profile
     const discordUser = await fetchDiscordUser(tokens.accessToken());
@@ -83,11 +87,11 @@ export async function discordCallback(req: Request, res: Response) {
       return fail('email_not_verified');
     }
 
-    if (saved.desktopRequestId) {
+    if (desktopRequestId) {
       const userId = await findOrCreateUser(discordUser, tokens);
-      finishDesktopLogin(saved.desktopRequestId, state, userId);
+      finishDesktopLogin(desktopRequestId, state, userId);
       res.setHeader('Set-Cookie', clearOAuthStateCookie());
-      res.type('html').send('<!doctype html><html lang="en"><title>LAN Nexus connected</title><h1>Desktop sign-in approved</h1><p>You can close this tab and return to LAN Nexus.</p></html>');
+      res.type('html').send(renderDesktopSignInPage({ status: 'approved', ...getSignInBranding() }));
       return;
     }
 
@@ -113,7 +117,7 @@ export async function discordCallback(req: Request, res: Response) {
     if (e instanceof OAuth2RequestError) {
       return fail('oauth_error');
     }
-    if (saved.desktopRequestId) denyDesktopLogin(saved.desktopRequestId, state);
+    if (desktopRequestId) denyDesktopLogin(desktopRequestId, state);
     throw e;
   }
 }

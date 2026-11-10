@@ -1,0 +1,1 @@
+ALTER TABLE `desktop_logins` ADD `oauth_code_verifier` text;

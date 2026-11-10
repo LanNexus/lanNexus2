@@ -14,11 +14,11 @@ export interface ServerInfo {
 
 export function startUdpDiscovery(info: ServerInfo, port = DISCOVERY_PORT): Promise<Socket> {
   const socket = createSocket('udp4');
-  const response = Buffer.from(JSON.stringify(info));
 
   socket.on('message', (message, remote) => {
     if (!message.equals(DISCOVERY_REQUEST)) return;
 
+    const response = Buffer.from(JSON.stringify(info));
     socket.send(response, remote.port, remote.address, (error) => {
       if (error) logger.error('UDP discovery reply failed', { error: error.message });
     });

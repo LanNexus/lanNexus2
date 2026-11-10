@@ -17,6 +17,7 @@ export const desktopLogins = sqliteTable('desktop_logins', {
   pollHash: text('poll_hash').notNull(),
   approvalHash: text('approval_hash'),
   oauthState: text('oauth_state'),
+  oauthCodeVerifier: text('oauth_code_verifier'),
   expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
   lastPollAt: integer('last_poll_at', { mode: 'timestamp_ms' }),
   status: text('status', { enum: ['pending', 'approved', 'denied', 'consumed'] }).notNull().default('pending'),

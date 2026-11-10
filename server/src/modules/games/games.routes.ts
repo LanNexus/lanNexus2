@@ -14,8 +14,11 @@ import {
   importGameSchema,
   finderDetailsSchema,
   rawgDetailsSchema,
+  downloadArtworkSchema,
 } from './games.validation';
 import { getProviderStatus } from './finder/finder.service';
+import { downloadFinderArtwork } from '@/modules/games/finder/artwork.service';
+import type { DownloadArtworkInput } from '@/modules/games/games.validation';
 import { gameStatusQuerySchema } from '../query/query.validation';
 import { getOrStart } from '../servers/servers.lifecycle';
 import {
@@ -133,6 +136,13 @@ gamesRouter.get(
   adminOnly,
   validate(getAssetsSchema, 'query'),
   getFinderAssets,
+);
+gamesRouter.post(
+  '/finder/artwork',
+  authenticate,
+  adminOnly,
+  validate(downloadArtworkSchema),
+  async (req: Request) => downloadFinderArtwork(req.body as DownloadArtworkInput),
 );
 gamesRouter.post(
   '/finder/import',

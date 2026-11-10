@@ -60,6 +60,27 @@ describe('UDP discovery', () => {
     }
   });
 
+  it('uses the current branding name on each probe without restarting', async () => {
+    let serverName = 'Original Server';
+    const server = await startUdpDiscovery({
+      ...info,
+      get serverName() { return serverName; },
+    }, 0);
+    const client = await bindClient();
+    try {
+      for (const name of ['Original Server', 'Friday LAN']) {
+        serverName = name;
+        const reply = once(client, 'message', { signal: AbortSignal.timeout(2000) });
+        client.send('lannexus://get_ip', server.address().port, '127.0.0.1');
+        const [message] = await reply;
+        expect(JSON.parse(message.toString()).serverName).toBe(name);
+      }
+    } finally {
+      client.close();
+      server.close();
+    }
+  });
+
   it('rejects bind conflicts and releases its port when closed', async () => {
     const server = await startUdpDiscovery(info, 0);
     const port = server.address().port;

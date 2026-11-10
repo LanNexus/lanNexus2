@@ -4,6 +4,7 @@ import {
   updateGameSchema,
   importGameSchema,
   finderDetailsSchema,
+  downloadArtworkSchema,
 } from './games.validation';
 
 describe('createGameSchema', () => {
@@ -77,6 +78,7 @@ describe('updateGameSchema', () => {
     const result = updateGameSchema.safeParse({
       archive: '/uploads/games/archives/new-archive.zip',
     });
+
     expect(result.success).toBe(true);
   });
 
@@ -216,5 +218,24 @@ describe('finderDetailsSchema', () => {
     expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 123 }).success).toBe(
       false,
     );
+  });
+});
+
+describe('downloadArtworkSchema', () => {
+  it('accepts a partial selection without metadata provider IDs', () => {
+    expect(downloadArtworkSchema.parse({ sgdbId: '123', assets: { icon: 4 } }))
+      .toEqual({ sgdbId: '123', assets: { icon: 4 } });
+  });
+
+  it('rejects empty selections, invalid IDs, and unknown categories', () => {
+    for (const input of [
+      { sgdbId: '123', assets: {} },
+      { sgdbId: '../123', assets: { icon: 4 } },
+      { sgdbId: '123', assets: { icon: 0 } },
+      { sgdbId: '123', assets: { icon: 1.5 } },
+      { sgdbId: '123', assets: { headerImage: 4 } },
+    ]) {
+      expect(downloadArtworkSchema.safeParse(input).success).toBe(false);
+    }
   });
 });

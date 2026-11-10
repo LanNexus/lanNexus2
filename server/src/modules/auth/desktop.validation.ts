@@ -23,11 +23,6 @@ export const desktopPollSchema = z.object({
 });
 export type DesktopPollInput = z.infer<typeof desktopPollSchema>;
 
-export const desktopApprovalSchema = z.object({
-  requestId: z.string().uuid(),
-  csrf: z.string().min(32).max(128),
-});
-
 export const desktopForgetSchema = z.object({
   reconnectToken: reconnectTokenSchema.optional(),
 });

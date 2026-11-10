@@ -72,12 +72,15 @@ export function pendingDesktopLogin(requestId: string) {
   return login;
 }
 
-export function bindDesktopApproval(requestId: string, csrf: string, oauthState: string) {
-  const login = pendingDesktopLogin(requestId);
-  if (!login.approvalHash || login.approvalHash !== hashToken(csrf)) {
-    throw new ForbiddenError('Desktop approval does not match this browser');
-  }
-  db.update(desktopLogins).set({ oauthState }).where(eq(desktopLogins.id, requestId)).run();
+export function pendingDesktopLoginByOAuthState(oauthState: string) {
+  const login = db.select().from(desktopLogins).where(eq(desktopLogins.oauthState, oauthState)).get();
+  if (!login || login.expiresAt.getTime() <= Date.now() || login.status !== 'pending') return null;
+  return login;
+}
+
+export function bindDesktopApproval(requestId: string, oauthState: string, oauthCodeVerifier: string) {
+  pendingDesktopLogin(requestId);
+  db.update(desktopLogins).set({ oauthState, oauthCodeVerifier }).where(eq(desktopLogins.id, requestId)).run();
 }
 
 export function finishDesktopLogin(requestId: string, oauthState: string, userId: number) {
@@ -119,7 +122,12 @@ export function finishDesktopLogin(requestId: string, oauthState: string, userId
         tx.delete(users).where(eq(users.id, source.id)).run();
       }
     }
-    tx.update(desktopLogins).set({ status: 'approved', userId }).where(eq(desktopLogins.id, requestId)).run();
+    tx.update(desktopLogins).set({
+      status: 'approved',
+      userId,
+      oauthState: null,
+      oauthCodeVerifier: null,
+    }).where(eq(desktopLogins.id, requestId)).run();
   });
 }
 
@@ -152,11 +160,11 @@ export async function pollDesktopLogin(input: DesktopPollInput) {
 
 export function cancelDesktopLogin(input: DesktopPollInput) {
   const login = authenticatedRequest(input);
-  db.update(desktopLogins).set({ status: 'denied' })
+  db.update(desktopLogins).set({ status: 'denied', oauthState: null, oauthCodeVerifier: null })
     .where(and(eq(desktopLogins.id, login.id), inArray(desktopLogins.status, ['pending', 'approved']))).run();
 }
 
 export function denyDesktopLogin(requestId: string, state: string) {
-  db.update(desktopLogins).set({ status: 'denied' })
+  db.update(desktopLogins).set({ status: 'denied', oauthState: null, oauthCodeVerifier: null })
     .where(and(eq(desktopLogins.id, requestId), eq(desktopLogins.oauthState, state), eq(desktopLogins.status, 'pending'))).run();
 }

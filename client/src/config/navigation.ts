@@ -67,6 +67,7 @@ export interface NavItem {
  * grouped in one place while remaining real routes via recursive flattening.
  */
 const adminPages: NavItem[] = [
+  { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', nav: false, icon: Pencil, admin: true },
   { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', nav: false, icon: HardDriveDownload, admin: true },
   { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', nav: false, icon: HardDriveDownload, admin: true },
   { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', nav: false, icon: Server, admin: true },

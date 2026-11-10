@@ -5,10 +5,17 @@ import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { listUsersSchema, createUserSchema, updateUserSchema } from './admin.validation';
 import { listUsers, getUser, createUser, updateUser, deleteUser } from './admin.controller';
+import { brandingSchema, getBranding, saveBranding, saveBrandingLogo, removeBrandingLogo, uploadBrandingLogo } from '@/modules/admin/branding';
+import { handleMulterError } from '@/middleware/upload';
 
 export const adminRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
+
+adminRouter.get('/branding', authenticate, adminOnly, async () => getBranding());
+adminRouter.patch('/branding', authenticate, adminOnly, validate(brandingSchema), saveBranding);
+adminRouter.post('/branding/logo', authenticate, adminOnly, uploadBrandingLogo, handleMulterError, saveBrandingLogo);
+adminRouter.delete('/branding/logo', authenticate, adminOnly, removeBrandingLogo);
 
 adminRouter.get('/users', authenticate, adminOnly, validate(listUsersSchema, 'query'), listUsers);
 adminRouter.get('/users/:id', authenticate, adminOnly, getUser);

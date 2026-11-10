@@ -55,3 +55,31 @@ export async function updateUser(id: number, payload: {
 export async function deleteUser(id: number) {
   await api.delete(`/admin/users/${id}`);
 }
+
+export interface ServerBranding {
+  logoUrl: string | null;
+  signInName: string | null;
+}
+
+export async function updateBranding(signInName: string) {
+  const { data } = await api.patch<ServerBranding>('/admin/branding', { signInName });
+  return data;
+}
+
+export async function getBranding() {
+  const { data } = await api.get<ServerBranding>('/admin/branding');
+  return data;
+}
+
+export async function uploadBrandingLogo(logo: File) {
+  const body = new FormData();
+  body.append('logo', logo);
+  const { data } = await api.post<ServerBranding>('/admin/branding/logo', body, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return data;
+}
+
+export async function removeBrandingLogo() {
+  await api.delete('/admin/branding/logo');
+}

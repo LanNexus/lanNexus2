@@ -11,7 +11,7 @@ import { AdminUserResource } from './admin.resource';
 import type { ListUsersInput, CreateUserInput, UpdateUserInput } from './admin.validation';
 
 export async function listUsers(req: Request) {
-  const input = req.body as ListUsersInput;
+  const input = req.query as ListUsersInput;
   const { page, perPage, offset } = parsePagination(input);
 
   const conditions = [];

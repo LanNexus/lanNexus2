@@ -243,6 +243,18 @@ export interface GameDigType {
   port: number | null;
 }
 
+export interface FinderArtworkInput {
+  sgdbId: string;
+  assets: { grid?: number; hero?: number; logo?: number; icon?: number };
+}
+
+export type FinderArtworkImages = Partial<Pick<Game, 'imageCard' | 'heroImage' | 'logo' | 'icon'>>;
+
+export async function downloadFinderArtwork(payload: FinderArtworkInput) {
+  const { data } = await api.post<FinderArtworkImages>('/games/finder/artwork', payload);
+  return data;
+}
+
 export async function importFromFinder(payload: {
   rawgId?: string;
   igdbId?: string;
