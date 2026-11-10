@@ -95,6 +95,7 @@ class WebSocketService {
       this.ws = null;
     }
     this._connected = false;
+    this.emitState();
   }
 
   /** Subscribe to connection state changes. Returns an unsubscribe function. */

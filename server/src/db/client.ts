@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
-import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
+import { applyMigrations } from '@/db/apply-migrations';
 import { env } from '../config';
 import * as schema from './schema';
 
@@ -32,7 +32,7 @@ export const db = drizzle(sqlite, { schema });
 // `bun run dev`. The generated migrations ship with the source.
 const migrationsFolder = path.join(import.meta.dir, 'migrations');
 if (existsSync(migrationsFolder)) {
-  migrate(db, { migrationsFolder });
+  applyMigrations(sqlite, migrationsFolder);
 }
 
 export type DB = typeof db;

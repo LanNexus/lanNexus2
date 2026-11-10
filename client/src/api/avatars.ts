@@ -1,5 +1,8 @@
 import { api } from './axios';
 
+// Bump when rendering semantics change so browsers do not reuse old images.
+const AVATAR_RENDER_VERSION = '2';
+
 /**
  * Encode avatar options as a base64url JSON string for the `q` parameter.
  */
@@ -17,7 +20,7 @@ export function getAvatarUrl(
   style = 'avataaars',
 ): string {
   const q = encodeAvatarQ(options);
-  return `/api/v1/avatars/${style}.${format}?q=${q}`;
+  return `/api/v1/avatars/${style}.${format}?q=${q}&v=${AVATAR_RENDER_VERSION}`;
 }
 
 /**
@@ -30,7 +33,7 @@ export async function fetchAvatarBlob(
 ): Promise<string> {
   const q = encodeAvatarQ(options);
   const { data } = await api.get(`/avatars/${style}.${format}`, {
-    params: { q },
+    params: { q, v: AVATAR_RENDER_VERSION },
     responseType: format === 'svg' ? 'text' : 'blob',
   });
 

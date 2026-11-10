@@ -2,7 +2,7 @@ import { Resource } from '../../shared/resources/resource';
 
 export type AdminUserSerializable = {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
   avatarOptions?: unknown;
   role: string;

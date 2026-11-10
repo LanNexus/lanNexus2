@@ -40,6 +40,11 @@ npm run dev
 
 Vite serves the app on `http://localhost:5173` and proxies `/api`, `/uploads`, and `/ws` to the API on `http://localhost:3000`. Open `http://localhost:5173` in a browser.
 
+Signed-in web clients automatically connect to `/ws` for live game creation,
+updates, and deletion. Game lists retain their filters and pagination, and loaded
+games are refreshed after reconnecting. `/ws-events` is the admin event monitor;
+it does not need to be open for live updates.
+
 **3. Game repo** (`repo/`, optional)
 
 ```bash
@@ -88,17 +93,115 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 |---|---|---|
 | `PORT` | `3000` | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
+| `SERVER_NAME` | `LAN Nexus Server` | Name shown in native client discovery |
+| `UDP_DISCOVERY_ENABLED` | `true` | Enable the native client UDP discovery responder |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite file path (relative to `server/`) |
 | `APP_URL` | `http://localhost:5173` | Canonical public URL; `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
-| `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | — | Discord OAuth login; optional and disabled when unset |
+| `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | — | Discord OAuth login; optional and disabled when unset. The web client hides Discord login and account linking when disabled. |
 
 See `AGENTS.md` for the full architecture reference.
+
+## Desktop sign-in
+
+The desktop keeps its own display name and avatar. Each API server has a
+persistent instance ID in its database and owns its accounts, permissions and
+sessions independently.
+
+- With Discord configured, the desktop opens the system browser to approve
+  sign-in using this server's Discord application. Existing linked accounts are
+  reused, including administrator permissions. No Discord password or OAuth
+  token is returned to the desktop.
+- Without Discord configured, the desktop automatically creates a basic player
+  without an email or password. A random reconnect credential identifies the
+  same player on subsequent connections; machine IDs and names are not trusted
+  as credentials. Basic players must link a verified account before promotion
+  to staff; basic sign-in can never access an administrator account.
+- The desktop stores per-server sessions and basic reconnect credentials in
+  Windows Credential Manager. Server bookmarks and the local profile are not
+  secrets. Disconnect retains saved credentials; forgetting a server removes
+  them and attempts server-side revocation.
+- Saved sessions reconnect without opening a browser. Expired Discord sessions
+  require browser sign-in again. Discord failure never silently falls back to a
+  basic account.
+
+Use HTTPS, including on LANs: Windows credential storage protects credentials
+at rest, not traffic over HTTP. Configure `DISCORD_REDIRECT_URI` to the reachable
+API callback URL and register that exact URL in Discord's developer portal.
+The browser and desktop must reach the same API/database instance.
+Connect using the same hostname as `DISCORD_REDIRECT_URI`: OAuth state cookies
+are host-scoped, so an IP address and a DNS name are not interchangeable for
+this flow. A remote desktop cannot use a callback configured as `localhost`.
+Desktop sign-in reports a configuration error before opening the browser if
+the selected hostname differs from the configured callback hostname.
+
+Desktop protocol version 1 (all paths are relative to `API_PREFIX`):
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/auth/config` | Public server ID, name, mode (`basic`/`discord`) and protocol version |
+| POST | `/auth/desktop/basic` | Create/reconnect with `{ reconnectToken, displayName, avatarOptions? }` |
+| POST | `/auth/desktop/start` | Begin Discord approval with `{ displayName, avatarOptions?, reconnectToken? }` |
+| GET | `/auth/desktop/verify/:id` | Browser confirmation page |
+| POST | `/auth/desktop/approve` | Browser-only CSRF-protected continuation to Discord |
+| POST | `/auth/desktop/poll` | Redeem with `{ requestId, pollSecret }`; poll every two seconds |
+| POST | `/auth/desktop/cancel` | Cancel using the same request credentials |
+| POST | `/auth/desktop/forget` | Revoke the current bearer session and optional owned reconnect credential |
+| GET | `/auth/me` | Validate a saved bearer session and fetch the account/role |
+| PUT | `/auth/profile` | Update the authenticated user's local display name/avatar on the server |
+
+Basic reconnect credentials are 32 random bytes encoded as 64 lowercase hex
+characters, generated and saved securely before the first request. Retrying
+creation with the same credential reuses the same account. Session and reconnect
+credentials are hashed in the database. Browser cookie sessions and desktop
+bearer sessions use separate session kinds; they are not interchangeable.
+
+Desktop clients connect to `/ws` on the selected server with their scoped
+`Authorization: Bearer <session>` upgrade header; browser clients use their
+session cookie. The same authentication policy applies to HTTP and WebSockets.
+After authentication, `connection:ready` confirms the connection. Game changes
+arrive as `{ type, payload }`: `game:created` and `game:updated` contain the full
+game resource; `game:deleted` contains `{ id }`. Clients should reload the
+catalogue on connection/reconnection to recover missed changes. Sessions are
+revalidated on heartbeat; invalid/revoked sessions close with code `4001`.
+
+Discord requests expire after five minutes, have private polling secrets, and
+can be redeemed only once. The browser approval URL contains no session or
+polling credential. Creating requests and basic accounts is rate-limited.
+
+If Discord is enabled after basic accounts have joined, a desktop can supply its
+saved basic reconnect credential during Discord sign-in. After verification,
+play history, claimed keys and event memberships move transactionally to the
+verified account, duplicate memberships are collapsed, and the old basic
+account and its sessions are removed. Reconnect credentials remain revoked
+tombstones and cannot later access the verified account.
+
+Existing email/password website login remains unchanged. Old machine IDs alone
+cannot recover account ownership; the desktop must use this protocol instead
+of `/api/auth/machine-login`. Losing a basic reconnect credential means creating
+a new basic player; there is no password-reset workflow for basic accounts.
+
+Back up the stopped server's database before upgrading. Startup applies the
+included migrations, preserving existing accounts and player history while
+allowing basic accounts to have no email.
+
+Avatar rendering treats explicit glasses, beard and hair selections as always
+visible unless their corresponding `*Probability` is supplied. This keeps
+desktop profile options (which may omit probabilities) consistent with desktop
+previews. Explicit null/empty selections hide that feature; omitted selections
+retain DiceBear's random defaults. Existing saved profiles need no migration.
+Web avatar URLs include a renderer revision to invalidate images cached before
+visibility fixes. Player views derive their image URLs from the current avatar
+options rather than retaining stale URLs per player.
 
 ## LAN access
 
 There is no mDNS/Avahi responder. Vite binds to `0.0.0.0`, so devices on the same network can reach the web client at `http://<host-ip>:5173`. Use the host's IP address in place of `localhost` in `APP_URL`, `CORS_ORIGIN`, and the Discord redirect URI when serving a LAN.
+
+The API also listens on UDP `50000` for the native client's `lannexus://get_ip` broadcast. It replies directly to the sender's IP and source port with JSON containing `protocol`, `port`, `serverName`, `version`, and `maintenance`. The native client binds an OS-assigned reply port rather than reserving `50001`. The advertised endpoint is HTTP on the API's configured `PORT`, not the Vite port or `APP_URL`; the client uses the reply's source IP to reach it. Older clients using `lanlauncher://get_ip` must be updated; that address is no longer accepted.
+
+Allow inbound UDP `50000` and TCP `3000` (or your configured API port) on the server's private/LAN firewall profile, and allow UDP replies for the native client application. Both devices must be on a network that permits LAN broadcasts. No `.local` DNS setup is needed. Set `UDP_DISCOVERY_ENABLED=false` to opt out. Discovery failures are logged without stopping the HTTP API.
 
 ## Scripts
 

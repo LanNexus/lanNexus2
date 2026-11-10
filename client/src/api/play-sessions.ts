@@ -8,7 +8,7 @@ export interface PlaySession {
   gameIcon: string | null;
   userId: number;
   userName: string;
-  userEmail: string;
+  userEmail: string | null;
   avatarOptions?: Record<string, unknown> | null;
   startedAt: string;
   endedAt: string | null;

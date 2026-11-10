@@ -94,6 +94,10 @@ export async function updateUser(req: Request) {
     throw new NotFoundError('User not found');
   }
 
+  if (existing.email === null && input.role !== undefined && input.role !== 'user') {
+    throw new ForbiddenError('Basic players must link a verified Discord account before becoming staff');
+  }
+
   // Check email uniqueness if changing email
   if (input.email && input.email !== existing.email) {
     const duplicate = await db

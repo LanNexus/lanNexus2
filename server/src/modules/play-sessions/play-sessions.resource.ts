@@ -12,7 +12,7 @@ interface SessionData extends SessionRow {
   gameName: string;
   gameIcon: string | null;
   userName: string;
-  userEmail: string;
+  userEmail: string | null;
   avatarOptions: Record<string, unknown> | null;
   duration: number | null;
 }
@@ -40,7 +40,7 @@ export class PlaySessionResource extends Resource<SessionData> {
     gameName: string,
     gameIcon: string | null,
     userName: string,
-    userEmail: string,
+    userEmail: string | null,
     avatarOptions: Record<string, unknown> | null,
   ): Record<string, unknown> {
     const endedAt = row.endedAt;

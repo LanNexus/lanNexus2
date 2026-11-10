@@ -294,7 +294,7 @@ export async function unassignKey(gameId: string, keyId: number): Promise<GameKe
 // Admin: list users for dropdown
 export interface AdminUserOption {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
 }
 

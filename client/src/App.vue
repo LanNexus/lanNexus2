@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthStore } from './stores/auth';
 import { storeToRefs } from 'pinia';
 import AppNavbar from './components/AppNavbar.vue';
 import LoadingSpinner from './components/LoadingSpinner.vue';
+import { wsService } from './services/websocket';
 
 const auth = useAuthStore();
 const { user, loading } = storeToRefs(auth);
@@ -12,6 +13,12 @@ const route = useRoute();
 
 const isDashboard = computed(() => route.path === '/dashboard');
 
+watch(() => user.value?.id, (id) => {
+  wsService.disconnect();
+  if (id != null) wsService.connect();
+}, { immediate: true });
+
+onUnmounted(() => wsService.disconnect());
 onMounted(auth.loadUser);
 </script>
 

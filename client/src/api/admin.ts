@@ -3,7 +3,7 @@ import type { PaginationMeta } from './games';
 
 export interface AdminUser {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
   avatarOptions?: Record<string, unknown> | null;
   role: string;

@@ -10,6 +10,13 @@ export const useAuthStore = defineStore('auth', () => {
   /** True once the session has been resolved, so guards can tell "not loaded yet" from "logged out". */
   const loaded = ref(false);
   let loadRequest: Promise<void> | null = null;
+  const discordEnabled = ref(false);
+
+  async function loadConfig() {
+    discordEnabled.value = false;
+    const config = await authApi.getAuthConfig();
+    discordEnabled.value = config.mode === 'discord';
+  }
 
   function loadUser(): Promise<void> {
     if (loaded.value) return Promise.resolve();
@@ -61,5 +68,5 @@ export const useAuthStore = defineStore('auth', () => {
     await authApi.updatePassword(payload);
   }
 
-  return { user, loading, loaded, loadUser, login, register, logout, updateProfile, updatePassword };
+  return { user, loading, loaded, discordEnabled, loadConfig, loadUser, login, register, logout, updateProfile, updatePassword };
 });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { computed } from 'vue';
@@ -20,6 +20,14 @@ const avatarOptions = ref<Record<string, unknown> | undefined>(undefined);
 const error = ref('');
 const submitting = ref(false);
 const discordLoginUrl = computed(() => getDiscordLoginUrl());
+
+onMounted(async () => {
+  try {
+    await auth.loadConfig();
+  } catch {
+    error.value = 'Failed to load sign-in options. Please refresh to try again.';
+  }
+});
 
 async function submit() {
   error.value = '';
@@ -81,12 +89,14 @@ async function submit() {
             </button>
           </form>
 
-          <div class="divider my-2">OR</div>
+          <template v-if="auth.discordEnabled">
+            <div class="divider my-2">OR</div>
 
-          <a :href="discordLoginUrl" class="btn btn-outline w-full">
-            <Icon icon="mdi:discord" class="w-5 h-5" />
-            Login with Discord
-          </a>
+            <a :href="discordLoginUrl" class="btn btn-outline w-full">
+              <Icon icon="mdi:discord" class="w-5 h-5" />
+              Login with Discord
+            </a>
+          </template>
 
           <div class="text-center mt-2">
             <button class="link link-hover text-sm" @click="isRegister = true">

@@ -2,12 +2,13 @@ import type { Request, Response } from 'express';
 import { db } from '../../db/client';
 import { users, oauthAccounts } from '../../db/schema';
 import { eq, and } from 'drizzle-orm';
-import { createSession, createSessionCookie } from '../../auth/session';
+import { createSession, createSessionCookie, parseSessionCookie, validateSessionToken } from '../../auth/session';
 import { createOAuthStateCookie, parseOAuthStateCookie, clearOAuthStateCookie } from '../../auth/oauth-state';
 import { discord, createDiscordAuthURL, discordOAuthEnabled } from './discord-client';
 import { env } from '../../config';
 import { ConflictError, BadRequestError, InternalError } from '../../shared/errors';
 import { OAuth2RequestError, type OAuth2Tokens } from 'arctic';
+import { denyDesktopLogin, finishDesktopLogin, pendingDesktopLogin } from '@/modules/auth/desktop.service';
 
 const PROVIDER_DISCORD = 'discord';
 
@@ -37,24 +38,34 @@ export async function discordCallback(req: Request, res: Response) {
     return res.redirect(`${env.FRONTEND_URL}?error=discord_not_configured`);
   }
 
+  const saved = parseOAuthStateCookie(req.headers.cookie);
+  const state = typeof req.query.state === 'string' ? req.query.state : undefined;
+  const fail = (reason: string) => {
+    res.setHeader('Set-Cookie', clearOAuthStateCookie());
+    if (saved?.desktopRequestId && saved.state === state) {
+      denyDesktopLogin(saved.desktopRequestId, saved.state);
+      res.type('html').send('<!doctype html><html lang="en"><title>Desktop sign-in unsuccessful</title><h1>Sign-in unsuccessful</h1><p>Return to LAN Nexus and retry sign-in.</p></html>');
+      return;
+    }
+    return res.redirect(`${env.FRONTEND_URL}?error=${reason}`);
+  };
+
+  if (!saved || saved.state !== state) return fail('invalid_state');
+  if (saved.desktopRequestId) {
+    const pending = pendingDesktopLogin(saved.desktopRequestId);
+    if (pending.oauthState !== state) return fail('invalid_state');
+  }
+
   // Discord may redirect with an error (e.g. user denied permission)
   const error = req.query.error as string | undefined;
   if (error) {
-    return res.redirect(`${env.FRONTEND_URL}?error=discord_denied`);
+    return fail('discord_denied');
   }
 
   const code = req.query.code as string | undefined;
-  const state = req.query.state as string | undefined;
 
   if (!code || !state) {
-    return res.redirect(`${env.FRONTEND_URL}?error=invalid_callback`);
-  }
-
-  // Validate state (CSRF protection)
-  const saved = parseOAuthStateCookie(req.headers.cookie);
-  if (!saved || saved.state !== state) {
-    res.setHeader('Set-Cookie', clearOAuthStateCookie());
-    return res.redirect(`${env.FRONTEND_URL}?error=invalid_state`);
+    return fail('invalid_callback');
   }
 
   // Exchange code for tokens
@@ -64,38 +75,45 @@ export async function discordCallback(req: Request, res: Response) {
     // Fetch Discord user profile
     const discordUser = await fetchDiscordUser(tokens.accessToken());
     if (!discordUser.email) {
-      res.setHeader('Set-Cookie', clearOAuthStateCookie());
-      return res.redirect(`${env.FRONTEND_URL}?error=no_email`);
+      return fail('no_email');
     }
 
     // Require verified email to prevent account hijacking
     if (!discordUser.emailVerified) {
-      res.setHeader('Set-Cookie', clearOAuthStateCookie());
-      return res.redirect(`${env.FRONTEND_URL}?error=email_not_verified`);
+      return fail('email_not_verified');
     }
 
-    // Find or create user
-    const userId = await findOrCreateUser(discordUser, tokens);
+    if (saved.desktopRequestId) {
+      const userId = await findOrCreateUser(discordUser, tokens);
+      finishDesktopLogin(saved.desktopRequestId, state, userId);
+      res.setHeader('Set-Cookie', clearOAuthStateCookie());
+      res.type('html').send('<!doctype html><html lang="en"><title>LAN Nexus connected</title><h1>Desktop sign-in approved</h1><p>You can close this tab and return to LAN Nexus.</p></html>');
+      return;
+    }
+
+    const sessionToken = parseSessionCookie(req.headers.cookie);
+    const browserSession = sessionToken ? await validateSessionToken(sessionToken) : null;
+    const linkingUser = browserSession?.session?.kind === 'web' ? browserSession.user : null;
 
     // Check if authenticated user wants to link (already logged in)
-    if (req.user) {
-      await linkDiscordToUser(req.user.id, discordUser, tokens);
+    if (linkingUser) {
+      await linkDiscordToUser(linkingUser.id, discordUser, tokens);
       res.setHeader('Set-Cookie', clearOAuthStateCookie());
       return res.redirect(`${env.FRONTEND_URL}/accounts?linked=discord`);
     }
 
     // Create session and log in
+    const userId = await findOrCreateUser(discordUser, tokens);
     const { token } = await createSession(userId);
-    res.setHeader('Set-Cookie', clearOAuthStateCookie());
-    res.setHeader('Set-Cookie', createSessionCookie(token));
+    res.setHeader('Set-Cookie', [clearOAuthStateCookie(), createSessionCookie(token)]);
     res.redirect(env.FRONTEND_URL);
   } catch (e) {
-    console.error('Discord OAuth error:', e);
+    console.error('Discord OAuth failed:', e instanceof Error ? e.message : 'Unknown error');
     res.setHeader('Set-Cookie', clearOAuthStateCookie());
     if (e instanceof OAuth2RequestError) {
-      console.error('OAuth2RequestError details:', (e as Error).message, (e as any).code, (e as any).description);
-      return res.redirect(`${env.FRONTEND_URL}?error=oauth_error`);
+      return fail('oauth_error');
     }
+    if (saved.desktopRequestId) denyDesktopLogin(saved.desktopRequestId, state);
     throw e;
   }
 }
@@ -169,89 +187,53 @@ async function fetchDiscordUser(accessToken: string): Promise<DiscordUser> {
 }
 
 async function findOrCreateUser(discordUser: DiscordUser, tokens: OAuth2Tokens): Promise<number> {
-  // 1. Check if oauth_account already exists
-  const [existing] = await db
-    .select()
-    .from(oauthAccounts)
-    .where(
-      and(
-        eq(oauthAccounts.provider, PROVIDER_DISCORD),
-        eq(oauthAccounts.providerAccountId, discordUser.id),
-      ),
-    )
-    .limit(1);
-
-  if (existing) {
-    // Update tokens
-    await db.update(oauthAccounts).set({
-      accessToken: tokens.accessToken(),
-      refreshToken: tokens.hasRefreshToken() ? tokens.refreshToken() : null,
-      expiresAt: tokens.accessTokenExpiresAt(),
-    }).where(eq(oauthAccounts.id, existing.id));
-    return existing.userId;
-  }
-
-  // 2. Check if user with same email exists
-  const [byEmail] = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, discordUser.email!))
-    .limit(1);
-
-  if (byEmail) {
-    // Link Discord to existing user
-    await insertOAuthAccount(byEmail.id, discordUser, tokens);
-    return byEmail.id;
-  }
-
-  // 3. Create new user
-  const [newUser] = await db.insert(users).values({
-    email: discordUser.email!,
-    passwordHash: null,
-    displayName: discordUser.global_name ?? discordUser.username,
-    avatarOptions: discordUser.avatar ? { discordAvatar: discordUser.avatar } : null,
-  }).returning({ id: users.id });
-
-  const userId = newUser!.id;
-  await insertOAuthAccount(userId, discordUser, tokens);
-
-  return userId;
+  return db.transaction((tx) => {
+    const existing = tx.select().from(oauthAccounts).where(and(
+      eq(oauthAccounts.provider, PROVIDER_DISCORD),
+      eq(oauthAccounts.providerAccountId, discordUser.id),
+    )).get();
+    const values = tokenValues(tokens);
+    if (existing) {
+      tx.update(oauthAccounts).set(values).where(eq(oauthAccounts.id, existing.id)).run();
+      return existing.userId;
+    }
+    const byEmail = tx.select().from(users).where(eq(users.email, discordUser.email!)).get();
+    const user = byEmail ?? tx.insert(users).values({
+      email: discordUser.email!,
+      passwordHash: null,
+      displayName: discordUser.global_name ?? discordUser.username,
+      avatarOptions: discordUser.avatar ? { discordAvatar: discordUser.avatar } : null,
+    }).returning().get()!;
+    tx.insert(oauthAccounts).values({
+      userId: user.id, provider: PROVIDER_DISCORD, providerAccountId: discordUser.id, ...values,
+    }).run();
+    return user.id;
+  });
 }
 
 async function linkDiscordToUser(userId: number, discordUser: DiscordUser, tokens: OAuth2Tokens) {
-  const [existing] = await db
-    .select()
-    .from(oauthAccounts)
-    .where(
-      and(
-        eq(oauthAccounts.provider, PROVIDER_DISCORD),
-        eq(oauthAccounts.providerAccountId, discordUser.id),
-      ),
-    )
-    .limit(1);
-
-  if (existing && existing.userId !== userId) {
-    throw new ConflictError('This Discord account is already linked to another user');
-  }
-
-  await insertOAuthAccount(userId, discordUser, tokens);
+  db.transaction((tx) => {
+    const existing = tx.select().from(oauthAccounts).where(and(
+      eq(oauthAccounts.provider, PROVIDER_DISCORD),
+      eq(oauthAccounts.providerAccountId, discordUser.id),
+    )).get();
+    if (existing && existing.userId !== userId) {
+      throw new ConflictError('This Discord account is already linked to another user');
+    }
+    tx.insert(oauthAccounts).values({
+      userId, provider: PROVIDER_DISCORD, providerAccountId: discordUser.id, ...tokenValues(tokens),
+    }).onConflictDoUpdate({
+      target: [oauthAccounts.provider, oauthAccounts.providerAccountId],
+      set: tokenValues(tokens),
+    }).run();
+  });
 }
 
-async function insertOAuthAccount(userId: number, discordUser: DiscordUser, tokens: OAuth2Tokens) {
-  await db.insert(oauthAccounts).values({
-    userId,
-    provider: PROVIDER_DISCORD,
-    providerAccountId: discordUser.id,
+function tokenValues(tokens: OAuth2Tokens) {
+  return {
     accessToken: tokens.accessToken(),
     refreshToken: tokens.hasRefreshToken() ? tokens.refreshToken() : null,
     expiresAt: tokens.accessTokenExpiresAt(),
-  }).onConflictDoUpdate({
-    target: [oauthAccounts.provider, oauthAccounts.providerAccountId],
-    set: {
-      accessToken: tokens.accessToken(),
-      refreshToken: tokens.hasRefreshToken() ? tokens.refreshToken() : null,
-      expiresAt: tokens.accessTokenExpiresAt(),
-      updatedAt: new Date(),
-    },
-  });
+    updatedAt: new Date(),
+  };
 }

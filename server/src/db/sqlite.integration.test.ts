@@ -7,6 +7,8 @@ import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
 import * as schema from './schema';
 import { games, playSessions, repos, users } from './schema';
 import { isUniqueConstraintError } from './errors';
+import { applyMigrations } from '@/db/apply-migrations';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 
 /**
  * End-to-end checks against a throwaway in-memory SQLite database. The real
@@ -19,6 +21,40 @@ const db = drizzle(sqlite, { schema });
 migrate(db, { migrationsFolder: path.join(import.meta.dir, 'migrations') });
 
 describe('SQLite schema and Drizzle (in-memory)', () => {
+  it('preserves existing users, OAuth links and player history when making email nullable', () => {
+    const existing = new Database(':memory:');
+    try {
+      existing.run('PRAGMA foreign_keys = ON');
+      const migrationsFolder = path.join(import.meta.dir, 'migrations');
+      const migrations = readMigrationFiles({ migrationsFolder });
+      existing.run('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric)');
+      for (const migration of migrations.slice(0, 3)) {
+        for (const statement of migration.sql) existing.run(statement);
+        existing.query('INSERT INTO __drizzle_migrations(hash,created_at) VALUES (?,?)').run(migration.hash, migration.folderMillis);
+      }
+      const old = drizzle(existing, { schema });
+      // The old sessions table does not have kind yet.
+      existing.run("INSERT INTO users(id,email,role,created_at,updated_at) VALUES (1,'existing@example.test','admin',1,1)");
+      existing.run("INSERT INTO sessions(id,user_id,expires_at) VALUES ('old-session',1,2000000000)");
+      old.insert(games).values({ id: 'existing-game', name: 'Existing', type: 'fps' }).run();
+      old.insert(playSessions).values({ gameId: 'existing-game', userId: 1 }).run();
+      old.insert(schema.oauthAccounts).values({ provider: 'discord', providerAccountId: 'existing-discord', userId: 1 }).run();
+      old.insert(schema.gameKeys).values({ gameId: 'existing-game', key: 'existing-key', claimedBy: 1 }).run();
+      applyMigrations(existing, migrationsFolder);
+      expect(old.select().from(users).get()?.role).toBe('admin');
+      expect(old.select().from(playSessions).get()?.userId).toBe(1);
+      expect(old.select().from(schema.oauthAccounts).get()?.userId).toBe(1);
+      expect(old.select().from(schema.gameKeys).get()?.claimedBy).toBe(1);
+      expect(old.select().from(schema.sessions).get()?.kind).toBe('web');
+      expect(existing.query('PRAGMA foreign_key_check').all()).toHaveLength(0);
+      expect(existing.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+      const basic = old.insert(users).values({ displayName: 'No email' }).returning().get();
+      expect(basic?.email).toBeNull();
+    } finally {
+      existing.close();
+    }
+  });
+
   afterAll(() => {
     sqlite.close();
   });

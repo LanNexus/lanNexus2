@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, onScopeDispose } from 'vue';
+import { isAxiosError } from 'axios';
 import * as gamesApi from '../api/games';
 import type {
   Game,
@@ -23,6 +24,10 @@ export const useGamesStore = defineStore('games', () => {
   const meta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
   const loading = ref(false);
   const searchTerm = ref('');
+  let listParams: ListGamesParams | null = null;
+  let listRequest = 0;
+  let detailRequest = 0;
+  let detailId: string | null = null;
 
   // Game keys state
   const adminKeys = ref<GameKey[]>([]);
@@ -38,21 +43,12 @@ export const useGamesStore = defineStore('games', () => {
   const finderLoading = ref(false);
   const finderError = ref('');
 
-  // ── WebSocket subscriptions ───────────────────────────────────────────
-  // Subscribe to real-time game events so the local list stays in sync.
-  // Bind .on() to preserve `this` context when called later.
-  const wsOn = wsService.on.bind(wsService);
+  function wsOn(type: string, handler: (payload: unknown) => void) {
+    wsService.on(type, handler);
+    onScopeDispose(() => wsService.off(type, handler));
+  }
 
-  wsOn('game:created', (payload) => {
-    const game = payload as Game;
-    // Add to list if not already present and matches current page
-    const exists = games.value.some((g) => g.id === game.id);
-    if (!exists) {
-      games.value.unshift(game);
-      meta.value.total += 1;
-      meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
-    }
-  });
+  wsOn('game:created', refreshGames);
 
   wsOn('game:updated', (payload) => {
     const game = payload as Game;
@@ -60,15 +56,37 @@ export const useGamesStore = defineStore('games', () => {
     const idx = games.value.findIndex((g) => g.id === game.id);
     if (idx !== -1) games.value[idx] = game;
     // Update current if it's the same game
-    if (current.value?.id === game.id) current.value = game;
+    if ((detailId ?? current.value?.id) === game.id) {
+      detailRequest++;
+      current.value = game;
+    }
+    refreshGames();
   });
 
   wsOn('game:deleted', (payload) => {
     const { id } = payload as { id: string };
     games.value = games.value.filter((g) => g.id !== id);
-    if (current.value?.id === id) current.value = null;
-    meta.value.total = Math.max(0, meta.value.total - 1);
-    meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+    if ((detailId ?? current.value?.id) === id) {
+      detailRequest++;
+      current.value = null;
+    }
+    refreshGames();
+  });
+
+  const unsubscribeState = wsService.onState((connected) => {
+    if (!connected) return;
+    refreshGames();
+    const id = detailId ?? current.value?.id;
+    if (id) {
+      void fetchGame(id).catch((error) => {
+        console.error('Failed to refresh game after reconnecting', error);
+      });
+    }
+  });
+  onScopeDispose(() => {
+    unsubscribeState();
+    listRequest++;
+    detailRequest++;
   });
 
   // Key events: trigger refetches when keys change for the currently viewed game
@@ -119,27 +137,47 @@ export const useGamesStore = defineStore('games', () => {
   const totalPages = computed(() => meta.value.totalPages);
 
   // Actions
+  async function loadGames(params: ListGamesParams) {
+    const request = ++listRequest;
+    const result: PaginatedGames = await gamesApi.listGames(params);
+    if (request !== listRequest) return;
+    const lastPage = Math.max(1, result.meta.totalPages);
+    if (result.meta.page > lastPage) {
+      listParams = { ...params, page: lastPage };
+      return loadGames(listParams);
+    }
+    games.value = result.items;
+    meta.value = result.meta;
+  }
+
+  function refreshGames() {
+    if (!listParams) return;
+    void loadGames(listParams).catch((error) => {
+      console.error('Failed to refresh games after a live update', error);
+    });
+  }
+
   async function fetchGames(params?: ListGamesParams) {
+    listParams = { page: 1, perPage: 20, search: searchTerm.value || undefined, ...params };
     loading.value = true;
     try {
-      const result: PaginatedGames = await gamesApi.listGames({
-        search: searchTerm.value || undefined,
-        ...params,
-      });
-      games.value = result.items;
-      meta.value = result.meta;
+      await loadGames(listParams);
     } finally {
       loading.value = false;
     }
   }
 
   async function fetchGame(id: string) {
+    detailId = id;
+    const request = ++detailRequest;
     loading.value = true;
     try {
-      current.value = await gamesApi.getGame(id);
+      const game = await gamesApi.getGame(id);
+      if (request === detailRequest) current.value = game;
       return current.value;
-    } catch {
-      current.value = null;
+    } catch (error) {
+      if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+      if (request === detailRequest) current.value = null;
       return null;
     } finally {
       loading.value = false;
@@ -148,23 +186,30 @@ export const useGamesStore = defineStore('games', () => {
 
   async function createGame(payload: Partial<Game>) {
     const game = await gamesApi.createGame(payload);
-    games.value.unshift(game);
+    refreshGames();
     return game;
   }
 
   async function updateGame(id: string, payload: Partial<Game>) {
     const updated = await gamesApi.updateGame(id, payload);
+    detailId = id;
+    detailRequest++;
     current.value = updated;
     // Update in list if present
     const idx = games.value.findIndex((g) => g.id === id);
     if (idx !== -1) games.value[idx] = updated;
+    refreshGames();
     return updated;
   }
 
   async function deleteGame(id: string) {
     await gamesApi.deleteGame(id);
     games.value = games.value.filter((g) => g.id !== id);
-    if (current.value?.id === id) current.value = null;
+    if (current.value?.id === id) {
+      detailRequest++;
+      current.value = null;
+    }
+    refreshGames();
   }
 
   async function uploadImages(files: Record<string, File>) {
@@ -192,6 +237,8 @@ export const useGamesStore = defineStore('games', () => {
   }
 
   function clearCurrent() {
+    detailId = null;
+    detailRequest++;
     current.value = null;
   }
 
@@ -260,7 +307,7 @@ export const useGamesStore = defineStore('games', () => {
     overrides?: Record<string, unknown>;
   }) {
     const game = await gamesApi.importFromFinder(payload);
-    games.value.unshift(game);
+    refreshGames();
     finderAssets.value = null;
     finderResults.value = [];
     return game;

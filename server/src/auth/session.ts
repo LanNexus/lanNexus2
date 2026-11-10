@@ -12,11 +12,12 @@ export interface Session {
   id: string;
   userId: number;
   expiresAt: Date;
+  kind: 'web' | 'desktop-basic' | 'desktop-discord';
 }
 
 export interface SessionUser {
   id: number;
-  email: string;
+  email: string | null;
   displayName: string | null;
   role: Role;
   avatarOptions: Record<string, unknown> | null;
@@ -27,19 +28,21 @@ export type SessionValidationResult =
   | { session: Session; user: SessionUser; fresh: boolean }
   | { session: null; user: null; fresh: boolean };
 
-export async function createSession(userId: number): Promise<{ session: Session; token: string }> {
+export async function createSession(userId: number, kind: Session['kind'] = 'web'): Promise<{ session: Session; token: string }> {
   const token = generateSessionToken();
   const sessionId = hashToken(token);
   const session: Session = {
     id: sessionId,
     userId,
     expiresAt: new Date(Date.now() + SESSION_MAX_DURATION_MS),
+    kind,
   };
 
   await db.insert(sessions).values({
     id: session.id,
     userId: session.userId,
     expiresAt: session.expiresAt,
+    kind,
   });
 
   return { session, token };
@@ -83,6 +86,7 @@ export async function validateSessionToken(token: string): Promise<SessionValida
       id: sessionRow.id,
       userId: sessionRow.userId,
       expiresAt: sessionRow.expiresAt,
+      kind: sessionRow.kind,
     },
     user: {
       id: userRow.id,

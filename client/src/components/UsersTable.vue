@@ -36,7 +36,7 @@ function avatarSrc(options: Record<string, unknown> | null | undefined): string 
           <td>
             <div class="avatar">
               <div class="w-10 h-10 rounded-lg overflow-hidden bg-base-300">
-                <img :src="avatarSrc(user.avatarOptions)" :alt="user.displayName || user.email" class="w-full h-full object-cover" />
+                <img :src="avatarSrc(user.avatarOptions)" :alt="user.displayName || user.email || 'Player'" class="w-full h-full object-cover" />
               </div>
             </div>
           </td>
@@ -50,7 +50,7 @@ function avatarSrc(options: Record<string, unknown> | null | undefined): string 
             <button
               class="btn btn-sm btn-error"
               :disabled="user.id === currentUserId"
-              @click="emit('delete', user.id, user.email)"
+              @click="emit('delete', user.id, user.email || user.displayName || 'Player')"
             >
               Delete
             </button>

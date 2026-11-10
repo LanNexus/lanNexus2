@@ -30,7 +30,7 @@ export async function startSession(req: Request) {
   const [newSession] = await db.insert(playSessions).values({ gameId, userId: user.id }).returning();
   if (!newSession) throw new NotFoundError('Session not found after insert');
 
-  const resource = PlaySessionResource.fromRow(newSession, game.name, game.icon ?? null, user.displayName || user.email, user.email, user.avatarOptions as Record<string, unknown> | null);
+  const resource = PlaySessionResource.fromRow(newSession, game.name, game.icon ?? null, user.displayName || user.email || 'Player', user.email, user.avatarOptions as Record<string, unknown> | null);
   broadcast({ type: 'session:started', payload: { gameId, session: resource as never } });
   return resource;
 }
@@ -62,7 +62,7 @@ export async function endSession(req: Request) {
     game?.name ?? 'Unknown',
     game?.icon ?? null,
     sessionUser?.displayName || sessionUser?.email || 'Unknown',
-    sessionUser?.email || 'Unknown',
+    sessionUser?.email ?? null,
     sessionUser?.avatarOptions as Record<string, unknown> | null,
   );
   broadcast({ type: 'session:ended', payload: { gameId, sessionId, userId: session.userId } });
@@ -98,7 +98,7 @@ export async function listGameSessions(req: Request) {
     .where(and(...conditions))
     .orderBy(desc(playSessions.startedAt));
 
-  return rows.map((row) => PlaySessionResource.fromRow(row, game.name, game.icon ?? null, row.userName ?? row.userEmail ?? 'Unknown', row.userEmail ?? 'Unknown', row.avatarOptions as Record<string, unknown> | null));
+  return rows.map((row) => PlaySessionResource.fromRow(row, game.name, game.icon ?? null, row.userName ?? row.userEmail ?? 'Unknown', row.userEmail, row.avatarOptions as Record<string, unknown> | null));
 }
 
 /** List all sessions across all games */
@@ -143,7 +143,7 @@ export async function listAllSessions(req: Request) {
   const total = countResult[0]?.total ?? 0;
 
   return {
-    items: rows.map((row) => PlaySessionResource.fromRow(row, row.gameName ?? 'Unknown', row.gameIcon ?? null, row.userName ?? row.userEmail ?? 'Unknown', row.userEmail ?? 'Unknown', row.avatarOptions as Record<string, unknown> | null)),
+    items: rows.map((row) => PlaySessionResource.fromRow(row, row.gameName ?? 'Unknown', row.gameIcon ?? null, row.userName ?? row.userEmail ?? 'Unknown', row.userEmail, row.avatarOptions as Record<string, unknown> | null)),
     meta: {
       page,
       perPage,
