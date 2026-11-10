@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // Accept a hostname or IP (v4/v6). Reject URLs, credentials, paths, and ports.
-const hostSchema = z
+export const hostSchema = z
   .string()
   .min(1)
   .max(253)
@@ -10,12 +10,14 @@ const hostSchema = z
     'host must be a hostname or IP address',
   );
 
-const tuning = {
+export const queryTuning = {
   port: z.coerce.number().int().min(1).max(65535).optional(),
   socketTimeout: z.coerce.number().int().min(100).max(30_000).optional(),
   attemptTimeout: z.coerce.number().int().min(500).max(60_000).optional(),
-  maxRetries: z.coerce.number().int().min(0).max(5).optional(),
+  maxRetries: z.coerce.number().int().min(1).max(5).optional(),
 };
+
+const tuning = queryTuning;
 
 /** Ad-hoc query of any game server by type + host + optional port. */
 export const queryGameServerSchema = z.object({

@@ -61,6 +61,14 @@ export class BadGatewayError extends AppError {
   }
 }
 
+export class ServiceUnavailableError extends AppError {
+  readonly statusCode = 503;
+  readonly code: string = 'SERVICE_UNAVAILABLE';
+  constructor(message = 'Service unavailable') {
+    super(message);
+  }
+}
+
 export class InternalError extends AppError {
   readonly statusCode = 500;
   readonly code = 'INTERNAL_ERROR';

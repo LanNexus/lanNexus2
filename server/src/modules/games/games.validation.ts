@@ -68,7 +68,7 @@ export const searchImportSchema = z.object({
 export type SearchImportQuery = z.infer<typeof searchImportSchema>;
 
 export const getAssetsSchema = z.object({
-  gameId: z.string().min(1),
+  gameId: z.string().regex(/^\d+$/, 'Game ID must be numeric'),
 });
 export type GetAssetsQuery = z.infer<typeof getAssetsSchema>;
 
@@ -84,12 +84,13 @@ export const importGameSchema = z
       logo: z.number().int().positive().optional(),
       icon: z.number().int().positive().optional(),
     }).optional(),
-    overrides: z.object({
-      name: z.string().min(1).max(255).optional(),
-      description: z.string().max(5000).optional(),
-      type: z.string().min(1).max(50).optional(),
-      status: z.string().min(1).max(50).optional(),
-    }).optional(),
+    // The confirm form can override any game field. Provider IDs are handled
+    // separately, so they are omitted here.
+    overrides: createGameSchema
+      .partial()
+      .omit({ rawgId: true, igdbId: true, steamGridDbId: true, steamAppId: true })
+      .extend({ description: z.string().max(5000).nullable().optional() })
+      .optional(),
   })
   .refine((input) => Boolean(input.rawgId || input.igdbId), {
     message: 'Either rawgId or igdbId is required',
@@ -102,3 +103,9 @@ export const finderDetailsSchema = z.object({
   externalId: z.string().min(1).max(50),
 });
 export type FinderDetailsParams = z.infer<typeof finderDetailsSchema>;
+
+/** Backward-compatible RAWG-only details route. */
+export const rawgDetailsSchema = z.object({
+  externalId: z.string().regex(/^\d+$/, 'RAWG ID must be numeric'),
+});
+export type RawgDetailsParams = z.infer<typeof rawgDetailsSchema>;

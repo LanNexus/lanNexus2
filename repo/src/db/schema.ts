@@ -33,6 +33,27 @@ export const CREATE_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_games_sha256 ON games(sha256);',
 ];
 
+export const CREATE_SERVERS_TABLE = `
+CREATE TABLE IF NOT EXISTS servers (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  game_id          TEXT,
+  game_name        TEXT,
+  manifest         TEXT NOT NULL,
+  sha256           TEXT NOT NULL,
+  size             INTEGER NOT NULL,
+  updated_at       TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  ingested_at      TEXT NOT NULL
+);
+`;
+
+export const CREATE_SERVER_INDEXES = [
+  'CREATE INDEX IF NOT EXISTS idx_servers_name ON servers(name);',
+  'CREATE INDEX IF NOT EXISTS idx_servers_game_id ON servers(game_id);',
+  'CREATE INDEX IF NOT EXISTS idx_servers_sha256 ON servers(sha256);',
+];
+
 export interface GameRow {
   id: string;
   name: string;
@@ -50,6 +71,19 @@ export interface GameRow {
   steam_app_id: string | null;
   rawg_id: string | null;
   steam_grid_db_id: string | null;
+  manifest: string;
+  sha256: string;
+  size: number;
+  updated_at: string;
+  created_at: string;
+  ingested_at: string;
+}
+
+export interface ServerRow {
+  id: string;
+  name: string;
+  game_id: string | null;
+  game_name: string | null;
   manifest: string;
   sha256: string;
   size: number;

@@ -37,10 +37,11 @@ export const useGamesStore = defineStore('games', () => {
   const usersList = ref<AdminUserOption[]>([]);
 
   // Game finder import state
-  const finderConfigured = ref({ rawg: false, steamgriddb: false });
+  const finderConfigured = ref({ rawg: false, steamgriddb: false, igdb: false });
   const finderResults = ref<FinderGame[]>([]);
   const finderAssets = ref<FinderAssets | null>(null);
   const finderLoading = ref(false);
+  const finderError = ref('');
 
   function wsOn(type: string, handler: (payload: unknown) => void) {
     wsService.on(type, handler);
@@ -254,11 +255,13 @@ export const useGamesStore = defineStore('games', () => {
   }
 
   async function searchGameFinder(term: string) {
+    finderError.value = '';
     finderLoading.value = true;
     try {
       finderResults.value = await gamesApi.searchFinder(term);
     } catch {
       finderResults.value = [];
+      finderError.value = 'Game search is temporarily unavailable. Please try again.';
     } finally {
       finderLoading.value = false;
     }
@@ -280,8 +283,8 @@ export const useGamesStore = defineStore('games', () => {
     }
   }
 
-  async function fetchFinderDetails(externalId: string) {
-    return await gamesApi.getFinderDetails(externalId);
+  async function fetchFinderDetails(provider: string, externalId: string) {
+    return await gamesApi.getFinderDetails(provider, externalId);
   }
 
   async function fetchFinderAssets(gameId: string) {
@@ -296,11 +299,12 @@ export const useGamesStore = defineStore('games', () => {
   }
 
   async function importFromFinder(payload: {
-    rawgId: string;
-    sgdbId: string;
+    rawgId?: string;
+    igdbId?: string;
+    sgdbId?: string;
     steamAppId?: string;
     assets?: { grid?: number; hero?: number; logo?: number; icon?: number };
-    overrides?: { name?: string; description?: string; type?: string; status?: string };
+    overrides?: Record<string, unknown>;
   }) {
     const game = await gamesApi.importFromFinder(payload);
     refreshGames();
@@ -312,6 +316,7 @@ export const useGamesStore = defineStore('games', () => {
   function clearFinderSearch() {
     finderResults.value = [];
     finderAssets.value = null;
+    finderError.value = '';
     sgdbMatches.value = [];
     steamMatches.value = [];
   }
@@ -395,6 +400,7 @@ export const useGamesStore = defineStore('games', () => {
     finderResults,
     finderAssets,
     finderLoading,
+    finderError,
     sgdbMatches,
     steamMatches,
     selectedSteamMatch,

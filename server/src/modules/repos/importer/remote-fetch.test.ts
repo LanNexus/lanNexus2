@@ -211,7 +211,9 @@ describe('rewriteRemoteImageUrls', () => {
 
 describe('safeFetch', () => {
   let server: ReturnType<typeof Bun.serve>;
+  let evilServer: ReturnType<typeof Bun.serve>;
   let baseUrl: string;
+  let evilReceived: Array<{ authorization: string | null; body: string }>;
 
   beforeAll(() => {
     server = Bun.serve({
@@ -223,8 +225,33 @@ describe('safeFetch', () => {
             return new Response('hello');
           case '/accept':
             return new Response(JSON.stringify({ accept: req.headers.get('accept') ?? null }));
+          case '/post': {
+            const body = await req.text();
+            return new Response(
+              JSON.stringify({
+                method: req.method,
+                authorization: req.headers.get('authorization'),
+                contentType: req.headers.get('content-type'),
+                body,
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          }
           case '/redirect':
             return new Response(null, { status: 302, headers: { location: '/ok' } });
+          case '/redirect-same-origin':
+            return new Response(null, { status: 307, headers: { location: '/post' } });
+          case '/redirect-302':
+            return new Response(null, { status: 302, headers: { location: '/post' } });
+          case '/redirect-308':
+            return new Response(null, { status: 308, headers: { location: '/post' } });
+          case '/redirect-303':
+            return new Response(null, { status: 303, headers: { location: '/post' } });
+          case '/redirect-cross-origin':
+            return new Response(null, {
+              status: 302,
+              headers: { location: `http://localhost:${evilServer.port}/collect` },
+            });
           case '/loop-a':
             return new Response(null, { status: 302, headers: { location: '/loop-b' } });
           case '/loop-b':
@@ -239,11 +266,23 @@ describe('safeFetch', () => {
         }
       },
     });
+    evilReceived = [];
+    evilServer = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        evilReceived.push({
+          authorization: req.headers.get('authorization'),
+          body: await req.text(),
+        });
+        return new Response('ok');
+      },
+    });
     baseUrl = `http://127.0.0.1:${server.port}`;
   });
 
   afterAll(() => {
     server.stop(true);
+    evilServer.stop(true);
   });
 
   it('returns a successful response', async () => {
@@ -299,6 +338,113 @@ describe('safeFetch', () => {
     });
     const body = (await response.json()) as { accept: string | null };
     expect(body.accept).toBe('application/json');
+  });
+
+  it('sends method, body, and custom headers', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const response = await safeFetch(`${baseUrl}/post`, {
+      method: 'POST',
+      body: form,
+      headers: { authorization: 'Bearer token-123' },
+      timeoutMs: 2000,
+    });
+    const body = (await response.json()) as {
+      method: string;
+      authorization: string | null;
+      contentType: string | null;
+      body: string;
+    };
+    expect(body.method).toBe('POST');
+    expect(body.authorization).toBe('Bearer token-123');
+    expect(body.contentType).toContain('multipart/form-data');
+    expect(body.body).toContain('hello-game');
+  });
+
+  it('keeps method, body, and credentials on a same-origin 307 redirect', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const response = await safeFetch(`${baseUrl}/redirect-same-origin`, {
+      method: 'POST',
+      body: form,
+      headers: { authorization: 'Bearer token-123' },
+      timeoutMs: 2000,
+    });
+    const body = (await response.json()) as {
+      method: string;
+      authorization: string | null;
+      body: string;
+    };
+    expect(body.method).toBe('POST');
+    expect(body.authorization).toBe('Bearer token-123');
+    expect(body.body).toContain('hello-game');
+  });
+
+  it('preserves method, body, and headers on a same-origin 308 redirect', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const response = await safeFetch(`${baseUrl}/redirect-308`, {
+      method: 'POST',
+      body: form,
+      headers: { authorization: 'Bearer token-123' },
+      timeoutMs: 2000,
+    });
+    const body = (await response.json()) as {
+      method: string;
+      authorization: string | null;
+      body: string;
+    };
+    expect(body.method).toBe('POST');
+    expect(body.authorization).toBe('Bearer token-123');
+    expect(body.body).toContain('hello-game');
+  });
+
+  it('drops the body and converts POST to GET on a same-origin 302 redirect', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const response = await safeFetch(`${baseUrl}/redirect-302`, {
+      method: 'POST',
+      body: form,
+      timeoutMs: 2000,
+    });
+    const body = (await response.json()) as { method: string; body: string };
+    expect(body.method).toBe('GET');
+    expect(body.body).toBe('');
+  });
+
+  it('drops the body and converts to GET on a 303 redirect', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const response = await safeFetch(`${baseUrl}/redirect-303`, {
+      method: 'POST',
+      body: form,
+      timeoutMs: 2000,
+    });
+    const body = (await response.json()) as { method: string; body: string };
+    expect(body.method).toBe('GET');
+    expect(body.body).toBe('');
+  });
+
+  it('never follows a cross-origin redirect or forwards the token', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['hello-game']), 'game.zip');
+
+    const err = await catchError(
+      safeFetch(`${baseUrl}/redirect-cross-origin`, {
+        method: 'POST',
+        body: form,
+        headers: { authorization: 'Bearer token-123' },
+        timeoutMs: 2000,
+      }),
+    );
+    expect(err).toBeInstanceOf(BadRequestError);
+    expect((err as Error).message).toBe('Repository redirected to a different origin');
+    expect(evilReceived).toHaveLength(0);
   });
 });
 

@@ -19,6 +19,13 @@ import { oauthRouter } from './modules/oauth/oauth.routes';
 import { agentsRouter } from './modules/agents/agents.routes';
 import { reposRouter } from './modules/repos/repos.routes';
 import { queryRouter } from './modules/query/query.routes';
+import { serversRouter } from './modules/servers/servers.routes';
+import {
+  SERVER_CONFIG_UPLOAD_DIR,
+  SERVER_ARCHIVE_UPLOAD_DIR,
+  ARCHIVE_UPLOAD_DIR,
+  EXTENSION_MIME,
+} from './middleware/upload';
 
 export function createApp() {
   const app = express();
@@ -45,7 +52,41 @@ export function createApp() {
   app.use('/uploads/games/archives', express.static(path.join(APP_ROOT, 'public', 'uploads', 'games', 'archives'), {
     setHeaders: (res) => res.setHeader('Content-Disposition', 'attachment'),
   }));
-  app.use('/uploads', express.static(path.join(APP_ROOT, 'public', 'uploads')));
+  // Server config files are agent-downloaded; force a download so an uploaded
+  // HTML file can never be rendered in the browser origin.
+  app.use('/uploads/servers/archives', express.static(SERVER_ARCHIVE_UPLOAD_DIR, {
+    setHeaders: (res) => res.setHeader('Content-Disposition', 'attachment'),
+  }));
+  app.use('/uploads/servers/configs', express.static(SERVER_CONFIG_UPLOAD_DIR, {
+    setHeaders: (res) => res.setHeader('Content-Disposition', 'attachment'),
+  }));
+  // Catch-all for everything under /uploads. This also covers encoded-path
+  // bypasses of the mounts above (e.g. /uploads//servers/configs/x.html), so
+  // the safe headers must be applied here as well.
+  app.use('/uploads', express.static(path.join(APP_ROOT, 'public', 'uploads'), {
+    setHeaders: (res, filePath) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (
+        filePath.startsWith(SERVER_CONFIG_UPLOAD_DIR + path.sep) ||
+        filePath.startsWith(SERVER_ARCHIVE_UPLOAD_DIR + path.sep) ||
+        filePath.startsWith(ARCHIVE_UPLOAD_DIR + path.sep)
+      ) {
+        res.setHeader('Content-Disposition', 'attachment');
+        return;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext in EXTENSION_MIME) {
+        // Force a safe image type; never trust the uploaded filename.
+        res.setHeader('Content-Type', EXTENSION_MIME[ext] ?? 'application/octet-stream');
+      } else {
+        // Unknown extension: download only, never render.
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+    },
+  }));
 
   // Routes
   app.use(env.API_PREFIX, authRouter);
@@ -61,6 +102,7 @@ export function createApp() {
   app.use(`${env.API_PREFIX}/event-members`, eventMembersRouter);
   app.use(`${env.API_PREFIX}/agents`, agentsRouter);
   app.use(`${env.API_PREFIX}/repos`, reposRouter);
+  app.use(`${env.API_PREFIX}/servers`, serversRouter);
   app.use(`${env.API_PREFIX}/query`, queryRouter);
   app.use(env.API_PREFIX, oauthRouter);
 

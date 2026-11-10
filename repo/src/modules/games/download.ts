@@ -46,7 +46,7 @@ function etagMatches(header: string, etag: string): boolean {
 
 function sanitizeFilename(name: string): string {
   const safe = name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
-  return safe.length > 0 ? safe : 'game';
+  return safe.length > 0 ? safe : 'archive';
 }
 
 /**
@@ -77,16 +77,17 @@ function streamFromFd(
 export function streamZip(
   c: Context,
   filePath: string,
-  gameId: string,
-  gameName: string,
+  id: string,
+  name: string,
   sha256: string,
+  resourceLabel = 'Game',
 ): Response {
   let fd: number;
   try {
     fd = openSync(filePath, 'r');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new NotFoundError('Game archive not found');
+      throw new NotFoundError(`${resourceLabel} archive not found`);
     }
     throw err;
   }
@@ -101,14 +102,14 @@ export function streamZip(
 
   if (!stats.isFile()) {
     closeSync(fd);
-    throw new NotFoundError('Game archive not found');
+    throw new NotFoundError(`${resourceLabel} archive not found`);
   }
 
   const size = stats.size;
   const mtime = stats.mtime;
   const etag = `"${sha256}"`;
   const lastModified = mtime.toUTCString();
-  const filename = `${sanitizeFilename(gameName)}-${gameId}.zip`;
+  const filename = `${sanitizeFilename(name)}-${id}.zip`;
 
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/zip',

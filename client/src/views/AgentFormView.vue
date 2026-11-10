@@ -35,6 +35,7 @@ const form = ref({
   os: 'Windows',
   customOs: '',
   ip: '',
+  apiPort: '',
   status: 'offline',
   version: '',
 });
@@ -42,12 +43,14 @@ const form = ref({
 const showCustomOs = computed(() => form.value.os === '__other__');
 
 function applyAgent(agent: Agent) {
-  const known = KNOWN_OS.includes(agent.os);
+  // Agents report lowercase labels ("windows"); the form uses title case.
+  const known = KNOWN_OS.find((os) => os.toLowerCase() === agent.os.toLowerCase());
   form.value = {
     name: agent.name,
-    os: known ? agent.os : '__other__',
+    os: known ?? '__other__',
     customOs: known ? '' : agent.os,
     ip: agent.ip,
+    apiPort: agent.apiPort != null ? String(agent.apiPort) : '',
     status: agent.status,
     version: agent.version ?? '',
   };
@@ -98,6 +101,7 @@ async function save() {
     name,
     os,
     ip,
+    apiPort: form.value.apiPort ? Number(form.value.apiPort) : null,
     status: form.value.status as AgentStatus,
     version: form.value.version.trim() || null,
   };
@@ -193,14 +197,24 @@ watch(
               required
             />
           </div>
-          <FormField
-            v-model="form.ip"
-            label="IP Address"
-            id="agent-ip"
-            name="ip"
-            placeholder="192.168.1.10"
-            required
-          />
+          <div class="flex flex-col gap-4">
+            <FormField
+              v-model="form.ip"
+              label="IP Address"
+              id="agent-ip"
+              name="ip"
+              placeholder="192.168.1.10"
+              required
+            />
+            <FormField
+              v-model="form.apiPort"
+              label="API Port"
+              id="agent-api-port"
+              name="apiPort"
+              type="number"
+              placeholder="3001"
+            />
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

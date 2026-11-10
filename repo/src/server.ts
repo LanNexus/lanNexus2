@@ -3,9 +3,12 @@ import path from 'node:path';
 import { loadConfig } from '@/config';
 import { openDatabase } from '@/db/client';
 import { countAll } from '@/db/games.repository';
+import { countAllServers } from '@/db/servers.repository';
 import { createApp } from './app';
 import { createScanService } from '@/ingest/scan.service';
+import { createServerScanService } from '@/ingest/servers-scan';
 import { createIngestService } from '@/ingest/ingest.service';
+import { createServerIngestService } from '@/ingest/servers-ingest';
 import { logger } from '@/shared/logger';
 import { ProcessLock } from '@/shared/lock';
 
@@ -13,6 +16,7 @@ function ensureDirs(): void {
   for (const dir of [
     config.REPO_ZIPS_DIR,
     config.REPO_IMAGES_DIR,
+    config.REPO_SERVER_ZIPS_DIR,
     config.REPO_TMP_DIR,
   ]) {
     mkdirSync(dir, { recursive: true });
@@ -35,14 +39,25 @@ async function main(): Promise<void> {
     // Seed on first run: an empty database triggers an initial scan so a fresh
     // clone with zips already on disk is immediately usable.
     if (countAll(db) === 0) {
-      logger.info('Empty database, running initial scan');
+      logger.info('Empty game database, running initial game scan');
       const scan = createScanService({
         config,
         db,
         ingest: createIngestService({ config, db }),
       });
       const summary = await scan.run();
-      logger.info('Initial scan complete', summary);
+      logger.info('Initial game scan complete', summary);
+    }
+
+    if (countAllServers(db) === 0) {
+      logger.info('Empty server database, running initial server scan');
+      const scan = createServerScanService({
+        config,
+        db,
+        ingest: createServerIngestService({ config, db }),
+      });
+      const summary = await scan.run();
+      logger.info('Initial server scan complete', summary);
     }
 
     const app = createApp({ config, db });

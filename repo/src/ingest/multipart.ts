@@ -16,12 +16,27 @@ export interface UploadedFile {
 
 /**
  * Stream a multipart/form-data request body to a temp file. Uses busboy so the
- * upload never buffers in memory, regardless of size.
+ * upload never buffers in memory, regardless of size. `maxFileBytes` bounds
+ * the accepted file; oversized bodies are rejected without being stored.
  */
-export async function parseMultipart(request: Request, tmpDir: string): Promise<UploadedFile> {
+export async function parseMultipart(
+  request: Request,
+  tmpDir: string,
+  maxFileBytes: number = Infinity,
+): Promise<UploadedFile> {
   const contentType = request.headers.get('content-type') ?? '';
-  if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (mediaType !== 'multipart/form-data') {
     throw new ValidationError('Expected multipart/form-data');
+  }
+
+  // Reject obviously oversized bodies before streaming them to disk. The
+  // header is optional (chunked uploads omit it), so this is a fast path only.
+  // The body includes multipart boundaries and fields, so this is deliberately
+  // conservative; the precise per-file cap is enforced by busboy below.
+  const declaredLength = Number(request.headers.get('content-length') ?? '');
+  if (Number.isFinite(declaredLength) && declaredLength > maxFileBytes) {
+    throw new ValidationError('Request body exceeds the maximum allowed upload size');
   }
 
   mkdirSync(tmpDir, { recursive: true });
@@ -32,7 +47,7 @@ export async function parseMultipart(request: Request, tmpDir: string): Promise<
   try {
     bb = Busboy({
       headers: { 'content-type': contentType },
-      limits: { files: 1, fields: 20, parts: 100, fileSize: Infinity },
+      limits: { files: 1, fields: 20, parts: 100, fileSize: maxFileBytes },
     });
   } catch (err) {
     throw new ValidationError(
@@ -106,6 +121,12 @@ export async function parseMultipart(request: Request, tmpDir: string): Promise<
   }
 
   if (writer.writePromise) await writer.writePromise;
+
+  // busboy truncates oversized files instead of failing the stream, so the
+  // only reliable signal is the `truncated` flag on the file stream.
+  if (writer.fileStream?.truncated) {
+    throw new ValidationError('File exceeds the maximum allowed size');
+  }
 
   if (!writer.uploaded) {
     throw new ValidationError('No file uploaded (field "file" is required)');

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, open, rename, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
@@ -9,8 +9,9 @@ import { logger } from '@/shared/logger';
 import { isValidId } from './paths';
 import { parseMultipart, type UploadedFile } from './multipart';
 import { parseManifest, type Manifest } from './manifest';
-import { extractImages, readManifest } from './zip';
+import { assertZipFile, extractImages, readManifest, type ZipLimits } from './zip';
 import { hashFile } from './hash';
+import { KeyedMutex } from './keyed-mutex';
 
 export interface IngestResult {
   status: 200 | 201;
@@ -46,26 +47,22 @@ async function cleanupQuietly(target: string, options: { recursive?: boolean } =
   }
 }
 
-async function assertZipFile(filePath: string): Promise<void> {
-  const handle = await open(filePath, 'r');
-  try {
-    const buffer = Buffer.alloc(4);
-    const { bytesRead } = await handle.read(buffer, 0, 4, 0);
-    if (bytesRead < 4) throw new ValidationError('Not a valid ZIP archive');
-    const magic = buffer.toString('hex');
-    if (magic !== '504b0304' && magic !== '504b0506' && magic !== '504b0708') {
-      throw new ValidationError('Not a valid ZIP archive');
-    }
-  } finally {
-    await handle.close();
-  }
-}
-
 export class IngestService {
   /** Per-id promise chains serialize concurrent ingests/deletes of the same game. */
-  private chains = new Map<string, Promise<void>>();
+  private mutex = new KeyedMutex();
 
   constructor(private deps: IngestDeps) {}
+
+  /** Zip decompression bounds derived from configuration. */
+  private get zipLimits(): ZipLimits {
+    const { REPO_ZIP_MAX_ENTRY_BYTES, REPO_ZIP_MAX_TOTAL_BYTES, REPO_ZIP_MAX_ENTRIES } =
+      this.deps.config;
+    return {
+      maxEntryBytes: REPO_ZIP_MAX_ENTRY_BYTES,
+      maxTotalBytes: REPO_ZIP_MAX_TOTAL_BYTES,
+      maxEntries: REPO_ZIP_MAX_ENTRIES,
+    };
+  }
 
   /**
    * Stream a multipart upload to a temp file, then run it through the ingest
@@ -74,7 +71,11 @@ export class IngestService {
   async upload(request: Request): Promise<IngestResult> {
     const tmpDir = path.join(this.deps.config.REPO_TMP_DIR, `req-${randomUUID()}`);
     try {
-      const uploaded: UploadedFile = await parseMultipart(request, tmpDir);
+      const uploaded: UploadedFile = await parseMultipart(
+        request,
+        tmpDir,
+        this.deps.config.REPO_MAX_UPLOAD_BYTES,
+      );
       return await this.ingestFile(uploaded.filePath, { zipInPlace: false });
     } finally {
       await cleanupQuietly(tmpDir, { recursive: true });
@@ -91,7 +92,7 @@ export class IngestService {
 
     const { sha256, size } = await hashFile(filePath);
 
-    const raw = await readManifest(filePath);
+    const raw = await readManifest(filePath, this.zipLimits);
     if (!raw) throw new ValidationError('ZIP does not contain manifest.json');
     const rawManifest = raw.toString('utf8');
     const manifest = parseManifest(rawManifest);
@@ -160,7 +161,7 @@ export class IngestService {
     let imagesInstalled = false;
 
     try {
-      await extractImages(filePath, stagedImagesDir);
+      await extractImages(filePath, stagedImagesDir, this.zipLimits);
 
       // For in-place scans the zip is already at its final path; only a fresh
       // upload needs to be copied in and swapped.
@@ -251,20 +252,7 @@ export class IngestService {
    * share these chains so a read-modify-write cannot interleave with them.
    */
   async runExclusive<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(id) ?? Promise.resolve();
-    const run = previous.then(() => fn());
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.chains.set(id, tail);
-    try {
-      return await run;
-    } finally {
-      if (this.chains.get(id) === tail) {
-        this.chains.delete(id);
-      }
-    }
+    return this.mutex.run(id, fn);
   }
 }
 

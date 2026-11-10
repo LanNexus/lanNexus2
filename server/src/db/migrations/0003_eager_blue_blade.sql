@@ -1,0 +1,1 @@
+ALTER TABLE `repos` ADD `auth_token` text;

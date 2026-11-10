@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import AdmZip from 'adm-zip';
-import { exportGame } from './games.export';
+import { exportGame, resolveUploadPath } from './games.export';
 import type { Game } from '../../db/schema';
 
 // Use a temp directory for test files so we don't touch the real uploads dir
@@ -62,6 +62,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -116,6 +117,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -171,6 +173,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -221,6 +224,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -272,6 +276,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -300,6 +305,56 @@ describe('exportGame', () => {
     expect(manifest.icon).toBe('/uploads/games/nonexistent.png');
   });
 
+  it('never reads files outside the uploads directory', () => {
+    const game = {
+      id: 'traversal-test',
+      name: 'Traversal Game',
+      type: 'Other',
+      status: 'Draft',
+      // Not a file column: must never be treated as a path.
+      description: '/uploads/../../../../etc/passwd',
+      icon: '/uploads/../secret.png',
+      logo: null,
+      headerImage: null,
+      imageCard: null,
+      heroImage: null,
+      needsKey: false,
+      executable: null,
+      executables: null,
+      archive: null,
+      steamGridDbId: null,
+      steamAppId: null,
+      rawgId: null,
+      igdbId: null,
+      sourceRepoId: null,
+      sourceGameId: null,
+      gamedigType: null,
+      queryPort: null,
+      install: null,
+      uninstall: null,
+      play: null,
+      stop: null,
+      query: null,
+      installBlockly: null,
+      uninstallBlockly: null,
+      playBlockly: null,
+      stopBlockly: null,
+      queryBlockly: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = exportTest(game);
+    const zip = new AdmZip(buffer);
+    const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
+
+    // Non-file columns are preserved verbatim; file columns that escape the
+    // uploads directory keep their original URL instead of being read.
+    expect(manifest.description).toBe('/uploads/../../../../etc/passwd');
+    expect(manifest.icon).toBe('/uploads/../secret.png');
+    expect(zip.getEntries().filter((e) => e.entryName.startsWith('images/'))).toHaveLength(0);
+  });
+
   it('sanitizes game name in filename', () => {
     const game = {
       id: 'sanitize-test',
@@ -319,6 +374,7 @@ describe('exportGame', () => {
       steamGridDbId: null,
       steamAppId: null,
       rawgId: null,
+      igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
       gamedigType: null,
@@ -340,5 +396,37 @@ describe('exportGame', () => {
     const { filename } = exportTest(game);
     expect(filename).not.toMatch(/[ &!@#]/);
     expect(filename).toContain('sanitize-test');
+  });
+});
+
+describe('resolveUploadPath', () => {
+  const dir = path.join(TEST_DIR, 'uploads');
+
+  it('resolves a nested upload path', () => {
+    expect(resolveUploadPath('/uploads/games/icon.png', dir)).toBe(
+      path.join(dir, 'games', 'icon.png'),
+    );
+  });
+
+  it('returns null for URLs outside the /uploads/ prefix', () => {
+    expect(resolveUploadPath('/uploads-evil/secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('/other/secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('https://evil.test/uploads/secret.png', dir)).toBeNull();
+  });
+
+  it('returns null for paths that escape the uploads directory', () => {
+    expect(resolveUploadPath('/uploads/../secret.png', dir)).toBeNull();
+    expect(resolveUploadPath('/uploads/../../etc/passwd', dir)).toBeNull();
+  });
+
+  it('returns null for a sibling directory that shares the uploads prefix', () => {
+    // A bare startsWith(base) check would wrongly accept this; the separator
+    // is what keeps /uploads-evil out.
+    expect(resolveUploadPath('/uploads/../uploads-evil/secret.png', dir)).toBeNull();
+  });
+
+  it('rejects the uploads directory itself (resolved === base)', () => {
+    // Reading the directory would fail with EISDIR; treat it as not-a-file.
+    expect(resolveUploadPath('/uploads/', dir)).toBeNull();
   });
 });

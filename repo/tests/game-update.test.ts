@@ -1,14 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { deleteGame, getGameById, updateGame } from '@/db/games.repository';
+import { getGameById, updateGame } from '@/db/games.repository';
 import { createIngestService } from '@/ingest/ingest.service';
 import { parseManifest } from '@/ingest/manifest';
-import { updateGameNameAndIcon } from '@/modules/games/game-update';
+import { updateGameName } from '@/modules/games/game-update';
 import { InternalError, NotFoundError, ValidationError } from '@/shared/errors';
-import { cleanupIcon } from '@/shared/image-upload';
 import { createTestContext, TestContext, uploadForm } from './helpers/app';
-import { JPG_BYTES, makeGameZip, makeManifest, PNG_BYTES } from './helpers/zip';
+import { makeGameZip, PNG_BYTES } from './helpers/zip';
 
 describe('updateGame repository', () => {
   let ctx: TestContext;
@@ -33,7 +32,6 @@ describe('updateGame repository', () => {
 
     const result = updateGame(ctx.db, id, {
       name: 'Edited',
-      icon: 'images/new.png',
       manifest: '{"id":"game-1"}',
       updatedAt,
     });
@@ -41,7 +39,6 @@ describe('updateGame repository', () => {
     expect(result).toBe(true);
     const after = getGameById(ctx.db, id);
     expect(after?.name).toBe('Edited');
-    expect(after?.icon).toBe('images/new.png');
     expect(after?.manifest).toBe('{"id":"game-1"}');
     expect(after?.updated_at).toBe(updatedAt);
     expect(after?.sha256).toBe(before?.sha256);
@@ -53,7 +50,6 @@ describe('updateGame repository', () => {
   it('returns false for an unknown id', () => {
     const result = updateGame(ctx.db, 'missing', {
       name: 'Edited',
-      icon: null,
       manifest: '{}',
       updatedAt: '2026-02-02T00:00:00.000Z',
     });
@@ -62,7 +58,7 @@ describe('updateGame repository', () => {
   });
 });
 
-describe('updateGameNameAndIcon', () => {
+describe('updateGameName', () => {
   let ctx: TestContext;
   const id = 'game-1';
 
@@ -82,58 +78,49 @@ describe('updateGameNameAndIcon', () => {
     expect(res.status).toBe(201);
   }
 
-  function imageEntries(): string[] {
-    try {
-      return readdirSync(path.join(ctx.config.REPO_IMAGES_DIR, id));
-    } catch {
-      return [];
-    }
-  }
-
   it('rejects an invalid or unknown id', async () => {
-    const invalid = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      'bad.id',
-      { name: 'New Name' },
-    ).catch((err: unknown) => err);
+    const invalid = await updateGameName({ db: ctx.db }, 'bad.id', 'New Name').catch(
+      (err: unknown) => err,
+    );
     expect(invalid).toBeInstanceOf(NotFoundError);
 
-    const unknown = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      'missing',
-      { name: 'New Name' },
-    ).catch((err: unknown) => err);
+    const unknown = await updateGameName({ db: ctx.db }, 'missing', 'New Name').catch(
+      (err: unknown) => err,
+    );
     expect(unknown).toBeInstanceOf(NotFoundError);
   });
 
-  it('rejects an empty update', async () => {
+  it('rejects an empty or overlong name', async () => {
     await seed();
 
-    const missing = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      {},
-    ).catch((err: unknown) => err);
-    expect(missing).toBeInstanceOf(ValidationError);
-    expect((missing as Error).message).toBe('Nothing to update');
+    for (const name of ['', '   ', 'x'.repeat(256)]) {
+      const result = await updateGameName({ db: ctx.db }, id, name).catch(
+        (err: unknown) => err,
+      );
+      expect(result).toBeInstanceOf(ValidationError);
+    }
 
-    const emptyIcon = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      { icon: new Blob([]) },
-    ).catch((err: unknown) => err);
-    expect(emptyIcon).toBeInstanceOf(ValidationError);
-    expect((emptyIcon as Error).message).toBe('Nothing to update');
+    expect(getGameById(ctx.db, id)?.name).toBe('Game One');
+  });
+
+  it('renames the game and advances the manifest updatedAt', async () => {
+    await seed();
+    const before = parseManifest(getGameById(ctx.db, id)?.manifest ?? '');
+
+    const result = await updateGameName({ db: ctx.db }, id, 'Renamed');
+
+    expect(result.row.name).toBe('Renamed');
+    expect(result.manifest.name).toBe('Renamed');
+    expect(getGameById(ctx.db, id)?.name).toBe('Renamed');
+    expect(Date.parse(result.manifest.updatedAt ?? '')).toBeGreaterThan(
+      Date.parse(before.updatedAt ?? ''),
+    );
   });
 
   it('preserves the manifest icon and its file when only the name changes', async () => {
     await seed({ 'icon.png': PNG_BYTES });
 
-    const result = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      { name: 'Renamed' },
-    );
+    const result = await updateGameName({ db: ctx.db }, id, 'Renamed');
 
     expect(result.row.name).toBe('Renamed');
     expect(result.manifest.icon).toBe('images/icon.png');
@@ -141,22 +128,7 @@ describe('updateGameNameAndIcon', () => {
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, id, 'icon.png'))).toBe(true);
   });
 
-  it('preserves the manifest name when only the icon changes', async () => {
-    await seed();
-
-    const result = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      { icon: new Blob([PNG_BYTES], { type: 'image/png' }) },
-    );
-
-    expect(result.row.name).toBe('Game One');
-    expect(result.manifest.name).toBe('Game One');
-    expect(result.manifest.icon).toMatch(/^images\/icon-[A-Za-z0-9_-]+\.png$/);
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, id, String(result.manifest.icon).slice('images/'.length)))).toBe(true);
-  });
-
-  it('rolls back the staged icon when the database write fails', async () => {
+  it('throws InternalError when the database write fails', async () => {
     await seed();
     ctx.db
       .query(
@@ -166,82 +138,13 @@ describe('updateGameNameAndIcon', () => {
       )
       .run();
 
-    const err = await updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      { name: 'Trigger Fail', icon: new Blob([JPG_BYTES], { type: 'image/jpeg' }) },
-    ).catch((e: unknown) => e);
+    const err = await updateGameName({ db: ctx.db }, id, 'Trigger Fail').catch(
+      (e: unknown) => e,
+    );
 
     expect(err).toBeInstanceOf(InternalError);
     expect((err as { code?: string }).code).toBe('INTERNAL_ERROR');
-    expect(imageEntries()).toEqual([]);
     expect(getGameById(ctx.db, id)?.name).toBe('Game One');
-  });
-
-  it('rolls back the staged icon when the row disappears between read and write', async () => {
-    await seed();
-
-    // updateGameNameAndIcon suspends on parsing the icon blob, so deleting the
-    // row here lands between its initial read and its UPDATE.
-    const pending = updateGameNameAndIcon(
-      { config: ctx.config, db: ctx.db },
-      id,
-      { name: 'Renamed', icon: new Blob([PNG_BYTES], { type: 'image/png' }) },
-    );
-    deleteGame(ctx.db, id);
-
-    const err = await pending.catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(NotFoundError);
-    expect(getGameById(ctx.db, id)).toBeUndefined();
-    expect(imageEntries()).toEqual([]);
-  });
-});
-
-describe('cleanupIcon reference check', () => {
-  let ctx: TestContext;
-
-  beforeEach(() => {
-    ctx = createTestContext();
-  });
-
-  afterEach(() => {
-    ctx.cleanup();
-  });
-
-  function writeOldIcon(): string {
-    const dir = path.join(ctx.config.REPO_IMAGES_DIR, 'game-1');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, 'old.png'), PNG_BYTES);
-    return 'images/old.png';
-  }
-
-  it('removes the previous icon when nothing in the manifest references it', async () => {
-    const oldValue = writeOldIcon();
-    const manifest = parseManifest(
-      JSON.stringify(makeManifest({ id: 'game-1', icon: 'images/new.png' })),
-    );
-
-    await cleanupIcon(ctx.config.REPO_IMAGES_DIR, 'game-1', oldValue, manifest);
-
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(false);
-  });
-
-  it('keeps the previous icon referenced by a nested passthrough field', async () => {
-    const oldValue = writeOldIcon();
-    const manifest = parseManifest(
-      JSON.stringify(
-        makeManifest({
-          id: 'game-1',
-          icon: 'images/new.png',
-          gallery: { items: [{ url: oldValue }] },
-          screenshots: [oldValue],
-        }),
-      ),
-    );
-
-    await cleanupIcon(ctx.config.REPO_IMAGES_DIR, 'game-1', oldValue, manifest);
-
-    expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(true);
   });
 });
 

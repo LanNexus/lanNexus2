@@ -64,3 +64,64 @@ export function makeGameZip(
   }
   return makeZip(entries);
 }
+
+/**
+ * A valid lanNexus2 server export manifest with sensible defaults. The id is
+ * an integer, matching what the main server writes.
+ */
+export function makeServerManifest(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id: 1,
+    name: 'Test Server',
+    gameId: 'game-1',
+    game_name: 'Test Game',
+    nameAuto: false,
+    agentId: null,
+    archive: '/uploads/servers/archives/abc.zip',
+    archiveChecksum: null,
+    archive_filename: 'archive/server-archive.zip',
+    executable: null,
+    gamedigType: 'valve',
+    queryPort: 27015,
+    serverPort: 27015,
+    maxPlayers: 24,
+    serverConfig: null,
+    status: 'stopped',
+    installStatus: 'idle',
+    isInstalled: false,
+    pid: null,
+    currentPlayers: null,
+    autoStart: false,
+    install: null,
+    uninstall: null,
+    play: null,
+    stop: null,
+    query: null,
+    installBlockly: null,
+    uninstallBlockly: null,
+    playBlockly: null,
+    stopBlockly: null,
+    queryBlockly: null,
+    configs: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+export function serverManifestJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify(makeServerManifest(overrides), null, 2);
+}
+
+/**
+ * Create a server export zip containing game-server.json plus any extra
+ * entries (e.g. `archive/server-archive.zip`, `configs/server.cfg`).
+ */
+export function makeServerZip(
+  overrides: Record<string, unknown> = {},
+  entries: Record<string, Uint8Array | string> = {},
+): Uint8Array {
+  return makeZip({ 'game-server.json': serverManifestJson(overrides), ...entries });
+}

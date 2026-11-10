@@ -8,7 +8,9 @@ export interface Agent {
   id: number;
   name: string;
   os: string;
+  hostname: string | null;
   ip: string;
+  apiPort: number | null;
   status: AgentStatus;
   version: string | null;
   lastSeen: string | null;
@@ -24,6 +26,17 @@ export interface AgentLog {
   message: string;
   createdAt: string;
 }
+
+/** Payload for `agent:online` and `agent:offline` events. */
+export interface AgentStatusPayload {
+  id: number;
+}
+
+/** Payload for `agent:updated` events. */
+export type AgentUpdatedPayload = Agent;
+
+/** Payload for `agent:log` events. */
+export type AgentLogPayload = AgentLog;
 
 export interface PaginatedAgents {
   items: Agent[];
@@ -52,6 +65,7 @@ export interface CreateAgentPayload {
   name: string;
   os: string;
   ip: string;
+  apiPort?: number | null;
   status?: AgentStatus;
   version?: string | null;
 }

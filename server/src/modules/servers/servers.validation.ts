@@ -1,0 +1,96 @@
+import { z } from 'zod';
+import { hostSchema, queryTuning } from '../query/query.validation';
+
+export const SERVER_STATUSES = ['stopped', 'starting', 'running', 'stopping'] as const;
+export const SERVER_INSTALL_STATUSES = ['idle', 'installing', 'failed'] as const;
+
+// Accepts only local server archive paths (e.g. /uploads/servers/archives/abc.zip)
+const archiveUrlSchema = z.string().regex(/^\/uploads\/servers\/archives\/[a-zA-Z0-9_-]+\.zip$/);
+
+const scriptFields = {
+  install: z.string().max(100_000).optional(),
+  uninstall: z.string().max(100_000).optional(),
+  play: z.string().max(100_000).optional(),
+  stop: z.string().max(100_000).optional(),
+  query: z.string().max(100_000).optional(),
+  installBlockly: z.record(z.unknown()).optional(),
+  uninstallBlockly: z.record(z.unknown()).optional(),
+  playBlockly: z.record(z.unknown()).optional(),
+  stopBlockly: z.record(z.unknown()).optional(),
+  queryBlockly: z.record(z.unknown()).optional(),
+};
+
+export const createServerSchema = z.object({
+  // Optional: a blank name is derived from the linked game ("<Game> Server").
+  name: z.string().max(255).optional(),
+  gameId: z.string().min(1).max(64),
+  agentId: z.coerce.number().int().positive().nullable().optional(),
+  archive: archiveUrlSchema.optional(),
+  archiveChecksum: z.string().max(128).optional(),
+  executable: z.string().min(1).max(255).optional(),
+  gamedigType: z.string().min(1).max(64).optional(),
+  queryPort: z.coerce.number().int().min(1).max(65535).optional(),
+  serverPort: z.coerce.number().int().min(1).max(65535).optional(),
+  maxPlayers: z.coerce.number().int().positive().optional(),
+  serverConfig: z.record(z.unknown()).optional(),
+  status: z.enum(SERVER_STATUSES).optional(),
+  installStatus: z.enum(SERVER_INSTALL_STATUSES).optional(),
+  isInstalled: z.boolean().optional(),
+  pid: z.coerce.number().int().positive().nullable().optional(),
+  currentPlayers: z.coerce.number().int().min(0).optional(),
+  autoStart: z.boolean().optional(),
+  ...scriptFields,
+});
+
+export const updateServerSchema = createServerSchema
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field must be provided',
+  });
+
+export const listServersSchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  perPage: z.coerce.number().int().positive().max(100).optional(),
+  search: z.string().max(255).optional(),
+  gameId: z.string().max(64).optional(),
+  agentId: z.coerce.number().int().positive().optional(),
+  status: z.enum(SERVER_STATUSES).optional(),
+});
+
+// Agents report status only for servers assigned to them; the assignment is
+// never taken from the request body.
+export const installStatusSchema = z.object({
+  isInstalled: z.boolean(),
+  installStatus: z.enum(SERVER_INSTALL_STATUSES).optional(),
+});
+
+export const runStatusSchema = z.object({
+  status: z.enum(SERVER_STATUSES),
+  currentPlayers: z.coerce.number().int().min(0).optional(),
+  maxPlayers: z.coerce.number().int().positive().optional(),
+  pid: z.coerce.number().int().positive().nullable().optional(),
+});
+
+export const heartbeatSchema = z.object({
+  currentPlayers: z.coerce.number().int().min(0).optional(),
+  status: z.enum(SERVER_STATUSES).optional(),
+});
+
+export const serverStatusQuerySchema = z.object({
+  host: hostSchema.optional(),
+  ...queryTuning,
+});
+
+export const uploadConfigSchema = z.object({
+  name: z.string().min(1).max(255).optional(),
+  description: z.string().max(2000).optional(),
+});
+
+export type CreateServerInput = z.infer<typeof createServerSchema>;
+export type UpdateServerInput = z.infer<typeof updateServerSchema>;
+export type ListServersQuery = z.infer<typeof listServersSchema>;
+export type InstallStatusInput = z.infer<typeof installStatusSchema>;
+export type RunStatusInput = z.infer<typeof runStatusSchema>;
+export type HeartbeatInput = z.infer<typeof heartbeatSchema>;
+export type ServerStatusQuery = z.infer<typeof serverStatusQuerySchema>;
+export type UploadConfigInput = z.infer<typeof uploadConfigSchema>;

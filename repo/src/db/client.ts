@@ -13,6 +13,8 @@ export function openDatabase(dbPath: string): Database {
   db.run('PRAGMA journal_mode = WAL;');
   db.run('PRAGMA foreign_keys = ON;');
   db.run('PRAGMA synchronous = NORMAL;');
+  // The CLI scans games and servers concurrently; wait out short write locks.
+  db.run('PRAGMA busy_timeout = 5000;');
   migrate(db);
   return db;
 }

@@ -7,22 +7,35 @@ const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
 
 const UPLOADS_URL_PREFIX = '/uploads/';
 
+/** Game columns that store uploaded files. Other columns are never read from disk. */
+export const GAME_FILE_FIELDS = new Set([
+  'icon',
+  'logo',
+  'headerImage',
+  'imageCard',
+  'heroImage',
+  'archive',
+]);
+
 /**
- * Resolve a stored URL to a local filesystem path.
- * Returns null if the URL is not a local upload path.
+ * Resolve a stored /uploads/ URL to a local filesystem path.
+ * Returns null if the URL is not a local upload path or escapes the uploads
+ * directory (path traversal).
  */
-function urlToLocalPath(url: string, uploadsDir: string): string | null {
-  if (url.startsWith(UPLOADS_URL_PREFIX)) {
-    const relativePath = url.slice(UPLOADS_URL_PREFIX.length);
-    return path.join(uploadsDir, relativePath);
-  }
-  return null;
+export function resolveUploadPath(url: string, uploadsDir: string): string | null {
+  if (!url.startsWith(UPLOADS_URL_PREFIX)) return null;
+  const base = path.resolve(uploadsDir);
+  const resolved = path.resolve(base, url.slice(UPLOADS_URL_PREFIX.length));
+  // Reject the uploads directory itself as well as anything escaping it.
+  if (resolved === base || !resolved.startsWith(base + path.sep)) return null;
+  return resolved;
 }
 
 /**
- * Detect if a field value is a local file path (starts with /uploads/).
+ * Detect if a field is a known file column holding a local upload path.
  */
 function isLocalFileField(key: string, value: unknown): boolean {
+  if (!GAME_FILE_FIELDS.has(key)) return false;
   if (typeof value !== 'string' || !value) return false;
   return value.startsWith(UPLOADS_URL_PREFIX);
 }
@@ -61,7 +74,7 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
   for (const [key, value] of Object.entries(game)) {
     if (isLocalFileField(key, value)) {
       const url = value as string;
-      const localPath = urlToLocalPath(url, uploadsDir);
+      const localPath = resolveUploadPath(url, uploadsDir);
 
       if (localPath && fs.existsSync(localPath)) {
         const ext = path.extname(localPath);

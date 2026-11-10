@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import BlocklyEditor from './BlocklyEditor.vue';
+import type { EditorType, ServerConfig } from '../blocky';
 
 const props = defineProps<{
   /** Install script source */
@@ -19,6 +20,14 @@ const props = defineProps<{
   playBlockly?: Record<string, unknown> | null;
   stopBlockly?: Record<string, unknown> | null;
   queryBlockly?: Record<string, unknown> | null;
+  /** Which toolbox catalog to show */
+  editorType?: EditorType;
+  /** Include the game key variable */
+  includeGameKey?: boolean;
+  /** Downloadable server configs */
+  serverConfigs?: ServerConfig[];
+  /** Show the Custom Vars category */
+  customVars?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -43,7 +52,6 @@ const TABS: ScriptTab[] = [
 ];
 
 const activeTab = ref('install');
-const editorMode = ref<'code' | 'visual'>('code');
 
 // Reactive map of all script values, initialized from props
 const scripts = ref<Record<string, string>>({
@@ -64,11 +72,6 @@ const blocklyState = ref<Record<string, BlocklyState>>({
   query: (props.queryBlockly ?? {}) as BlocklyState,
 });
 
-function updateScript(key: string, value: string) {
-  scripts.value[key] = value;
-  emit('change', { ...scripts.value });
-}
-
 function onBlocklyChange(code: string, state: Record<string, unknown>) {
   scripts.value[activeTab.value] = code;
   blocklyState.value[activeTab.value] = state;
@@ -76,55 +79,59 @@ function onBlocklyChange(code: string, state: Record<string, unknown>) {
   emit('update:blockly', { ...blocklyState.value });
 }
 
+/** Saved workspace state could not be loaded — clear it so the raw script is preserved. */
+function onLoadFailed() {
+  blocklyState.value[activeTab.value] = {};
+  emit('update:blockly', { ...blocklyState.value });
+}
+
 const activeTabMeta = computed(() => TABS.find((t) => t.key === activeTab.value)!);
 
-const activeScript = computed({
-  get: () => scripts.value[activeTab.value] ?? '',
-  set: (val: string) => updateScript(activeTab.value, val),
-});
+const editorRef = ref<InstanceType<typeof BlocklyEditor> | null>(null);
 
-const lineCount = computed(() => {
-  const src = activeScript.value;
-  if (!src) return 0;
-  return src.split('\n').length;
+/**
+ * Flush the active editor's current code/state into the parent. Blockly change
+ * events are asynchronous, so this catches edits made just before a tab switch
+ * or form submit that have not been emitted yet.
+ */
+function flushActiveTab() {
+  const flushed = editorRef.value?.flush();
+  if (!flushed) return;
+  const key = activeTab.value;
+  // Never wipe a raw script with an empty workspace. This happens when a saved
+  // workspace cannot be loaded (e.g. it used blocks that no longer exist).
+  if (!flushed.code && scripts.value[key]) return;
+  const stateChanged = JSON.stringify(blocklyState.value[key]) !== JSON.stringify(flushed.state);
+  const codeChanged = scripts.value[key] !== flushed.code;
+  if (!stateChanged && !codeChanged) return;
+  scripts.value[key] = flushed.code;
+  blocklyState.value[key] = flushed.state;
+  emit('change', { ...scripts.value });
+  emit('update:blockly', { ...blocklyState.value });
+}
+
+// A script saved as raw code has no visual blocks; warn before it is replaced.
+const showCodeOnlyWarning = computed(() => {
+  const key = activeTab.value;
+  return Boolean(scripts.value[key]) && Object.keys(blocklyState.value[key] ?? {}).length === 0;
 });
 
 function handleTabSelect(key: string) {
+  if (key === activeTab.value) return;
+  flushActiveTab();
   activeTab.value = key;
 }
 
-function toggleMode() {
-  editorMode.value = editorMode.value === 'code' ? 'visual' : 'code';
-}
+defineExpose({ flush: flushActiveTab });
 </script>
 
 <template>
   <div class="card bg-base-100 shadow-md">
     <div class="card-body">
-      <div class="flex items-center justify-between">
-        <div>
-          <h2 class="card-title">Run Scripts</h2>
-          <p class="text-sm opacity-60">JavaScript source executed by the Agent to manage the game server lifecycle.</p>
-        </div>
-        <div class="tabs tabs-boxed tabs-sm">
-          <button
-            type="button"
-            class="tab tab-sm"
-            :class="{ 'tab-active': editorMode === 'code' }"
-            @click="editorMode = 'code'"
-          >
-            Code
-          </button>
-          <button
-            type="button"
-            class="tab tab-sm"
-            :class="{ 'tab-active': editorMode === 'visual' }"
-            @click="editorMode = 'visual'"
-          >
-            Visual
-          </button>
-        </div>
-      </div>
+      <h2 class="card-title">Run Scripts</h2>
+      <p class="text-sm opacity-60">
+        Arrange blocks to build each lifecycle script. The generated JavaScript is executed by the Agent on the server.
+      </p>
 
       <!-- Tab navigation -->
       <div class="tabs tabs-boxed mt-4 flex-wrap">
@@ -147,30 +154,24 @@ function toggleMode() {
       <!-- Active tab description -->
       <p class="text-xs opacity-50 mt-3">{{ activeTabMeta.description }}</p>
 
-      <!-- Code editor -->
-      <label v-if="editorMode === 'code'" class="form-control mt-2">
-        <textarea
-          v-model="activeScript"
-          :name="`script-${activeTab}`"
-          :id="`script-${activeTab}`"
-          class="textarea textarea-bordered font-mono text-sm min-h-[200px]"
-          placeholder="// Enter JavaScript source for the Agent..."
-          spellcheck="false"
-        />
-      </label>
-
-      <!-- Blockly visual editor -->
-      <div v-else class="mt-2">
-        <BlocklyEditor
-          :model-value="blocklyState[activeTab] || undefined"
-          @change="onBlocklyChange"
-        />
+      <!-- Code-only scripts have no blocks to edit; warn before replacing. -->
+      <div v-if="showCodeOnlyWarning" class="alert alert-warning text-sm py-2 mt-3">
+        This script was saved as code and has no visual blocks. Adding blocks will replace it.
       </div>
 
-      <!-- Footer info -->
-      <div class="flex justify-between items-center mt-2">
-        <span class="text-xs opacity-50">{{ lineCount }} lines</span>
-        <span class="text-xs opacity-50">{{ activeTab }}.js</span>
+      <!-- Blockly visual editor. Keyed by tab so each script gets its own workspace. -->
+      <div class="mt-2">
+        <BlocklyEditor
+          ref="editorRef"
+          :key="activeTab"
+          :model-value="blocklyState[activeTab] || undefined"
+          :editor-type="editorType"
+          :include-game-key="includeGameKey"
+          :server-configs="serverConfigs"
+          :custom-vars="customVars"
+          @change="onBlocklyChange"
+          @load-failed="onLoadFailed"
+        />
       </div>
     </div>
   </div>

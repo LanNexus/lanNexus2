@@ -1,8 +1,14 @@
 import type { Database } from 'bun:sqlite';
-import { CREATE_GAMES_TABLE, CREATE_INDEXES } from './schema';
+import {
+  CREATE_GAMES_TABLE,
+  CREATE_INDEXES,
+  CREATE_SERVERS_TABLE,
+  CREATE_SERVER_INDEXES,
+} from './schema';
 
 const MIGRATIONS: Array<{ version: number; sql: string[] }> = [
   { version: 1, sql: [CREATE_GAMES_TABLE, ...CREATE_INDEXES] },
+  { version: 2, sql: [CREATE_SERVERS_TABLE, ...CREATE_SERVER_INDEXES] },
 ];
 
 /**

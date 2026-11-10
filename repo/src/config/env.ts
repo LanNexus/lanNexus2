@@ -13,13 +13,37 @@ const optionalNonEmpty = z.preprocess(
   z.string().min(1).optional(),
 );
 
+// Secrets are treated as absent when blank so a stray whitespace value in .env
+// cannot enable (or break) authentication.
+const optionalSecret = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().min(1).max(512).optional(),
+);
+
+const optionalPositiveInt = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.coerce.number().int().positive().optional(),
+);
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
 
   REPO_DB_PATH: z.string().min(1).default('./data/repo.db'),
   REPO_ZIPS_DIR: z.string().min(1).default('./zips'),
   REPO_IMAGES_DIR: z.string().min(1).default('./images'),
+  REPO_SERVER_ZIPS_DIR: z.string().min(1).default('./server-zips'),
   REPO_TMP_DIR: z.string().min(1).default('./tmp'),
+
+  // When set, write endpoints (POST/PATCH/DELETE /games) require
+  // `Authorization: Bearer <token>`. Reads stay public.
+  REPO_AUTH_TOKEN: optionalSecret,
+
+  // Hard limits for uploads and zip extraction. The extraction limits defend
+  // against zip bombs (highly compressed entries that expand without bound).
+  REPO_MAX_UPLOAD_BYTES: optionalPositiveInt.default(2147483648),
+  REPO_ZIP_MAX_ENTRY_BYTES: optionalPositiveInt.default(536870912),
+  REPO_ZIP_MAX_TOTAL_BYTES: optionalPositiveInt.default(2147483648),
+  REPO_ZIP_MAX_ENTRIES: optionalPositiveInt.default(1000),
 
   // Canonical public URL. REPO_PUBLIC_URL is derived from it (port 4000) when
   // it is not set explicitly.
@@ -72,6 +96,7 @@ export function loadConfig(): AppConfig {
     REPO_DB_PATH: resolvePath(data.REPO_DB_PATH),
     REPO_ZIPS_DIR: resolvePath(data.REPO_ZIPS_DIR),
     REPO_IMAGES_DIR: resolvePath(data.REPO_IMAGES_DIR),
+    REPO_SERVER_ZIPS_DIR: resolvePath(data.REPO_SERVER_ZIPS_DIR),
     REPO_TMP_DIR: resolvePath(data.REPO_TMP_DIR),
     REPO_PUBLIC_URL: repoPublicUrl.replace(/\/+$/, ''),
   });

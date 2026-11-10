@@ -7,6 +7,8 @@ import {
   repoGameParamsSchema,
   repoImageParamsSchema,
   listRemoteGamesSchema,
+  listAllRemoteGamesSchema,
+  uploadRepoGameSchema,
 } from './repos.validation';
 
 describe('createRepoSchema', () => {
@@ -155,6 +157,65 @@ describe('createRepoSchema', () => {
     const result = createRepoSchema.safeParse({ name: 'Repo', baseUrl });
     expect(result.success).toBe(false);
   });
+
+  describe('authToken', () => {
+    const base = { name: 'Repo', baseUrl: 'https://example.com' };
+
+    it('accepts a token string', () => {
+      const result = createRepoSchema.safeParse({ ...base, authToken: 'secret-token' });
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.authToken).toBe('secret-token');
+    });
+
+    it('accepts null and an omitted token', () => {
+      const nullResult = createRepoSchema.safeParse({ ...base, authToken: null });
+      expect(nullResult.success).toBe(true);
+      if (!nullResult.success) return;
+      expect(nullResult.data.authToken).toBeNull();
+
+      const omitted = createRepoSchema.safeParse(base);
+      expect(omitted.success).toBe(true);
+      if (!omitted.success) return;
+      expect(omitted.data.authToken).toBeUndefined();
+    });
+
+    it('maps an empty string to null', () => {
+      const result = createRepoSchema.safeParse({ ...base, authToken: '' });
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.authToken).toBeNull();
+    });
+
+    it('rejects non-string tokens', () => {
+      for (const authToken of [123, true, {}, []]) {
+        expect(createRepoSchema.safeParse({ ...base, authToken }).success).toBe(false);
+      }
+    });
+
+    it('rejects tokens longer than 512 characters', () => {
+      const result = createRepoSchema.safeParse({ ...base, authToken: 't'.repeat(513) });
+      expect(result.success).toBe(false);
+    });
+  });
+});
+
+describe('uploadRepoGameSchema', () => {
+  it('accepts a local game UUID', () => {
+    const uuid = '95426a01-2fae-42ae-b76a-98c40f81fa67';
+    const result = uploadRepoGameSchema.safeParse({ gameId: uuid });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.gameId).toBe(uuid);
+  });
+
+  it('rejects missing and malformed game ids', () => {
+    const bad = ['', 'has space', 'has/slash', 'has.dot', 'a'.repeat(65), 'bad@id'];
+    for (const gameId of bad) {
+      expect(uploadRepoGameSchema.safeParse({ gameId }).success).toBe(false);
+    }
+    expect(uploadRepoGameSchema.safeParse({}).success).toBe(false);
+  });
 });
 
 describe('updateRepoSchema', () => {
@@ -188,6 +249,32 @@ describe('updateRepoSchema', () => {
   it('applies the same name rules as createRepoSchema', () => {
     expect(updateRepoSchema.safeParse({ name: '' }).success).toBe(false);
     expect(updateRepoSchema.safeParse({ name: 'n'.repeat(256) }).success).toBe(false);
+  });
+
+  it('maps an empty authToken string to null (clear) and null to null', () => {
+    const blank = updateRepoSchema.safeParse({ authToken: '' });
+    expect(blank.success).toBe(true);
+    if (!blank.success) return;
+    expect(blank.data.authToken).toBeNull();
+
+    const nulled = updateRepoSchema.safeParse({ authToken: null });
+    expect(nulled.success).toBe(true);
+    if (!nulled.success) return;
+    expect(nulled.data.authToken).toBeNull();
+  });
+
+  it('keeps the token unchanged when the field is omitted', () => {
+    const result = updateRepoSchema.safeParse({ name: 'Renamed' });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.authToken).toBeUndefined();
+  });
+
+  it('accepts a replacement token string', () => {
+    const result = updateRepoSchema.safeParse({ authToken: 'new-token' });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.authToken).toBe('new-token');
   });
 });
 
@@ -344,5 +431,44 @@ describe('listRemoteGamesSchema', () => {
     expect(listRemoteGamesSchema.safeParse({ status: 's'.repeat(51) }).success).toBe(false);
     expect(listRemoteGamesSchema.safeParse({ type: 't'.repeat(50) }).success).toBe(true);
     expect(listRemoteGamesSchema.safeParse({ status: 's'.repeat(50) }).success).toBe(true);
+  });
+});
+
+// listAllRemoteGamesSchema is currently an alias of listRemoteGamesSchema, so it
+// accepts the same query shape. These tests mirror the per-repo schema tests.
+describe('listAllRemoteGamesSchema', () => {
+  it('accepts an empty query', () => {
+    expect(listAllRemoteGamesSchema.safeParse({}).success).toBe(true);
+  });
+
+  it('coerces pagination and passes filters through', () => {
+    const result = listAllRemoteGamesSchema.safeParse({
+      page: '2',
+      perPage: '50',
+      search: 'rpg',
+      type: 'fps',
+      status: 'Published',
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.page).toBe(2);
+    expect(result.data.perPage).toBe(50);
+    expect(result.data.search).toBe('rpg');
+    expect(result.data.type).toBe('fps');
+    expect(result.data.status).toBe('Published');
+  });
+
+  it('rejects invalid pagination values', () => {
+    expect(listAllRemoteGamesSchema.safeParse({ page: 'abc' }).success).toBe(false);
+    expect(listAllRemoteGamesSchema.safeParse({ page: '0' }).success).toBe(false);
+    expect(listAllRemoteGamesSchema.safeParse({ perPage: '101' }).success).toBe(false);
+  });
+
+  it('limits filter strings', () => {
+    expect(listAllRemoteGamesSchema.safeParse({ search: 's'.repeat(256) }).success).toBe(false);
+    expect(listAllRemoteGamesSchema.safeParse({ type: 't'.repeat(51) }).success).toBe(false);
+    expect(listAllRemoteGamesSchema.safeParse({ status: 's'.repeat(51) }).success).toBe(false);
+    expect(listAllRemoteGamesSchema.safeParse({ type: 't'.repeat(50) }).success).toBe(true);
+    expect(listAllRemoteGamesSchema.safeParse({ status: 's'.repeat(50) }).success).toBe(true);
   });
 });

@@ -81,11 +81,6 @@ export function countAll(db: Database): number {
   return row?.total ?? 0;
 }
 
-/** All games ordered deterministically. Used by the admin home page. */
-export function listAllGames(db: Database): GameRow[] {
-  return db.query('SELECT * FROM games ORDER BY name ASC, updated_at DESC, id ASC').all() as GameRow[];
-}
-
 export interface UpsertGameInput {
   id: string;
   name: string;
@@ -175,21 +170,19 @@ export function upsertGame(db: Database, input: UpsertGameInput): void {
 
 export interface UpdateGameData {
   name: string;
-  icon: string | null;
   manifest: string;
   updatedAt: string;
 }
 
 /**
- * Apply a manual metadata edit. Only the fields a user can change are written;
- * ingest-derived values (sha256, size, timestamps) stay untouched.
+ * Apply a manual metadata edit. Only the name and stored manifest are written;
+ * ingest-derived values (icon, sha256, size, timestamps) stay untouched.
  */
 export function updateGame(db: Database, id: string, data: UpdateGameData): boolean {
   const result = db
     .query(
       `UPDATE games
          SET name = @name,
-             icon = @icon,
              manifest = @manifest,
              updated_at = @updatedAt
        WHERE id = @id`,
@@ -197,7 +190,6 @@ export function updateGame(db: Database, id: string, data: UpdateGameData): bool
     .run({
       '@id': id,
       '@name': data.name,
-      '@icon': data.icon,
       '@manifest': data.manifest,
       '@updatedAt': data.updatedAt,
     });

@@ -29,6 +29,7 @@ import {
   Server,
   HardDriveDownload,
   Shield,
+  CodeXml,
 } from 'lucide-vue-next';
 import HomeView from '../views/HomeView.vue';
 
@@ -62,14 +63,17 @@ export interface NavItem {
 
 /**
  * Admin pages, shown as children of the single "Admin" navbar dropdown.
- * Kept here (rather than scattered in navItems) so the four admin routes stay
+ * Kept here (rather than scattered in navItems) so the admin routes stay
  * grouped in one place while remaining real routes via recursive flattening.
  */
 const adminPages: NavItem[] = [
   { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', nav: false, icon: HardDriveDownload, admin: true },
+  { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', nav: false, icon: HardDriveDownload, admin: true },
   { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', nav: false, icon: Server, admin: true },
+  { path: '/servers', name: 'servers', component: () => import('../views/ServersView.vue'), label: 'Servers', nav: false, icon: Server, admin: true },
   { path: '/users', name: 'admin', component: () => import('../views/AdminView.vue'), label: 'Users', nav: false, icon: Users, admin: true },
   { path: '/ws-events', name: 'admin-ws-events', component: () => import('../views/AdminWsEventsView.vue'), label: 'WS Events', nav: false, icon: Radio, admin: true },
+  { path: '/api-reference', name: 'admin-api-reference', component: () => import('../views/AdminApiReferenceView.vue'), label: 'API Reference', nav: false, icon: CodeXml, admin: true },
 ];
 
 export const navItems: NavItem[] = [
@@ -92,9 +96,13 @@ export const navItems: NavItem[] = [
   { path: '/repos/new', name: 'repo-create', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Plus },
   { path: '/repos/:id/edit', name: 'repo-edit', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Pencil },
   { path: '/repos/:id/games', name: 'repo-games', component: () => import('../views/RepoGamesView.vue'), label: '', nav: false, icon: Eye },
+  { path: '/repos/:id/servers', name: 'repo-servers', component: () => import('../views/RepoServersView.vue'), label: '', nav: false, icon: Server },
   { path: '/agents/new', name: 'agent-create', component: () => import('../views/AgentFormView.vue'), label: '', nav: false, icon: Plus },
   { path: '/agents/:id/edit', name: 'agent-edit', component: () => import('../views/AgentFormView.vue'), label: '', nav: false, icon: Pencil },
   { path: '/agents/:id', name: 'agent-detail', component: () => import('../views/AgentDetailView.vue'), label: '', nav: false, icon: Eye },
+  { path: '/servers/new', name: 'server-create', component: () => import('../views/ServerFormView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/servers/:id/edit', name: 'server-edit', component: () => import('../views/ServerFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/servers/:id', name: 'server-detail', component: () => import('../views/ServerDetailView.vue'), label: '', nav: false, icon: Eye },
   { path: '/accounts', name: 'accounts', component: () => import('../views/AccountView.vue'), label: 'Account', nav: false, icon: CircleUser },
   { path: '/users/new', name: 'admin-user-create', component: () => import('../views/AdminCreateUserView.vue'), label: '', nav: false, icon: UserPlus },
   { path: '/users/:id/edit', name: 'admin-user-edit', component: () => import('../views/AdminEditUserView.vue'), label: '', nav: false, icon: Pencil },

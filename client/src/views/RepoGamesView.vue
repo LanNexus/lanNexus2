@@ -2,9 +2,11 @@
 import { onMounted, onUnmounted, ref, computed, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { HardDriveDownload, X } from 'lucide-vue-next';
+import { Check, HardDriveDownload, Trash2, Upload, X } from 'lucide-vue-next';
 import { useReposStore } from '../stores/repos';
 import { useAuthStore } from '../stores/auth';
+import { listGames } from '../api/games';
+import type { Game } from '../api/games';
 import type { RemoteGameSummary } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
@@ -15,7 +17,7 @@ const route = useRoute();
 const store = useReposStore();
 const auth = useAuthStore();
 
-const { current: repo, remoteGames, remoteMeta, remoteLoading, healthMap, importingIds } =
+const { current: repo, remoteGames, remoteMeta, remoteLoading, healthMap } =
   storeToRefs(store);
 
 const repoId = computed(() => Number(route.params.id));
@@ -27,15 +29,35 @@ const repoLoading = ref(false);
 const repoError = ref('');
 const remoteError = ref('');
 const importError = ref('');
+const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
+
+// Write access is gated on the repo having a stored upload token.
+const canWrite = computed(() => Boolean(repo.value?.hasAuthToken));
 
 // Details modal state
 const showDetails = ref(false);
 const detailsLoading = ref(false);
 const selectedGame = ref<RemoteGameSummary | null>(null);
 
+// Upload modal state. Local games are fetched directly from the API (not the
+// global games store) so this search never leaks into the Games page.
+const showUpload = ref(false);
+const uploadSearch = ref('');
+const uploadGames = ref<Game[]>([]);
+const uploadLoading = ref(false);
+const selectedLocalGame = ref<Game | null>(null);
+const uploadError = ref('');
+
+// Remove confirmation state
+const showRemove = ref(false);
+const removingGame = ref<RemoteGameSummary | null>(null);
+const removeError = ref('');
+
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let uploadRequestId = 0;
 
 async function loadRemoteGames() {
   remoteError.value = '';
@@ -69,6 +91,7 @@ function onSearchInput() {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     currentPage.value = 1;
+    successMessage.value = '';
     store.setRemoteSearch(searchInput.value.trim());
     loadRemoteGames();
   }, 300);
@@ -76,6 +99,7 @@ function onSearchInput() {
 
 function handlePageChange(page: number) {
   currentPage.value = page;
+  successMessage.value = '';
   loadRemoteGames();
 }
 
@@ -119,6 +143,104 @@ async function importSelected(game: RemoteGameSummary) {
   }
 }
 
+// ── Upload flow ───────────────────────────────────────────────────────────
+
+async function loadLocalGames() {
+  // Ignore responses from superseded requests (rapid typing in the search box).
+  const requestId = ++uploadRequestId;
+  uploadLoading.value = true;
+  try {
+    const result = await listGames({
+      search: uploadSearch.value.trim() || undefined,
+      page: 1,
+      perPage: 100,
+    });
+    if (requestId !== uploadRequestId) return;
+    uploadGames.value = result.items;
+  } catch {
+    if (requestId === uploadRequestId) uploadGames.value = [];
+  } finally {
+    if (requestId === uploadRequestId) uploadLoading.value = false;
+  }
+}
+
+function onUploadSearchInput() {
+  if (uploadDebounceTimer) clearTimeout(uploadDebounceTimer);
+  uploadDebounceTimer = setTimeout(() => {
+    void loadLocalGames();
+  }, 300);
+}
+
+function openUpload() {
+  uploadSearch.value = '';
+  uploadError.value = '';
+  selectedLocalGame.value = null;
+  uploadGames.value = [];
+  showUpload.value = true;
+  void loadLocalGames();
+}
+
+function closeUpload() {
+  showUpload.value = false;
+  selectedLocalGame.value = null;
+  uploadError.value = '';
+  uploadSearch.value = '';
+  // Invalidate any in-flight search response so it cannot repopulate the list
+  // after the modal closes.
+  uploadRequestId += 1;
+  if (uploadDebounceTimer) clearTimeout(uploadDebounceTimer);
+}
+
+async function confirmUpload() {
+  const game = selectedLocalGame.value;
+  if (!game || store.isUploading(repoId.value, game.id)) return;
+  uploadError.value = '';
+  try {
+    await store.uploadGameToRepo(repoId.value, game.id);
+    closeUpload();
+    successMessage.value = `"${game.name}" was uploaded to the repository.`;
+    // New uploads sort to the top of the remote list, so return to page 1.
+    currentPage.value = 1;
+    await loadRemoteGames();
+  } catch (e: any) {
+    uploadError.value =
+      e?.response?.data?.message || 'Failed to upload game to the repository.';
+  }
+}
+
+// ── Remove flow ───────────────────────────────────────────────────────────
+
+function askRemove(game: RemoteGameSummary) {
+  removingGame.value = game;
+  removeError.value = '';
+  showRemove.value = true;
+}
+
+function closeRemove() {
+  showRemove.value = false;
+  removingGame.value = null;
+  removeError.value = '';
+}
+
+async function confirmRemove() {
+  const game = removingGame.value;
+  if (!game) return;
+  removeError.value = '';
+  try {
+    await store.removeGameFromRepo(repoId.value, game.id);
+    closeRemove();
+    successMessage.value = `"${game.name}" was removed from the repository.`;
+    // Removing the only game on a page would leave the user on an empty page.
+    if (remoteGames.value.length === 1 && currentPage.value > 1) {
+      currentPage.value -= 1;
+    }
+    await loadRemoteGames();
+  } catch (e: any) {
+    removeError.value =
+      e?.response?.data?.message || 'Failed to remove game from the repository.';
+  }
+}
+
 onMounted(() => {
   if (auth.user?.role !== 'admin') {
     router.replace('/');
@@ -140,13 +262,17 @@ watch(
     currentPage.value = 1;
     searchInput.value = '';
     store.setRemoteSearch('');
+    successMessage.value = '';
     closeDetails();
+    closeUpload();
+    closeRemove();
     await loadRepo();
   },
 );
 
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
+  if (uploadDebounceTimer) clearTimeout(uploadDebounceTimer);
 });
 </script>
 
@@ -169,6 +295,11 @@ onUnmounted(() => {
 
     <template #actions>
       <router-link to="/repos" class="btn btn-sm btn-ghost">Repositories</router-link>
+      <router-link :to="`/repos/${repoId}/servers`" class="btn btn-sm btn-ghost">Servers</router-link>
+      <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload">
+        <Upload :size="16" />
+        Upload Game
+      </button>
     </template>
 
     <!-- Repository load failure -->
@@ -183,7 +314,21 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="importError" class="alert alert-error text-sm py-2 mb-4">{{ importError }}</div>
+      <div v-if="importError && !showDetails" class="alert alert-error text-sm py-2 mb-4">
+        {{ importError }}
+      </div>
+      <div v-if="successMessage" class="alert alert-success text-sm py-2 mb-4">
+        {{ successMessage }}
+      </div>
+
+      <!-- Write access requires a stored upload token -->
+      <div v-if="!canWrite" class="alert alert-info text-sm py-2 mb-4">
+        This repository has no upload token configured.
+        <router-link :to="`/repos/${repoId}/edit`" class="link link-hover font-medium">
+          Edit the repository
+        </router-link>
+        to upload or remove games.
+      </div>
 
       <!-- Filters -->
       <div class="flex flex-wrap gap-2 mb-4">
@@ -234,11 +379,20 @@ onUnmounted(() => {
               <button class="btn btn-sm btn-ghost flex-1" @click="openDetails(game)">Details</button>
               <button
                 class="btn btn-sm btn-primary flex-1"
-                :disabled="importingIds.includes(game.id)"
+                :disabled="store.isImporting(repoId, game.id)"
                 @click="importSelected(game)"
               >
-                <span v-if="importingIds.includes(game.id)" class="loading loading-spinner loading-xs"></span>
+                <span v-if="store.isImporting(repoId, game.id)" class="loading loading-spinner loading-xs"></span>
                 Import
+              </button>
+              <button
+                v-if="canWrite"
+                class="btn btn-sm btn-ghost btn-square text-error"
+                :disabled="store.isRemoving(repoId, game.id)"
+                aria-label="Remove from repository"
+                @click="askRemove(game)"
+              >
+                <Trash2 :size="16" />
               </button>
             </div>
           </div>
@@ -328,15 +482,120 @@ onUnmounted(() => {
         </div>
       </template>
 
+      <div v-if="importError" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
+
       <div class="modal-action">
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="importingIds.includes(selectedGame.id)"
+          :disabled="detailsLoading || store.isImporting(repoId, selectedGame.id)"
           @click="importSelected(selectedGame)"
         >
-          <span v-if="importingIds.includes(selectedGame.id)" class="loading loading-spinner loading-xs"></span>
+          <span v-if="store.isImporting(repoId, selectedGame.id)" class="loading loading-spinner loading-xs"></span>
           Import
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Upload game modal -->
+  <div v-if="showUpload" class="modal modal-open" @click.self="closeUpload">
+    <div class="modal-box max-w-xl">
+      <div class="flex items-start justify-between gap-4">
+        <h3 class="font-bold text-lg">Upload Game</h3>
+        <button class="btn btn-sm btn-ghost btn-square" aria-label="Close upload" @click="closeUpload">
+          <X :size="16" />
+        </button>
+      </div>
+      <p class="text-sm opacity-70 mt-1">
+        Choose a game from your local library to upload to this repository.
+      </p>
+
+      <input
+        v-model="uploadSearch"
+        type="text"
+        placeholder="Search local games..."
+        class="input input-bordered input-sm w-full mt-4"
+        @input="onUploadSearchInput"
+      />
+
+      <div v-if="uploadError" class="alert alert-error text-sm py-2 mt-3">{{ uploadError }}</div>
+
+      <div class="mt-3 max-h-80 overflow-y-auto flex flex-col gap-1 pr-1">
+        <div v-if="uploadLoading" class="flex justify-center py-8">
+          <span class="loading loading-spinner loading-md"></span>
+        </div>
+
+        <template v-else-if="uploadGames.length > 0">
+          <button
+            v-for="game in uploadGames"
+            :key="game.id"
+            type="button"
+            class="flex items-center gap-3 px-3 py-2 rounded-lg border text-sm text-left transition-colors"
+            :class="
+              selectedLocalGame?.id === game.id
+                ? 'border-primary bg-primary/10'
+                : 'border-base-300 hover:bg-base-200'
+            "
+            @click="selectedLocalGame = game"
+          >
+            <span class="flex-1 min-w-0">
+              <span class="block font-medium truncate">{{ game.name }}</span>
+              <span class="block text-xs opacity-60">
+                {{ game.type || 'Other' }} · {{ game.status || 'Unknown' }}
+              </span>
+            </span>
+            <Check
+              v-if="selectedLocalGame?.id === game.id"
+              :size="16"
+              class="text-primary flex-shrink-0"
+            />
+          </button>
+        </template>
+
+        <p v-else class="text-sm opacity-50 text-center py-6">No local games found.</p>
+      </div>
+
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" @click="closeUpload">Cancel</button>
+        <button
+          class="btn btn-primary btn-sm"
+          :disabled="!selectedLocalGame || store.isUploading(repoId, selectedLocalGame?.id || '')"
+          @click="confirmUpload"
+        >
+          <span
+            v-if="selectedLocalGame && store.isUploading(repoId, selectedLocalGame.id)"
+            class="loading loading-spinner loading-xs"
+          ></span>
+          Upload
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remove game confirmation modal -->
+  <div v-if="showRemove && removingGame" class="modal modal-open" @click.self="closeRemove">
+    <div class="modal-box max-w-md">
+      <h3 class="font-bold text-lg">Remove Game</h3>
+      <p class="text-sm opacity-80 mt-2">
+        Remove <span class="font-medium">{{ removingGame.name }}</span> from this repository?
+        Its archive and images will be deleted from the repository and cannot be recovered.
+      </p>
+
+      <div v-if="removeError" class="alert alert-error text-sm py-2 mt-3">{{ removeError }}</div>
+
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" @click="closeRemove">Cancel</button>
+        <button
+          class="btn btn-error btn-sm"
+          :disabled="store.isRemoving(repoId, removingGame.id)"
+          @click="confirmRemove"
+        >
+          <span
+            v-if="store.isRemoving(repoId, removingGame.id)"
+            class="loading loading-spinner loading-xs"
+          ></span>
+          Remove
         </button>
       </div>
     </div>

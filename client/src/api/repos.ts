@@ -1,10 +1,13 @@
 import { api } from './axios';
 import type { Game } from './games';
+import type { Server } from './servers';
 
 export interface Repo {
   id: number;
   name: string;
   baseUrl: string;
+  /** Whether a write token is stored for this repo. The token itself is never sent to the client. */
+  hasAuthToken: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -30,11 +33,15 @@ export interface ListReposParams {
 export interface CreateRepoPayload {
   name: string;
   baseUrl: string;
+  /** Write token the server presents to the repo for uploads/removes. */
+  authToken?: string | null;
 }
 
 export interface UpdateRepoPayload {
   name?: string;
   baseUrl?: string;
+  /** Omit to keep the stored token, null to clear it. */
+  authToken?: string | null;
 }
 
 export interface RepoHealth {
@@ -81,8 +88,86 @@ export interface ListRemoteGamesParams {
   status?: string;
 }
 
+/** A remote game enriched with the repository it came from. */
+export interface AggregatedRemoteGame extends RemoteGameSummary {
+  repoId: number;
+  repoName: string;
+}
+
+export interface RepoFetchStatus {
+  repoId: number;
+  name: string;
+  ok: boolean;
+  count: number;
+  error?: string;
+  truncated?: boolean;
+}
+
+export interface PaginatedAllRemoteGames {
+  items: AggregatedRemoteGame[];
+  meta: PaginationMeta;
+  repos: RepoFetchStatus[];
+  truncated?: boolean;
+}
+
+export interface ListAllRemoteGamesParams {
+  page?: number;
+  perPage?: number;
+  search?: string;
+  type?: string;
+  status?: string;
+}
+
 // Remote game detail may carry extra metadata beyond the summary fields.
 export type RemoteGameDetail = RemoteGameSummary & Record<string, unknown>;
+
+export interface RemoteServerSummary {
+  id: string;
+  name: string;
+  gameId: string | null;
+  gameName: string | null;
+  gamedigType: string | null;
+  status: string | null;
+  downloadUrl: string;
+  size: number;
+  sha256: string;
+  updatedAt: string;
+}
+
+export interface PaginatedRemoteServers {
+  items: RemoteServerSummary[];
+  meta: PaginationMeta;
+}
+
+export interface ListRemoteServersParams {
+  page?: number;
+  perPage?: number;
+  search?: string;
+  gameId?: string;
+}
+
+export interface RemoteServerConfig {
+  name: string;
+  description?: string | null;
+  filename: string;
+  size?: number | null;
+}
+
+// Remote server detail: the exported manifest (passthrough) plus download
+// metadata. The manifest carries the full server record, so runtime fields
+// such as status/installStatus and the configs array are available here.
+export type RemoteServerDetail = RemoteServerSummary & {
+  game_name?: string | null;
+  executable?: string | null;
+  gamedigType?: string | null;
+  status?: string | null;
+  installStatus?: string | null;
+  queryPort?: number | null;
+  serverPort?: number | null;
+  maxPlayers?: number | null;
+  configs?: RemoteServerConfig[];
+  [key: string]: unknown;
+};
 
 export async function listRepos(params?: ListReposParams) {
   const { data } = await api.get<PaginatedRepos>('/repos', { params });
@@ -118,6 +203,11 @@ export async function listRemoteGames(repoId: number, params?: ListRemoteGamesPa
   return data;
 }
 
+export async function listAllRemoteGames(params?: ListAllRemoteGamesParams) {
+  const { data } = await api.get<PaginatedAllRemoteGames>('/repos/games', { params });
+  return data;
+}
+
 export async function getRemoteGame(repoId: number, gameId: string) {
   const { data } = await api.get<RemoteGameDetail>(`/repos/${repoId}/games/${gameId}`);
   return data;
@@ -126,4 +216,44 @@ export async function getRemoteGame(repoId: number, gameId: string) {
 export async function importRemoteGame(repoId: number, gameId: string) {
   const { data } = await api.post<Game>(`/repos/${repoId}/games/${gameId}/import`);
   return data;
+}
+
+/** Upload one of the local library's games to a registered repository. */
+export async function uploadGameToRepo(repoId: number, gameId: string) {
+  const { data } = await api.post<RemoteGameDetail>(`/repos/${repoId}/games/upload`, { gameId });
+  return data;
+}
+
+/** Remove a game from a registered repository. */
+export async function removeGameFromRepo(repoId: number, gameId: string) {
+  await api.delete(`/repos/${repoId}/games/${gameId}`);
+}
+
+export async function listRemoteServers(repoId: number, params?: ListRemoteServersParams) {
+  const { data } = await api.get<PaginatedRemoteServers>(`/repos/${repoId}/servers`, { params });
+  return data;
+}
+
+export async function getRemoteServer(repoId: number, serverId: string) {
+  const { data } = await api.get<RemoteServerDetail>(`/repos/${repoId}/servers/${serverId}`);
+  return data;
+}
+
+/** Import a remote server as a full local copy. */
+export async function importRemoteServer(repoId: number, serverId: string) {
+  const { data } = await api.post<Server>(`/repos/${repoId}/servers/${serverId}/import`);
+  return data;
+}
+
+/** Upload one of the local library's servers to a registered repository. */
+export async function uploadServerToRepo(repoId: number, serverId: string) {
+  const { data } = await api.post<RemoteServerDetail>(`/repos/${repoId}/servers/upload`, {
+    serverId,
+  });
+  return data;
+}
+
+/** Remove a server from a registered repository. */
+export async function removeServerFromRepo(repoId: number, serverId: string) {
+  await api.delete(`/repos/${repoId}/servers/${serverId}`);
 }

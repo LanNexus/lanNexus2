@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import {
   createAgentSchema,
   updateAgentSchema,
+  registerAgentSchema,
   listAgentsSchema,
   createAgentLogSchema,
   listAgentLogsSchema,
@@ -281,6 +282,112 @@ describe('listAgentLogsSchema', () => {
 
     const invalid = listAgentLogsSchema.safeParse({ level: 'fatal' });
     expect(invalid.success).toBe(false);
+  });
+});
+
+describe('registerAgentSchema', () => {
+  it('accepts a valid payload with required fields', () => {
+    const result = registerAgentSchema.safeParse({
+      name: 'Living Room PC',
+      os: 'windows',
+      ip: '192.168.1.50',
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts optional hostname, apiPort, and version', () => {
+    const result = registerAgentSchema.safeParse({
+      name: 'Living Room PC',
+      os: 'windows',
+      hostname: 'living-room',
+      ip: '192.168.1.50',
+      apiPort: 3001,
+      version: '1.0.0',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.hostname).toBe('living-room');
+      expect(result.data.apiPort).toBe(3001);
+      expect(result.data.version).toBe('1.0.0');
+    }
+  });
+
+  it('accepts an IPv4 address', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', ip: '10.0.0.5' });
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts an IPv6 address', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', ip: '2001:db8::1' });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects a hostname', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', ip: 'agent.local' });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an empty ip string', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', ip: '' });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an invalid ip address', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', ip: '999.999.999.999' });
+    expect(result.success).toBe(false);
+  });
+
+  it('requires name', () => {
+    const result = registerAgentSchema.safeParse({ os: 'linux', ip: '192.168.1.1' });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an empty name', () => {
+    const result = registerAgentSchema.safeParse({ name: '', os: 'linux', ip: '192.168.1.1' });
+    expect(result.success).toBe(false);
+  });
+
+  it('requires os', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', ip: '192.168.1.1' });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an empty os', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: '', ip: '192.168.1.1' });
+    expect(result.success).toBe(false);
+  });
+
+  it('coerces a string apiPort to a number', () => {
+    const result = registerAgentSchema.safeParse({
+      name: 'Agent',
+      os: 'linux',
+      ip: '192.168.1.1',
+      apiPort: '3001',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.apiPort).toBe(3001);
+    }
+  });
+
+  it('accepts apiPort 1 and 65535', () => {
+    expect(registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', apiPort: 1 }).success).toBe(true);
+    expect(registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', apiPort: 65535 }).success).toBe(true);
+  });
+
+  it('rejects apiPort below 1', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', apiPort: 0 });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects apiPort above 65535', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', apiPort: 65536 });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects a non-integer apiPort', () => {
+    const result = registerAgentSchema.safeParse({ name: 'Agent', os: 'linux', apiPort: 3001.5 });
+    expect(result.success).toBe(false);
   });
 });
 

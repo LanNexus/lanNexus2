@@ -1,23 +1,24 @@
 # lanNexus2
 
-A LAN game launcher: a central hub that organizes games, manages players, and runs the event. The project is made up of three services:
+A LAN game launcher: a central hub that organizes games, manages players, runs the event, and manages dedicated game servers across agents. The project is made up of the following services:
 
 | Service | Directory | Stack | Default URL |
 |---|---|---|---|
 | **API** | `server/` | Bun + Express + Drizzle ORM + SQLite | `http://localhost:3000` |
 | **Web client** | `client/` | Vue 3 + Pinia + Vite + TypeScript | `http://localhost:5173` |
 | **Game repo** | `repo/` | Bun + Hono + SQLite | `http://localhost:4000` |
+| **Agent** | `agent/` | Bun | agent HTTP API on `http://localhost:3001` |
 
 Everything runs as plain processes on the host. There is no Docker, database server, or container orchestration to set up.
 
 ## Prerequisites
 
-- [Bun](https://bun.com) 1.x (required by `server/` and `repo/`)
+- [Bun](https://bun.com) 1.x (required by `server/`, `repo/`, and `agent/`)
 - Node.js 18+ and npm (required by `client/`)
 
 ## Quick start
 
-Open three terminals.
+Open a terminal per service.
 
 **1. API** (`server/`)
 
@@ -52,7 +53,17 @@ bun install
 bun run dev
 ```
 
-Serves the repo API on `http://localhost:4000`, plus a browser upload page at `/upload` and an admin console at `/`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` so archives already on disk are indexed immediately. See `repo/README.md` for details.
+Serves the repo API on `http://localhost:4000` under `/games` and `/servers`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` and `REPO_SERVER_ZIPS_DIR` so archives already on disk are indexed immediately. Set `REPO_AUTH_TOKEN` in `repo/.env` to require a bearer token on write endpoints; reads stay public. Admins can upload local games and servers to a registered repository and remove them from the client's repository pages. See `repo/README.md` for details.
+
+**4. Agent** (`agent/`, optional, run on each game host)
+
+```bash
+cd agent
+bun install
+bun run dev -- --server http://localhost:3000 --name "Living Room PC"
+```
+
+The agent registers itself with the API, streams logs and host info over a WebSocket, and serves the lifecycle HTTP API the central server calls for game-server installs and start/stop triggers. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. See `agent/README.md` for details.
 
 ## Database
 
@@ -206,5 +217,7 @@ Allow inbound UDP `50000` and TCP `3000` (or your configured API port) on the se
 | `bun test` | Run tests |
 
 `repo/package.json`: `bun run dev`, `bun run start`, `bun run scan`, `bun run typecheck`, `bun test`.
+
+`agent/package.json`: `bun run dev`, `bun run start`, `bun run typecheck`, `bun test`.
 
 `client/package.json`: standard Vite scripts (`npm run dev`, `npm run build`, `npm run preview`).

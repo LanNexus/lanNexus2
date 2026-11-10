@@ -2,9 +2,8 @@ import { z } from 'zod';
 import type { NewGame } from '../../../db/schema';
 
 const imageFieldSchema = z.string().max(2000).nullable().optional();
-// MySQL TEXT holds 65,535 bytes; at 4 bytes per utf8mb4 character that caps
-// out near 16,383 characters. Stay safely below it so a valid manifest never
-// fails at insert time with "Data too long for column".
+// Keep text fields well below SQLite's practical limits so a valid manifest
+// never fails at insert time with "string or blob too big".
 const textFieldSchema = z.string().max(16_000).nullable().optional();
 const scriptFieldSchema = textFieldSchema;
 
@@ -30,6 +29,7 @@ export const repoManifestSchema = z
     executables: z.array(z.string().max(255)).nullable().optional(),
     steamAppId: z.string().max(50).nullable().optional(),
     rawgId: z.string().max(50).nullable().optional(),
+    igdbId: z.string().max(50).nullable().optional(),
     steamGridDbId: z.string().max(50).nullable().optional(),
     archive: z.string().max(2000).nullable().optional(),
     gamedigType: z.string().max(64).nullable().optional(),
@@ -87,6 +87,7 @@ export function buildGameInsert(
     archive: manifest.archive ? (extracted.archives.get(manifest.archive) ?? null) : null,
     steamAppId: manifest.steamAppId ?? null,
     rawgId: manifest.rawgId ?? null,
+    igdbId: manifest.igdbId ?? null,
     steamGridDbId: manifest.steamGridDbId ?? null,
     gamedigType: manifest.gamedigType ?? null,
     queryPort: manifest.queryPort ?? null,

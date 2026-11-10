@@ -1,4 +1,5 @@
 import { describe, it, expect, mock, afterEach } from 'bun:test';
+import * as realEnvModule from '../../config/env';
 
 // Mock the arctic library before importing our module
 const mockCreateAuthorizationURL = mock(() => new URL('https://discord.com/oauth2/authorize?test=1'));
@@ -14,7 +15,9 @@ mock.module('arctic', () => {
   };
 });
 
-// Mock config to provide Discord credentials
+// Mock config to provide Discord credentials. The real module's exports are
+// spread back in because mock.module is process-global in Bun: a partial mock
+// would drop APP_ROOT and every other env field for test files that run later.
 const mockEnv = {
   DISCORD_CLIENT_ID: 'test-client-id',
   DISCORD_CLIENT_SECRET: 'test-client-secret',
@@ -23,7 +26,8 @@ const mockEnv = {
 
 mock.module('../../config/env', () => {
   return {
-    env: mockEnv,
+    ...realEnvModule,
+    env: { ...realEnvModule.env, ...mockEnv },
     discordOAuthEnabled: true,
   };
 });

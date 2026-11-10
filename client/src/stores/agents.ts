@@ -6,12 +6,16 @@ import type {
   AgentLog,
   AgentStatus,
   AgentLogLevel,
+  AgentStatusPayload,
+  AgentUpdatedPayload,
+  AgentLogPayload,
   ListAgentsParams,
   ListAgentLogsParams,
   CreateAgentPayload,
   UpdateAgentPayload,
   CreateAgentLogPayload,
 } from '../api/agents';
+import { wsService } from '../services/websocket';
 
 export const useAgentsStore = defineStore('agents', () => {
   // State
@@ -27,11 +31,80 @@ export const useAgentsStore = defineStore('agents', () => {
   const logsMeta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
   const logsLoading = ref(false);
   const logsLevel = ref<AgentLogLevel | ''>('');
+  const logsAgentId = ref<number | null>(null);
 
   // Getters
   const hasAgents = computed(() => agents.value.length > 0);
   const totalPages = computed(() => meta.value.totalPages);
   const totalLogPages = computed(() => logsMeta.value.totalPages);
+
+  // ── WebSocket subscriptions ───────────────────────────────────────────
+  // Live agent status, updates, and logs. Views subscribe on mount and
+  // unsubscribe on unmount so handlers are only active while visible.
+  const wsOn = wsService.on.bind(wsService);
+  const wsOff = wsService.off.bind(wsService);
+  let agentEventHandlers: { event: string; handler: (payload: unknown) => void }[] = [];
+
+  function applyAgentStatus(id: number, status: AgentStatus) {
+    // Keep the last-seen time when the agent goes offline; it records when the
+    // agent was last reachable.
+    const patch: Partial<Agent> = { status };
+    if (status === 'online') patch.lastSeen = new Date().toISOString();
+
+    const idx = agents.value.findIndex((a) => a.id === id);
+    const existing = idx !== -1 ? agents.value[idx] : undefined;
+    if (existing) agents.value[idx] = { ...existing, ...patch };
+    if (current.value?.id === id) {
+      current.value = { ...current.value, ...patch };
+    }
+  }
+
+  function subscribeToAgentEvents(): () => void {
+    unsubscribeFromAgentEvents();
+
+    const handleOnline = (payload: unknown) => {
+      applyAgentStatus((payload as AgentStatusPayload).id, 'online');
+    };
+    const handleOffline = (payload: unknown) => {
+      applyAgentStatus((payload as AgentStatusPayload).id, 'offline');
+    };
+    const handleUpdated = (payload: unknown) => {
+      const updated = payload as AgentUpdatedPayload;
+      const idx = agents.value.findIndex((a) => a.id === updated.id);
+      if (idx !== -1) agents.value[idx] = updated;
+      if (current.value?.id === updated.id) current.value = updated;
+    };
+    const handleLog = (payload: unknown) => {
+      const log = payload as AgentLogPayload;
+      if (logsAgentId.value !== log.agentId) return;
+      if (logs.value.some((entry) => entry.id === log.id)) return;
+      // Keep the live buffer bounded on long-lived detail views.
+      if (logs.value.length >= 200) logs.value.pop();
+      logs.value.unshift(log);
+      const total = logsMeta.value.total + 1;
+      logsMeta.value = {
+        ...logsMeta.value,
+        total,
+        totalPages:
+          logsMeta.value.perPage > 0 ? Math.ceil(total / logsMeta.value.perPage) : 0,
+      };
+    };
+
+    agentEventHandlers = [
+      { event: 'agent:online', handler: handleOnline },
+      { event: 'agent:offline', handler: handleOffline },
+      { event: 'agent:updated', handler: handleUpdated },
+      { event: 'agent:log', handler: handleLog },
+    ];
+    agentEventHandlers.forEach(({ event, handler }) => wsOn(event, handler));
+
+    return () => unsubscribeFromAgentEvents();
+  }
+
+  function unsubscribeFromAgentEvents() {
+    agentEventHandlers.forEach(({ event, handler }) => wsOff(event, handler));
+    agentEventHandlers = [];
+  }
 
   // Actions
   async function fetchAgents(params?: ListAgentsParams) {
@@ -99,6 +172,7 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   async function fetchLogs(agentId: number, params?: ListAgentLogsParams) {
+    logsAgentId.value = agentId;
     logsLoading.value = true;
     try {
       const result = await agentsApi.getAgentLogs(agentId, {
@@ -137,6 +211,7 @@ export const useAgentsStore = defineStore('agents', () => {
   function clearLogs() {
     logs.value = [];
     logsMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
+    logsAgentId.value = null;
   }
 
   return {
@@ -151,6 +226,7 @@ export const useAgentsStore = defineStore('agents', () => {
     logsMeta,
     logsLoading,
     logsLevel,
+    logsAgentId,
     // Getters
     hasAgents,
     totalPages,
@@ -168,5 +244,7 @@ export const useAgentsStore = defineStore('agents', () => {
     setLogsLevel,
     clearCurrent,
     clearLogs,
+    subscribeToAgentEvents,
+    unsubscribeFromAgentEvents,
   };
 });

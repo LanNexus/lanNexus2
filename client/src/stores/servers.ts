@@ -1,0 +1,298 @@
+import { defineStore } from 'pinia';
+import { ref, computed } from 'vue';
+import * as serversApi from '../api/servers';
+import type {
+  Server,
+  ServerDetail,
+  ServerConfig,
+  ServerStatus,
+  ListServersParams,
+  CreateServerPayload,
+  UpdateServerPayload,
+  ServerStatusInfo,
+  ServerStatusParams,
+} from '../api/servers';
+import { wsService } from '../services/websocket';
+
+export const useServersStore = defineStore('servers', () => {
+  // State
+  const servers = ref<Server[]>([]);
+  const current = ref<ServerDetail | null>(null);
+  const meta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
+  const loading = ref(false);
+  const searchTerm = ref('');
+  const gameFilter = ref('');
+  const agentFilter = ref<number | ''>('');
+  const statusFilter = ref<ServerStatus | ''>('');
+
+  // Detail sub-state
+  const configs = ref<ServerConfig[]>([]);
+  const liveStatus = ref<ServerStatusInfo | null>(null);
+
+  // Getters
+  const hasServers = computed(() => servers.value.length > 0);
+  const totalPages = computed(() => meta.value.totalPages);
+
+  // ── WebSocket subscriptions ───────────────────────────────────────────
+  // Bound now so the handlers keep their `this`-free shape when called later.
+  const wsOn = wsService.on.bind(wsService);
+
+  wsOn('server:created', (payload) => {
+    const server = payload as Server;
+    if (!servers.value.some((s) => s.id === server.id)) {
+      servers.value.unshift(server);
+      meta.value.total += 1;
+      meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+    }
+  });
+
+  wsOn('server:updated', (payload) => {
+    const server = payload as Server;
+    const idx = servers.value.findIndex((s) => s.id === server.id);
+    if (idx !== -1) servers.value[idx] = server;
+    if (current.value?.id === server.id) {
+      current.value = { ...current.value, ...server };
+    }
+  });
+
+  wsOn('server:deleted', (payload) => {
+    const { id } = payload as { id: number };
+    servers.value = servers.value.filter((s) => s.id !== id);
+    if (current.value?.id === id) current.value = null;
+    meta.value.total = Math.max(0, meta.value.total - 1);
+    meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+  });
+
+  wsOn('server:status', (payload) => {
+    const update = payload as Partial<Server> & { id: number };
+    const idx = servers.value.findIndex((s) => s.id === update.id);
+    if (idx !== -1) servers.value[idx] = { ...servers.value[idx], ...update } as Server;
+    if (current.value?.id === update.id) {
+      current.value = { ...current.value, ...update } as ServerDetail;
+    }
+  });
+
+  // Actions
+  async function fetchServers(params?: ListServersParams) {
+    loading.value = true;
+    try {
+      const result = await serversApi.listServers({
+        search: searchTerm.value || undefined,
+        gameId: gameFilter.value || undefined,
+        agentId: agentFilter.value || undefined,
+        status: statusFilter.value || undefined,
+        ...params,
+      });
+      servers.value = result.items;
+      meta.value = result.meta;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function fetchServer(id: number) {
+    loading.value = true;
+    try {
+      current.value = await serversApi.getServer(id);
+      configs.value = current.value.configs;
+      return current.value;
+    } catch {
+      current.value = null;
+      return null;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function createServer(payload: CreateServerPayload) {
+    const server = await serversApi.createServer(payload);
+    if (!searchTerm.value && !gameFilter.value && !agentFilter.value && !statusFilter.value) {
+      servers.value.unshift(server);
+      meta.value.total += 1;
+      meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+    } else {
+      await fetchServers();
+    }
+    return server;
+  }
+
+  async function updateServer(id: number, payload: UpdateServerPayload) {
+    const updated = await serversApi.updateServer(id, payload);
+    const idx = servers.value.findIndex((s) => s.id === id);
+    if (idx !== -1) servers.value[idx] = updated;
+    if (current.value?.id === id) {
+      current.value = { ...current.value, ...updated };
+    }
+    return updated;
+  }
+
+  async function deleteServer(id: number) {
+    await serversApi.deleteServer(id);
+    servers.value = servers.value.filter((s) => s.id !== id);
+    if (current.value?.id === id) current.value = null;
+    meta.value.total = Math.max(0, meta.value.total - 1);
+    meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+  }
+
+  async function uploadArchive(id: number, file: File) {
+    const updated = await serversApi.uploadServerArchive(id, file);
+    const idx = servers.value.findIndex((s) => s.id === id);
+    if (idx !== -1) servers.value[idx] = updated;
+    if (current.value?.id === id) {
+      current.value = { ...current.value, ...updated };
+    }
+    return updated;
+  }
+
+  async function removeArchive(id: number) {
+    const updated = await serversApi.removeServerArchive(id);
+    const idx = servers.value.findIndex((s) => s.id === id);
+    if (idx !== -1) servers.value[idx] = updated;
+    if (current.value?.id === id) {
+      current.value = { ...current.value, ...updated };
+    }
+    return updated;
+  }
+
+  async function fetchConfigs(id: number) {
+    configs.value = await serversApi.listServerConfigs(id);
+  }
+
+  async function uploadConfig(id: number, file: File, name?: string, description?: string) {
+    const config = await serversApi.uploadServerConfig(id, file, name, description);
+    configs.value.unshift(config);
+    return config;
+  }
+
+  async function deleteConfig(id: number, configId: number) {
+    await serversApi.deleteServerConfig(id, configId);
+    configs.value = configs.value.filter((c) => c.id !== configId);
+  }
+
+  async function fetchLiveStatus(id: number, params?: ServerStatusParams) {
+    liveStatus.value = await serversApi.getServerLiveStatus(id, params);
+    return liveStatus.value;
+  }
+
+  function applyServerUpdate(id: number, updated: Server) {
+    const idx = servers.value.findIndex((s) => s.id === id);
+    if (idx !== -1) servers.value[idx] = updated;
+    if (current.value?.id === id) {
+      current.value = { ...current.value, ...updated };
+    }
+  }
+
+  async function installServer(id: number) {
+    const updated = await serversApi.installServer(id);
+    applyServerUpdate(id, updated);
+    return updated;
+  }
+
+  async function uninstallServer(id: number) {
+    const updated = await serversApi.uninstallServer(id);
+    applyServerUpdate(id, updated);
+    return updated;
+  }
+
+  async function startServer(id: number) {
+    const updated = await serversApi.startServer(id);
+    applyServerUpdate(id, updated);
+    return updated;
+  }
+
+  async function stopServer(id: number) {
+    const updated = await serversApi.stopServer(id);
+    applyServerUpdate(id, updated);
+    return updated;
+  }
+
+  async function exportServer(id: number) {
+    const blob = await serversApi.exportServer(id);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `server-${id}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importServer(file: File) {
+    const server = await serversApi.importServer(file);
+    if (!searchTerm.value && !gameFilter.value && !agentFilter.value && !statusFilter.value) {
+      servers.value.unshift(server);
+      meta.value.total += 1;
+      meta.value.totalPages = Math.ceil(meta.value.total / meta.value.perPage);
+    } else {
+      await fetchServers();
+    }
+    return server;
+  }
+
+  function setSearch(term: string) {
+    searchTerm.value = term;
+  }
+
+  function setGameFilter(gameId: string) {
+    gameFilter.value = gameId;
+  }
+
+  function setAgentFilter(agentId: number | '') {
+    agentFilter.value = agentId;
+  }
+
+  function setStatusFilter(status: ServerStatus | '') {
+    statusFilter.value = status;
+  }
+
+  function clearCurrent() {
+    current.value = null;
+    liveStatus.value = null;
+  }
+
+  function clearConfigs() {
+    configs.value = [];
+  }
+
+  return {
+    // State
+    servers,
+    current,
+    meta,
+    loading,
+    searchTerm,
+    gameFilter,
+    agentFilter,
+    statusFilter,
+    configs,
+    liveStatus,
+    // Getters
+    hasServers,
+    totalPages,
+    // Actions
+    fetchServers,
+    fetchServer,
+    createServer,
+    updateServer,
+    deleteServer,
+    uploadArchive,
+    removeArchive,
+    fetchConfigs,
+    uploadConfig,
+    deleteConfig,
+    fetchLiveStatus,
+    installServer,
+    uninstallServer,
+    startServer,
+    stopServer,
+    exportServer,
+    importServer,
+    setSearch,
+    setGameFilter,
+    setAgentFilter,
+    setStatusFilter,
+    clearCurrent,
+    clearConfigs,
+  };
+});

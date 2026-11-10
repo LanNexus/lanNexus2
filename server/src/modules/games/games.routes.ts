@@ -5,8 +5,6 @@ import { authenticate } from '../../middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { uploadImage, uploadArchive, handleMulterError } from '../../middleware/upload';
-import { env } from '../../config';
-// env used in /finder/status route below
 import {
   createGameSchema,
   updateGameSchema,
@@ -15,9 +13,11 @@ import {
   getAssetsSchema,
   importGameSchema,
   finderDetailsSchema,
+  rawgDetailsSchema,
 } from './games.validation';
 import { getProviderStatus } from './finder/finder.service';
 import { gameStatusQuerySchema } from '../query/query.validation';
+import { getOrStart } from '../servers/servers.lifecycle';
 import {
   uploadImages,
   uploadGameArchive,
@@ -52,6 +52,10 @@ gamesRouter.get('/:id', getGame);
 
 // Game server status query (authenticated — host required, port optional)
 gamesRouter.get('/:id/status', authenticate, validate(gameStatusQuerySchema, 'query'), getGameStatus);
+
+// Get a running server for this game, starting/installing one if needed.
+// Called by the game client's `get_or_start_server` block runtime.
+gamesRouter.post('/:id/get-or-start', authenticate, getOrStart);
 
 // Write operations (admin only)
 const adminOnly = authorize(role(ROLES.ADMIN));
@@ -106,6 +110,7 @@ gamesRouter.get(
   '/finder/details/:externalId',
   authenticate,
   adminOnly,
+  validate(rawgDetailsSchema, 'params'),
   getFinderDetails,
 );
 gamesRouter.get(

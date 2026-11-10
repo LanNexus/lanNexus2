@@ -1,4 +1,5 @@
 import type { Request } from 'express';
+import { randomBytes } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { like } from '../../shared/utils/like';
 import { db } from '../../db/client';
@@ -6,10 +7,14 @@ import { agents, agentLogs } from '../../db/schema';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors';
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { isUniqueConstraintError } from '../../db/errors';
+import { hashToken } from '../../auth/crypto';
+import { closeAgentSockets } from '../../ws/agent';
+import { extractAgentToken } from '../../middleware/agent-auth';
 import { AgentResource, AgentLogResource } from './agents.resource';
 import type {
   CreateAgentInput,
   UpdateAgentInput,
+  RegisterAgentInput,
   ListAgentsQuery,
   CreateAgentLogInput,
   ListAgentLogsQuery,
@@ -61,12 +66,94 @@ export async function createAgent(req: Request) {
     const [row] = await db.insert(agents).values({
       name: input.name,
       os: input.os,
+      hostname: input.hostname ?? null,
       ip: input.ip,
+      apiPort: input.apiPort ?? null,
       status: input.status ?? 'offline',
       version: input.version ?? null,
     }).returning();
 
     return AgentResource.make(row!);
+  } catch (err) {
+    if (isUniqueConstraintError(err)) throw new ConflictError('An agent with that name already exists');
+    throw err;
+  }
+}
+
+/**
+ * Self-registration endpoint used by agents. A valid bearer token (or
+ * `?token=`) refreshes the matching agent; otherwise a new agent is created
+ * with a freshly generated token. Returns the token so the agent can store it.
+ */
+export async function registerAgent(req: Request) {
+  const input = req.body as RegisterAgentInput;
+  const token = extractAgentToken(req);
+
+  if (token) {
+    const [existing] = await db.select().from(agents).where(eq(agents.token, hashToken(token))).limit(1);
+    if (existing) {
+      const updates: Partial<typeof agents.$inferInsert> = { lastSeen: new Date() };
+      if (input.name !== undefined) updates.name = input.name;
+      if (input.os !== undefined) updates.os = input.os;
+      if (input.hostname !== undefined) updates.hostname = input.hostname;
+      if (input.ip !== undefined) updates.ip = input.ip;
+      if (input.apiPort !== undefined) updates.apiPort = input.apiPort;
+      if (input.version !== undefined) updates.version = input.version;
+
+      try {
+        await db.update(agents).set(updates).where(eq(agents.id, existing.id));
+      } catch (err) {
+        if (isUniqueConstraintError(err)) throw new ConflictError('An agent with that name already exists');
+        throw err;
+      }
+
+      const [row] = await db.select().from(agents).where(eq(agents.id, existing.id)).limit(1);
+      if (!row) throw new NotFoundError('Agent not found');
+      return { agent: AgentResource.make(row), token };
+    }
+  }
+
+  const [duplicate] = await db.select().from(agents).where(eq(agents.name, input.name)).limit(1);
+
+  // An admin-created agent has no token. Adopt it by name and issue one so the
+  // agent can authenticate without an admin having to copy a secret.
+  if (duplicate && duplicate.token === null) {
+    const newToken = randomBytes(32).toString('hex');
+    const updates: Partial<typeof agents.$inferInsert> = {
+      token: hashToken(newToken),
+      lastSeen: new Date(),
+    };
+    if (input.os !== undefined) updates.os = input.os;
+    if (input.hostname !== undefined) updates.hostname = input.hostname;
+    if (input.ip !== undefined) updates.ip = input.ip;
+    if (input.apiPort !== undefined) updates.apiPort = input.apiPort;
+    if (input.version !== undefined) updates.version = input.version;
+
+    const [row] = await db.update(agents).set(updates).where(eq(agents.id, duplicate.id)).returning();
+    if (!row) throw new NotFoundError('Agent not found');
+    return { agent: AgentResource.make(row), token: newToken };
+  }
+
+  if (duplicate) throw new ConflictError('An agent with that name already exists');
+
+  const newToken = randomBytes(32).toString('hex');
+  const remoteAddress = req.socket?.remoteAddress?.replace(/^::ffff:/, '');
+  const ip = input.ip ?? remoteAddress ?? '127.0.0.1';
+
+  try {
+    const [row] = await db.insert(agents).values({
+      name: input.name,
+      os: input.os,
+      hostname: input.hostname ?? null,
+      ip,
+      apiPort: input.apiPort ?? null,
+      token: hashToken(newToken),
+      status: 'offline',
+      version: input.version ?? null,
+      lastSeen: new Date(),
+    }).returning();
+
+    return { agent: AgentResource.make(row!), token: newToken };
   } catch (err) {
     if (isUniqueConstraintError(err)) throw new ConflictError('An agent with that name already exists');
     throw err;
@@ -88,7 +175,9 @@ export async function updateAgent(req: Request) {
   const updates: Partial<typeof agents.$inferInsert> = {};
   if (input.name !== undefined) updates.name = input.name;
   if (input.os !== undefined) updates.os = input.os;
+  if (input.hostname !== undefined) updates.hostname = input.hostname;
   if (input.ip !== undefined) updates.ip = input.ip;
+  if (input.apiPort !== undefined) updates.apiPort = input.apiPort;
   if (input.status !== undefined) updates.status = input.status;
   if (input.version !== undefined) updates.version = input.version;
 
@@ -100,7 +189,8 @@ export async function updateAgent(req: Request) {
   }
 
   const [row] = await db.select().from(agents).where(eq(agents.id, id)).limit(1);
-  return AgentResource.make(row!);
+  if (!row) throw new NotFoundError('Agent not found');
+  return AgentResource.make(row);
 }
 
 export async function deleteAgent(req: Request) {
@@ -108,6 +198,8 @@ export async function deleteAgent(req: Request) {
   const [existing] = await db.select().from(agents).where(eq(agents.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Agent not found');
 
+  // Drop any live WebSocket before the row (and its logs) disappear.
+  closeAgentSockets(id);
   await db.delete(agents).where(eq(agents.id, id));
 }
 

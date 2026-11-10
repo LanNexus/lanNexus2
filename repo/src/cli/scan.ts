@@ -3,7 +3,9 @@ import path from 'node:path';
 import { loadConfig } from '@/config';
 import { openDatabase } from '@/db/client';
 import { createIngestService } from '@/ingest/ingest.service';
+import { createServerIngestService } from '@/ingest/servers-ingest';
 import { createScanService } from '@/ingest/scan.service';
+import { createServerScanService } from '@/ingest/servers-scan';
 import { logger } from '@/shared/logger';
 import { ProcessLock } from '@/shared/lock';
 
@@ -20,18 +22,24 @@ try {
 }
 
 const db = openDatabase(config.REPO_DB_PATH);
-const scan = createScanService({
+const gameScan = createScanService({
   config,
   db,
   ingest: createIngestService({ config, db }),
+});
+const serverScan = createServerScanService({
+  config,
+  db,
+  ingest: createServerIngestService({ config, db }),
 });
 
 const asJson = process.argv.includes('--json');
 const prune = !process.argv.includes('--no-prune');
 
-let summary;
+let games;
+let servers;
 try {
-  summary = await scan.run({ prune });
+  [games, servers] = await Promise.all([gameScan.run({ prune }), serverScan.run({ prune })]);
 } catch (err) {
   db.close();
   lock.release();
@@ -39,12 +47,14 @@ try {
   process.exit(1);
 }
 
+const summary = { games, servers };
 if (asJson) {
   console.log(JSON.stringify(summary));
 } else {
-  logger.info('Scan complete', summary);
+  logger.info('Game scan complete', games);
+  logger.info('Server scan complete', servers);
 }
 
 db.close();
 lock.release();
-if (summary.errors > 0) process.exit(1);
+if (games.errors > 0 || servers.errors > 0) process.exit(1);

@@ -10,8 +10,6 @@ export const updateGameSchema = z.object({
   name: nameSchema,
 });
 
-export type UpdateGameBody = z.infer<typeof updateGameSchema>;
-
 export const listGamesSchema = z.object({
   search: z.string().optional(),
   type: z.string().optional(),

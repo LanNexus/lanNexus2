@@ -7,5 +7,6 @@ export {
   NotFoundError,
   ConflictError,
   BadGatewayError,
+  ServiceUnavailableError,
   InternalError,
 } from './http-errors';

@@ -93,12 +93,18 @@ async function getAccessToken(): Promise<string> {
       url.searchParams.set('client_secret', clientSecret);
       url.searchParams.set('grant_type', 'client_credentials');
 
-      const res = await fetch(url.toString(), {
-        method: 'POST',
-        signal: AbortSignal.timeout(env.IGDB_HTTP_TIMEOUT_MS),
-      });
+      let res: Response;
+      try {
+        res = await fetch(url.toString(), {
+          method: 'POST',
+          signal: AbortSignal.timeout(env.IGDB_HTTP_TIMEOUT_MS),
+        });
+      } catch {
+        // The token URL carries the client secret; never surface fetch errors.
+        throw new BadGatewayError('Twitch token request failed');
+      }
       if (!res.ok) {
-        throw new BadGatewayError(`Twitch token error: ${res.status} ${res.statusText}`);
+        throw new BadGatewayError(`Twitch token error: ${res.status}`);
       }
 
       const data = (await res.json()) as TwitchTokenResponse;
@@ -118,17 +124,22 @@ async function request<T>(endpoint: string, query: string): Promise<T> {
   const { clientId } = credentials();
   const token = await getAccessToken();
 
-  const res = await fetch(`${BASE_URL}${endpoint}`, {
-    method: 'POST',
-    headers: {
-      'Client-ID': clientId,
-      'Authorization': `Bearer ${token}`,
-      'Content-Type': 'text/plain',
-      Accept: 'application/json',
-    },
-    body: query,
-    signal: AbortSignal.timeout(env.IGDB_HTTP_TIMEOUT_MS),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Client-ID': clientId,
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'text/plain',
+        Accept: 'application/json',
+      },
+      body: query,
+      signal: AbortSignal.timeout(env.IGDB_HTTP_TIMEOUT_MS),
+    });
+  } catch {
+    throw new BadGatewayError('IGDB API request failed');
+  }
 
   if (res.status === 401) {
     // The token may have been revoked early — drop it so the next call re-auths.
@@ -139,7 +150,11 @@ async function request<T>(endpoint: string, query: string): Promise<T> {
     throw new BadGatewayError(`IGDB API error: ${res.status} ${res.statusText}`);
   }
 
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new BadGatewayError('IGDB API returned an invalid response');
+  }
 }
 
 /** IGDB image URLs are protocol-relative; make them absolute. */
@@ -215,8 +230,11 @@ export const igdbProvider = {
     if (!game) {
       throw new NotFoundError('IGDB game not found');
     }
+    const steamAppId = findSteamAppId(game);
     return {
       ...mapIgdbGame(game),
+      steamAppId,
+      onSteam: steamAppId != null,
       screenshots: (game.screenshots ?? [])
         .map((s) => rewriteIgdbImage(s.url))
         .filter((url): url is string => url !== null),
