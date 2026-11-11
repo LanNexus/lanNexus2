@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { createAsyncRouter } from '../../shared/utils/async-handler';
 import { validate } from '../../middleware/validate';
-import { authenticate } from '../../middleware/auth';
+import { authenticate, optionalAuthenticate } from '@/middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { uploadImage, uploadArchive, handleMulterError } from '../../middleware/upload';
@@ -44,14 +44,14 @@ import {
 export const gamesRouter = createAsyncRouter();
 
 // List & get (public)
-gamesRouter.get('/', validate(listGamesSchema, 'query'), listGames);
+gamesRouter.get('/', optionalAuthenticate, validate(listGamesSchema, 'query'), listGames);
 
 // Game finder config check (public) — must be registered before /:id routes
 gamesRouter.get('/finder/status', (req, res) => {
   res.json(getProviderStatus());
 });
 
-gamesRouter.get('/:id', getGame);
+gamesRouter.get('/:id', optionalAuthenticate, getGame);
 
 // Game server status query (authenticated — host required, port optional)
 gamesRouter.get('/:id/status', authenticate, validate(gameStatusQuerySchema, 'query'), getGameStatus);

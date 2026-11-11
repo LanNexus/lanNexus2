@@ -20,11 +20,11 @@ export function useWebSocket() {
   // Open the shared connection
   wsService.connect();
 
-  function on(eventType: string, handler: (payload: unknown) => void) {
+  function on(eventType: string, handler: (payload: unknown, type: string) => void) {
     wsService.on(eventType, handler);
   }
 
-  function off(eventType: string, handler: (payload: unknown) => void) {
+  function off(eventType: string, handler: (payload: unknown, type: string) => void) {
     wsService.off(eventType, handler);
   }
 

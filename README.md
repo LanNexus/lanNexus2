@@ -45,6 +45,42 @@ updates, and deletion. Game lists retain their filters and pagination, and loade
 games are refreshed after reconnecting. `/ws-events` is the admin event monitor;
 it does not need to be open for live updates.
 
+### Desktop game tracking
+
+The native client reports game runs over the same authenticated `/ws` connection.
+It sends `tracking:start`, `tracking:heartbeat` (every 30 seconds), and
+`tracking:stop`, each with `{ "runId": "<UUID>", "gameId": "<game ID>" }` in
+`payload`. The `runId` belongs to the game run, not the socket. The desktop
+client derives it from a persisted installation ID, server/player/game, PID and
+process creation time, preserving it across desktop restarts without confusing
+reused PIDs. Desktop shutdown leaves a running game to reconnect or time out;
+it does not report a game stop.
+The server checks player ownership; a run ID is not a credential.
+
+Starts and stops are idempotent. Reconnecting resends active runs and pending
+stops with their original IDs. After two minutes without a report, a run is
+marked inactive at its last heartbeat. The same run can subsequently resume the
+same database row, including after a server restart, without counting the expired
+offline gap. Explicitly stopped runs cannot resume. Runs use confirmed playtime
+in the sessions page and dashboard; manual web start/end sessions retain their
+existing wall-clock behavior. These intervals are fixed, not environment settings.
+Migrations apply automatically on the next API start.
+
+Signed-in viewers of `/sessions` subscribe over `/ws` using
+`sessions:subscribe` with `{ page, perPage, mode?: "active" }`. The server sends
+`sessions:snapshot` containing `items`, `meta`, and `stats` immediately and after
+each start, heartbeat, stop, or timeout. Changing filters/pages resubscribes;
+leaving sends `sessions:unsubscribe`. Reconnecting restores the subscription.
+There is no polling or full-page loading screen between updates. Disconnected
+viewers retain the last snapshot with a connection status indicator.
+
+Desktop and non-admin clients can only browse and access `Published` games.
+Drafts remain available to admins signed into the web client, but not desktop
+sessions (including admin accounts). Unpublishing a game removes it from live
+client libraries and blocks its details, archive downloads, key claims, and
+new play sessions or server starts. Files already downloaded to a desktop
+cannot be revoked by the server.
+
 When editing a game, use **Images > Pick Artwork** to browse SteamGridDB cards,
 banners, logos, and icons in separate tabs. This requires `STEAMGRIDDB_API_KEY` on the API server.
 The picker uses the linked SteamGridDB game or lets you search for another match.
@@ -109,6 +145,25 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 
 See the [environment setup guide](./ENVIRONMENT.md) for per-service `.env`
 files, all supported variables, defaults, and optional integrations.
+
+## Combined server and client build
+
+From the repository root, run:
+
+```bash
+bun run build.ts
+```
+
+This builds the Vue client, compiles the Bun API into a native executable, and
+places both in `dist/` along with the database migrations. Run
+`.\dist\lanNexus2.exe` on Windows or `./dist/lanNexus2` on macOS/Linux; the
+launch scripts (`.\dist\run.ps1` and `./dist/run.sh`) are also provided. The
+runtime data directory defaults to `dist/`, where you can place a `.env` file
+and where the default SQLite database and uploads will be stored. The app is
+available from the API port (default `http://localhost:3000`).
+
+The client build still requires npm dependencies in `client/`, and the server
+compile requires Bun dependencies in `server/`.
 
 See `AGENTS.md` for the full architecture reference.
 

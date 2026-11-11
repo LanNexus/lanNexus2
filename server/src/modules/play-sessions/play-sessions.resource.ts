@@ -6,6 +6,7 @@ interface SessionRow {
   userId: number;
   startedAt: Date;
   endedAt: Date | null;
+  trackedSeconds?: number | null;
 }
 
 interface SessionData extends SessionRow {
@@ -42,11 +43,11 @@ export class PlaySessionResource extends Resource<SessionData> {
     userName: string,
     userEmail: string | null,
     avatarOptions: Record<string, unknown> | null,
-  ): Record<string, unknown> {
+  ) {
     const endedAt = row.endedAt;
-    const duration = endedAt
+    const duration = row.trackedSeconds ?? (endedAt
       ? Math.round((endedAt.getTime() - row.startedAt.getTime()) / 1000)
-      : null;
+      : null);
 
     return new this({
       ...row,

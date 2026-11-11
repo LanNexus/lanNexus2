@@ -9,6 +9,8 @@ export const useDashboardStore = defineStore('dashboard', () => {
 
   wsService.on('session:started', fetchDashboard);
   wsService.on('session:ended', fetchDashboard);
+  wsService.on('session:updated', fetchDashboard);
+  wsService.on('connection:ready', fetchDashboard);
   wsService.on('activity:created', fetchDashboard);
   wsService.on('activity:updated', fetchDashboard);
   wsService.on('activity:deleted', fetchDashboard);

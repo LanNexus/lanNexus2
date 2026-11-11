@@ -19,6 +19,7 @@ import {
 } from './servers.service';
 import { triggerAgentAction } from './agent-trigger';
 import type { HeartbeatInput, InstallStatusInput, RunStatusInput } from './servers.validation';
+import { assertGameVisible } from '@/modules/games/games.access';
 
 type ServerContext = {
   server: Server;
@@ -309,7 +310,7 @@ export async function heartbeat(req: Request) {
 export async function getOrStart(req: Request, res: Response) {
   const gameId = String(req.params.id);
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   const gameServers = await db.select().from(servers).where(eq(servers.gameId, gameId));
   const agentIds = [

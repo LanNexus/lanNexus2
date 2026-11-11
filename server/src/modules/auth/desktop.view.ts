@@ -1,4 +1,11 @@
-const brandLogo = await Bun.file(new URL('../../../../client/src/assets/logo.svg', import.meta.url)).text();
+import path from 'node:path';
+import { APP_ROOT } from '@/config';
+
+const packagedBrandLogo = Bun.file(path.join(APP_ROOT, 'branding', 'logo.svg'));
+const brandLogoFile = await packagedBrandLogo.exists()
+  ? packagedBrandLogo
+  : Bun.file(new URL('../../../../client/src/assets/logo.svg', import.meta.url));
+const brandLogo = await brandLogoFile.text();
 
 type DesktopSignInPage = { logoUrl?: string | null } & (
   | { status: 'pending'; serverName: string; displayName: string; authorizationUrl: string }

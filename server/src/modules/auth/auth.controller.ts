@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { db } from '../../db/client';
 import { users } from '../../db/schema';
+import { initialUserRole } from '../../db/initial-user-role';
 import { eq, ne, and } from 'drizzle-orm';
 import { ConflictError, UnauthorizedError, BadRequestError, ForbiddenError } from '../../shared/errors';
 import { isUniqueConstraintError } from '../../db/errors';
@@ -19,14 +20,17 @@ export async function register(req: Request, res: Response) {
 
   const passwordHash = await hashPassword(input.password);
   let userId: number;
+  let userRole: string;
   try {
     const [newUser] = await db.insert(users).values({
       email: input.email,
       passwordHash,
       displayName: input.displayName ?? null,
       avatarOptions: input.avatarOptions ?? null,
-    }).returning({ id: users.id });
+      role: initialUserRole(),
+    }).returning({ id: users.id, role: users.role });
     userId = newUser!.id;
+    userRole = newUser!.role;
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       throw new ConflictError('Email already registered');
@@ -41,7 +45,7 @@ export async function register(req: Request, res: Response) {
     id: userId,
     email: input.email,
     displayName: input.displayName ?? null,
-    role: 'user',
+    role: userRole,
     avatarOptions: input.avatarOptions ?? null,
   });
 }

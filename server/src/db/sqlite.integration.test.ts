@@ -9,6 +9,8 @@ import { games, playSessions, repos, users } from './schema';
 import { isUniqueConstraintError } from './errors';
 import { applyMigrations } from '@/db/apply-migrations';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { initialUserRole } from '@/db/initial-user-role';
+import { durationSeconds } from '@/modules/play-sessions/play-sessions.duration';
 
 /**
  * End-to-end checks against a throwaway in-memory SQLite database. The real
@@ -37,7 +39,7 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
       existing.run("INSERT INTO users(id,email,role,created_at,updated_at) VALUES (1,'existing@example.test','admin',1,1)");
       existing.run("INSERT INTO sessions(id,user_id,expires_at) VALUES ('old-session',1,2000000000)");
       old.insert(games).values({ id: 'existing-game', name: 'Existing', type: 'fps' }).run();
-      old.insert(playSessions).values({ gameId: 'existing-game', userId: 1 }).run();
+      existing.run("INSERT INTO play_sessions(game_id,user_id,started_at,created_at,updated_at) VALUES ('existing-game',1,1,1,1)");
       old.insert(schema.oauthAccounts).values({ provider: 'discord', providerAccountId: 'existing-discord', userId: 1 }).run();
       old.insert(schema.gameKeys).values({ gameId: 'existing-game', key: 'existing-key', claimedBy: 1 }).run();
       applyMigrations(existing, migrationsFolder);
@@ -71,6 +73,26 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
     expect(repo!.baseUrl).toBe('http://primary.test');
     expect(repo!.createdAt).toBeInstanceOf(Date);
     expect(repo!.updatedAt).toBeInstanceOf(Date);
+  });
+
+  it('grants admin to the first email account, but not anonymous desktop accounts', async () => {
+    const [anonymous] = await db.insert(users).values({
+      displayName: 'Anonymous player',
+      role: 'user',
+    }).returning();
+    expect(anonymous!.role).toBe('user');
+
+    const accounts = await Promise.all([
+      db.insert(users).values({
+        email: 'first-account@example.test',
+        role: initialUserRole(),
+      }).returning(),
+      db.insert(users).values({
+        email: 'second-account@example.test',
+        role: initialUserRole(),
+      }).returning(),
+    ]);
+    expect(accounts.map(([account]) => account!.role).sort()).toEqual(['admin', 'user']);
   });
 
   it('auto-updates updatedAt on UPDATE and leaves createdAt alone', async () => {
@@ -147,8 +169,6 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
       .values({ gameId: game!.id, userId: user!.id, startedAt, endedAt })
       .returning();
 
-    // Mirrors the fragment used by the play-sessions and activities controllers.
-    const durationSeconds = sql`COALESCE(${playSessions.endedAt}, CAST(strftime('%s','now') AS INTEGER)) - ${playSessions.startedAt}`;
     const [row] = await db
       .select({ duration: durationSeconds })
       .from(playSessions)
@@ -156,5 +176,10 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
       .limit(1);
 
     expect(row!.duration).toBe(30);
+
+    await db.update(playSessions).set({ trackedSeconds: 12 }).where(eq(playSessions.id, session!.id));
+    const [tracked] = await db.select({ duration: durationSeconds }).from(playSessions)
+      .where(eq(playSessions.id, session!.id));
+    expect(tracked!.duration).toBe(12);
   });
 });

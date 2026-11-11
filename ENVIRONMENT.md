@@ -87,7 +87,10 @@ or `API_PREFIX` is changed, so override it when either differs.
 | `DICEBEAR_LOGO_URL` | unset | Optional image URL used as the DiceBear avatar shirt graphic. |
 
 These integrations are optional; leave their values unset if they are not
-needed.
+needed. When the API serves the web client, its Content Security Policy permits
+IGDB artwork from `https://images.igdb.com`, SteamGridDB artwork from
+`https://cdn2.steamgriddb.com`, and Steam Store artwork from
+`https://shared.akamai.steamstatic.com`.
 
 ### Remote-repo imports and game-server queries
 

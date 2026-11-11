@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 // Optional env vars may be set to an empty string in .env. Treat those as
@@ -25,6 +26,7 @@ const optionalBoolean = z.preprocess(
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
+  LAN_NEXUS_ROOT: z.string().min(1).optional(),
   PORT: z.coerce.number().int().positive().default(3000),
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
@@ -100,8 +102,15 @@ if (!parsed.success) {
 
 const data = parsed.data;
 
-/** The server/ directory. All relative paths are resolved against this. */
-export const APP_ROOT = path.resolve(import.meta.dir, '..', '..');
+const executableRoot = path.dirname(process.execPath);
+const packagedRoot = existsSync(path.join(executableRoot, 'client', 'index.html'))
+  ? executableRoot
+  : path.resolve(import.meta.dir, '..', '..');
+
+/** Source runs use server/; packaged builds use the directory beside the executable. */
+export const APP_ROOT = data.LAN_NEXUS_ROOT
+  ? path.resolve(data.LAN_NEXUS_ROOT)
+  : packagedRoot;
 
 const databasePath =
   data.DATABASE_PATH === ':memory:'

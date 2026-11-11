@@ -174,6 +174,8 @@ The error handler also catches `ZodError` from the validate middleware and conve
 
 **Session-based** — cookie named `session`, 30-day lifetime, auto-refreshes at 15-day midpoint.
 
+The first account with an email (password signup or verified Discord signup) is assigned the admin role. Anonymous desktop player accounts do not count toward this initial account, and later signups receive the user role.
+
 ### How it works
 
 1. `authenticate` middleware reads cookie → validates session token → sets `req.user` and `req.sessionId`

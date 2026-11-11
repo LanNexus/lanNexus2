@@ -1,4 +1,4 @@
-type EventHandler = (payload: unknown) => void;
+type EventHandler = (payload: unknown, type: string) => void;
 
 interface WSEventMessage {
   type: string;
@@ -27,6 +27,12 @@ class WebSocketService {
     return this._connected;
   }
 
+  send(type: string, payload: unknown): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type, payload }));
+    return true;
+  }
+
   /** Connect to the WebSocket server. Safe to call multiple times. */
   connect(): void {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -44,9 +50,13 @@ class WebSocketService {
     this.ws.onmessage = (event: MessageEvent) => {
       try {
         const message: WSEventMessage = JSON.parse(event.data);
+        if (typeof message.type !== 'string') return;
+
         const typeHandlers = this.handlers.get(message.type);
-        if (typeHandlers) {
-          typeHandlers.forEach((handler) => handler(message.payload));
+        typeHandlers?.forEach((handler) => handler(message.payload, message.type));
+
+        if (message.type !== '*') {
+          this.handlers.get('*')?.forEach((handler) => handler(message.payload, message.type));
         }
       } catch {
         // Ignore malformed messages
@@ -111,7 +121,7 @@ class WebSocketService {
   }
 
   private emitState(): void {
-    this.handlers.get('__state__')?.forEach((handler) => handler(this._connected));
+    this.handlers.get('__state__')?.forEach((handler) => handler(this._connected, '__state__'));
   }
 
   private scheduleReconnect(): void {

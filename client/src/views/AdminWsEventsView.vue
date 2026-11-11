@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, onBeforeUnmount, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { useAuthStore } from '../stores/auth';
@@ -116,6 +116,359 @@ const eventDefinitions: EventDefinition[] = [
       { name: 'keyId', type: 'number', description: 'ID of the deleted key record' },
     ],
   },
+  {
+    type: 'connection:ready',
+    category: 'Connection',
+    description: 'The authenticated WebSocket connection is ready',
+    payloadFields: [
+      { name: 'tracking.heartbeatMs', type: 'number', description: 'Recommended interval between game tracking heartbeats' },
+      { name: 'tracking.graceMs', type: 'number', description: 'Time without a heartbeat before an active run expires' },
+    ],
+  },
+  {
+    type: 'session:started',
+    category: 'Play Sessions',
+    description: 'A user has started a tracked game session',
+    payloadFields: [
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'session.id', type: 'number', description: 'Play session ID' },
+      { name: 'session.gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'session.gameName', type: 'string', description: 'Game name' },
+      { name: 'session.userId', type: 'number', description: 'ID of the player' },
+      { name: 'session.userName', type: 'string', description: 'Player display name' },
+      { name: 'session.userEmail', type: 'string | null', description: 'Player email' },
+      { name: 'session.startedAt', type: 'Date | string', description: 'Session start time' },
+      { name: 'session.endedAt', type: 'Date | string | null', description: 'Session end time, or null while active' },
+      { name: 'session.duration', type: 'number | null', description: 'Session duration in seconds, or null while active' },
+    ],
+  },
+  {
+    type: 'session:updated',
+    category: 'Play Sessions',
+    description: 'A tracked game session has been updated',
+    payloadFields: [
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'session', type: 'SerializedPlaySession', description: 'Updated serialized play session; fields match session:started' },
+    ],
+  },
+  {
+    type: 'session:ended',
+    category: 'Play Sessions',
+    description: 'A tracked game session has ended',
+    payloadFields: [
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'sessionId', type: 'number', description: 'ID of the ended play session' },
+      { name: 'userId', type: 'number', description: 'ID of the player' },
+    ],
+  },
+  {
+    type: 'activity:created',
+    category: 'Activities',
+    description: 'A new activity has been created',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'Activity ID' },
+      { name: 'title', type: 'string', description: 'Activity title' },
+      { name: 'description', type: 'string | null', description: 'Activity description' },
+      { name: 'startTime', type: 'Date | string', description: 'Activity start time' },
+      { name: 'endTime', type: 'Date | string', description: 'Activity end time' },
+      { name: 'gameId', type: 'string | null', description: 'Associated game UUID' },
+      { name: 'eventId', type: 'string | null', description: 'Associated event ID' },
+      { name: 'gameName', type: 'string | null', description: 'Associated game name' },
+      { name: 'gameIcon', type: 'string | null', description: 'Associated game icon URL' },
+      { name: 'gameHeroImage', type: 'string | null', description: 'Associated game hero image URL' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'activity:updated',
+    category: 'Activities',
+    description: 'An activity has been updated',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'Activity ID' },
+      { name: 'title', type: 'string', description: 'Activity title' },
+      { name: 'description', type: 'string | null', description: 'Activity description' },
+      { name: 'startTime', type: 'Date | string', description: 'Activity start time' },
+      { name: 'endTime', type: 'Date | string', description: 'Activity end time' },
+      { name: 'gameId', type: 'string | null', description: 'Associated game UUID' },
+      { name: 'eventId', type: 'string | null', description: 'Associated event ID' },
+      { name: 'gameName', type: 'string | null', description: 'Associated game name' },
+      { name: 'gameIcon', type: 'string | null', description: 'Associated game icon URL' },
+      { name: 'gameHeroImage', type: 'string | null', description: 'Associated game hero image URL' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'activity:deleted',
+    category: 'Activities',
+    description: 'An activity has been deleted',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'ID of the deleted activity' },
+    ],
+  },
+  {
+    type: 'event:created',
+    category: 'Events',
+    description: 'A new event has been created',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'Event ID' },
+      { name: 'name', type: 'string', description: 'Event name' },
+      { name: 'description', type: 'string | null', description: 'Event description' },
+      { name: 'startDate', type: 'string', description: 'Event start date' },
+      { name: 'endDate', type: 'string', description: 'Event end date' },
+      { name: 'activityCount', type: 'number', description: 'Number of associated activities' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'event:updated',
+    category: 'Events',
+    description: 'An event has been updated',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'Event ID' },
+      { name: 'name', type: 'string', description: 'Event name' },
+      { name: 'description', type: 'string | null', description: 'Event description' },
+      { name: 'startDate', type: 'string', description: 'Event start date' },
+      { name: 'endDate', type: 'string', description: 'Event end date' },
+      { name: 'activityCount', type: 'number', description: 'Number of associated activities' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'event:deleted',
+    category: 'Events',
+    description: 'An event has been deleted',
+    payloadFields: [
+      { name: 'id', type: 'string', description: 'ID of the deleted event' },
+    ],
+  },
+  {
+    type: 'server:created',
+    category: 'Servers',
+    description: 'A server has been created',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Server ID' },
+      { name: 'name', type: 'string', description: 'Server name' },
+      { name: 'nameAuto', type: 'boolean', description: 'Whether the name is generated automatically' },
+      { name: 'gameId', type: 'string', description: 'UUID of the associated game' },
+      { name: 'agentId', type: 'number | null', description: 'Assigned agent ID' },
+      { name: 'sourceRepoId', type: 'number | null', description: 'Source repository ID, if imported' },
+      { name: 'sourceServerId', type: 'string | null', description: 'Source server ID, if imported' },
+      { name: 'archive', type: 'string | null', description: 'Server archive URL' },
+      { name: 'archiveChecksum', type: 'string | null', description: 'Archive checksum' },
+      { name: 'executable', type: 'string | null', description: 'Server executable path' },
+      { name: 'gamedigType', type: 'string | null', description: 'GameDig query type' },
+      { name: 'queryPort', type: 'number | null', description: 'Query port' },
+      { name: 'serverPort', type: 'number | null', description: 'Game server port' },
+      { name: 'maxPlayers', type: 'number | null', description: 'Maximum player count' },
+      { name: 'serverConfig', type: 'object | null', description: 'Server configuration' },
+      { name: 'status', type: 'string', description: 'Current server status' },
+      { name: 'installStatus', type: 'string', description: 'Current installation status' },
+      { name: 'isInstalled', type: 'boolean', description: 'Whether the server is installed' },
+      { name: 'pid', type: 'number | null', description: 'Running process ID' },
+      { name: 'currentPlayers', type: 'number | null', description: 'Current player count' },
+      { name: 'autoStart', type: 'boolean', description: 'Whether the server starts automatically' },
+      { name: 'install', type: 'string | null', description: 'Install script' },
+      { name: 'uninstall', type: 'string | null', description: 'Uninstall script' },
+      { name: 'play', type: 'string | null', description: 'Start script' },
+      { name: 'stop', type: 'string | null', description: 'Stop script' },
+      { name: 'query', type: 'string | null', description: 'Query script' },
+      { name: 'installBlockly', type: 'object | null', description: 'Blockly install script' },
+      { name: 'uninstallBlockly', type: 'object | null', description: 'Blockly uninstall script' },
+      { name: 'playBlockly', type: 'object | null', description: 'Blockly start script' },
+      { name: 'stopBlockly', type: 'object | null', description: 'Blockly stop script' },
+      { name: 'queryBlockly', type: 'object | null', description: 'Blockly query script' },
+      { name: 'gameName', type: 'string | null', description: 'Associated game name' },
+      { name: 'agentName', type: 'string | null', description: 'Assigned agent name' },
+      { name: 'agentIp', type: 'string | null', description: 'Assigned agent IP address' },
+      { name: 'agentStatus', type: 'string | null', description: 'Assigned agent status' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'server:updated',
+    category: 'Servers',
+    description: 'A server has been updated',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Server ID' },
+      { name: 'name', type: 'string', description: 'Server name' },
+      { name: 'nameAuto', type: 'boolean', description: 'Whether the name is generated automatically' },
+      { name: 'gameId', type: 'string', description: 'UUID of the associated game' },
+      { name: 'agentId', type: 'number | null', description: 'Assigned agent ID' },
+      { name: 'sourceRepoId', type: 'number | null', description: 'Source repository ID, if imported' },
+      { name: 'sourceServerId', type: 'string | null', description: 'Source server ID, if imported' },
+      { name: 'archive', type: 'string | null', description: 'Server archive URL' },
+      { name: 'archiveChecksum', type: 'string | null', description: 'Archive checksum' },
+      { name: 'executable', type: 'string | null', description: 'Server executable path' },
+      { name: 'gamedigType', type: 'string | null', description: 'GameDig query type' },
+      { name: 'queryPort', type: 'number | null', description: 'Query port' },
+      { name: 'serverPort', type: 'number | null', description: 'Game server port' },
+      { name: 'maxPlayers', type: 'number | null', description: 'Maximum player count' },
+      { name: 'serverConfig', type: 'object | null', description: 'Server configuration' },
+      { name: 'status', type: 'string', description: 'Current server status' },
+      { name: 'installStatus', type: 'string', description: 'Current installation status' },
+      { name: 'isInstalled', type: 'boolean', description: 'Whether the server is installed' },
+      { name: 'pid', type: 'number | null', description: 'Running process ID' },
+      { name: 'currentPlayers', type: 'number | null', description: 'Current player count' },
+      { name: 'autoStart', type: 'boolean', description: 'Whether the server starts automatically' },
+      { name: 'install', type: 'string | null', description: 'Install script' },
+      { name: 'uninstall', type: 'string | null', description: 'Uninstall script' },
+      { name: 'play', type: 'string | null', description: 'Start script' },
+      { name: 'stop', type: 'string | null', description: 'Stop script' },
+      { name: 'query', type: 'string | null', description: 'Query script' },
+      { name: 'installBlockly', type: 'object | null', description: 'Blockly install script' },
+      { name: 'uninstallBlockly', type: 'object | null', description: 'Blockly uninstall script' },
+      { name: 'playBlockly', type: 'object | null', description: 'Blockly start script' },
+      { name: 'stopBlockly', type: 'object | null', description: 'Blockly stop script' },
+      { name: 'queryBlockly', type: 'object | null', description: 'Blockly query script' },
+      { name: 'gameName', type: 'string | null', description: 'Associated game name' },
+      { name: 'agentName', type: 'string | null', description: 'Assigned agent name' },
+      { name: 'agentIp', type: 'string | null', description: 'Assigned agent IP address' },
+      { name: 'agentStatus', type: 'string | null', description: 'Assigned agent status' },
+      { name: 'createdAt', type: 'Date | string', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date | string', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'server:deleted',
+    category: 'Servers',
+    description: 'A server has been deleted',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'ID of the deleted server' },
+    ],
+  },
+  {
+    type: 'server:status',
+    category: 'Servers',
+    description: 'A server status or runtime property has changed',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Server ID' },
+      { name: 'status', type: 'string (optional)', description: 'Updated server status' },
+      { name: 'installStatus', type: 'string (optional)', description: 'Updated installation status' },
+      { name: 'isInstalled', type: 'boolean (optional)', description: 'Updated installation flag' },
+      { name: 'autoStart', type: 'boolean (optional)', description: 'Updated auto-start flag' },
+      { name: 'currentPlayers', type: 'number | null (optional)', description: 'Updated player count' },
+      { name: 'pid', type: 'number | null (optional)', description: 'Updated process ID' },
+      { name: 'agentId', type: 'number | null (optional)', description: 'Updated assigned agent ID' },
+    ],
+  },
+  {
+    type: 'server:ready',
+    category: 'Servers',
+    description: 'A game server is ready for connections',
+    payloadFields: [
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'server', type: 'SerializedServer', description: 'Ready server details; fields match server:created' },
+      { name: 'ipAddress', type: 'string', description: 'Address clients can use to connect' },
+      { name: 'serverPort', type: 'number', description: 'Game server port' },
+    ],
+  },
+  {
+    type: 'server:unavailable',
+    category: 'Servers',
+    description: 'A game server could not be made available',
+    payloadFields: [
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+    ],
+  },
+  {
+    type: 'agent:online',
+    category: 'Agents',
+    description: 'An agent has connected',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Agent ID' },
+    ],
+  },
+  {
+    type: 'agent:offline',
+    category: 'Agents',
+    description: 'An agent has disconnected',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Agent ID' },
+    ],
+  },
+  {
+    type: 'agent:updated',
+    category: 'Agents',
+    description: 'An agent profile or connection detail has changed',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Agent ID' },
+      { name: 'name', type: 'string', description: 'Agent name' },
+      { name: 'os', type: 'string', description: 'Operating system' },
+      { name: 'hostname', type: 'string | null', description: 'Agent hostname' },
+      { name: 'ip', type: 'string', description: 'Agent IP address' },
+      { name: 'apiPort', type: 'number | null', description: 'Agent API port' },
+      { name: 'status', type: 'string', description: 'Agent status' },
+      { name: 'version', type: 'string | null', description: 'Agent version' },
+      { name: 'lastSeen', type: 'Date | null', description: 'Last heartbeat time' },
+      { name: 'createdAt', type: 'Date', description: 'Creation timestamp' },
+      { name: 'updatedAt', type: 'Date', description: 'Last update timestamp' },
+    ],
+  },
+  {
+    type: 'agent:log',
+    category: 'Agents',
+    description: 'An agent has sent a log entry',
+    payloadFields: [
+      { name: 'id', type: 'number', description: 'Agent log ID' },
+      { name: 'agentId', type: 'number', description: 'ID of the agent that sent the log' },
+      { name: 'timestamp', type: 'Date | string', description: 'Log timestamp' },
+      { name: 'level', type: 'string', description: 'Log level (debug, info, warn, or error)' },
+      { name: 'message', type: 'string', description: 'Log message' },
+      { name: 'createdAt', type: 'Date | string', description: 'Record creation timestamp' },
+    ],
+  },
+  {
+    type: 'tracking:ack',
+    category: 'Game Tracking',
+    description: 'A game tracking request was acknowledged',
+    payloadFields: [
+      { name: 'runId', type: 'string', description: 'Client-generated UUID for the game run' },
+      { name: 'gameId', type: 'string', description: 'UUID of the game' },
+      { name: 'operation', type: 'tracking:start | tracking:heartbeat | tracking:stop', description: 'Tracking request that was acknowledged' },
+      { name: 'sessionId', type: 'number', description: 'Associated play session ID' },
+      { name: 'status', type: 'active | ended', description: 'Current session status' },
+    ],
+  },
+  {
+    type: 'tracking:error',
+    category: 'Game Tracking',
+    description: 'A game tracking request was rejected or failed',
+    payloadFields: [
+      { name: 'runId', type: 'string (optional)', description: 'Client run UUID, when it could be read from the request' },
+      { name: 'code', type: 'string', description: 'Error code (for example VALIDATION_ERROR or INTERNAL_ERROR)' },
+      { name: 'message', type: 'string', description: 'Error description' },
+    ],
+  },
+  {
+    type: 'sessions:snapshot',
+    category: 'Play Sessions',
+    description: 'A snapshot of live sessions was returned to a subscribed client',
+    payloadFields: [
+      { name: 'items', type: 'SerializedPlaySession[]', description: 'Session records; fields match session:started' },
+      { name: 'meta.page', type: 'number', description: 'Current page' },
+      { name: 'meta.perPage', type: 'number', description: 'Items per page' },
+      { name: 'meta.total', type: 'number', description: 'Total matching sessions' },
+      { name: 'meta.totalPages', type: 'number', description: 'Total number of pages' },
+      { name: 'stats.activeSessions', type: 'number', description: 'Number of active sessions' },
+      { name: 'stats.totalSessions', type: 'number', description: 'Total number of sessions' },
+      { name: 'stats.uniqueGames', type: 'number', description: 'Number of games played' },
+      { name: 'stats.totalHours', type: 'number', description: 'Total play time in hours' },
+      { name: 'stats.topGames', type: 'object[]', description: 'Top games by play time; each has gameId, gameName, totalSeconds, sessionCount' },
+    ],
+  },
+  {
+    type: 'sessions:error',
+    category: 'Play Sessions',
+    description: 'A live session snapshot could not be loaded',
+    payloadFields: [
+      { name: 'message', type: 'string', description: 'Error description' },
+    ],
+  },
 ];
 
 // ── Live event log ──────────────────────────────────────────────────────
@@ -136,7 +489,7 @@ const expandedPayloadId = ref<number | null>(null);
 const auth = useAuthStore();
 const { user: currentUser } = storeToRefs(auth);
 const router = useRouter();
-const { on } = useWebSocket();
+const { on, off } = useWebSocket();
 
 const categories = computed(() => {
   const cats = new Set(eventDefinitions.map((e) => e.category));
@@ -154,7 +507,7 @@ const filteredLog = computed(() => {
   return logEntries.value.filter(
     (entry) =>
       entry.type.toLowerCase().includes(search) ||
-      JSON.stringify(entry.payload).toLowerCase().includes(search),
+      formatPayload(entry.payload).toLowerCase().includes(search),
   );
 });
 
@@ -174,12 +527,20 @@ function handleEvent(type: string, payload: unknown) {
   }
 }
 
+function handleAnyEvent(payload: unknown, type: string) {
+  handleEvent(type, payload);
+}
+
 function toggleExpand(id: number) {
   expandedPayloadId.value = expandedPayloadId.value === id ? null : id;
 }
 
 function formatTime(date: Date): string {
   return date.toLocaleTimeString();
+}
+
+function formatPayload(payload: unknown, space = 0): string {
+  return JSON.stringify(payload, null, space) ?? String(payload);
 }
 
 function clearLog() {
@@ -193,21 +554,11 @@ onMounted(() => {
     return;
   }
 
-  // Subscribe to ALL events for the live log
-  const eventTypes = [
-    'game:created',
-    'game:updated',
-    'game:deleted',
-    'key:added',
-    'key:claimed',
-    'key:assigned',
-    'key:unassigned',
-    'key:deleted',
-  ];
+  on('*', handleAnyEvent);
+});
 
-  for (const eventType of eventTypes) {
-    on(eventType, (payload: unknown) => handleEvent(eventType, payload as never));
-  }
+onBeforeUnmount(() => {
+  off('*', handleAnyEvent);
 });
 </script>
 
@@ -252,27 +603,30 @@ onMounted(() => {
 
               <!-- Payload fields -->
               <div class="mt-3">
-                <div class="text-xs font-semibold opacity-50 uppercase tracking-wide mb-2">Payload Fields</div>
-                <div class="overflow-x-auto">
-                  <table class="table table-xs table-zebra w-full">
-                    <thead>
-                      <tr>
-                        <th class="w-1/4">Field</th>
-                        <th class="w-1/4">Type</th>
-                        <th>Description</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="field in event.payloadFields" :key="field.name">
-                        <td class="font-mono text-xs">{{ field.name }}</td>
-                        <td>
-                          <span class="badge badge-outline text-xs font-mono">{{ field.type }}</span>
-                        </td>
-                        <td class="text-sm">{{ field.description }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <template v-if="event.payloadFields.length > 0">
+                  <div class="text-xs font-semibold opacity-50 uppercase tracking-wide mb-2">Payload Fields</div>
+                  <div class="overflow-x-auto">
+                    <table class="table table-xs table-zebra w-full">
+                      <thead>
+                        <tr>
+                          <th class="w-1/4">Field</th>
+                          <th class="w-1/4">Type</th>
+                          <th>Description</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="field in event.payloadFields" :key="field.name">
+                          <td class="font-mono text-xs">{{ field.name }}</td>
+                          <td>
+                            <span class="badge badge-outline text-xs font-mono">{{ field.type }}</span>
+                          </td>
+                          <td class="text-sm">{{ field.description }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </template>
+                <p v-else class="text-xs opacity-60">Full payload is available in the live event log.</p>
               </div>
             </div>
           </div>
@@ -332,7 +686,7 @@ onMounted(() => {
               <!-- Payload preview -->
               <div class="flex-1 min-w-0">
                 <p class="text-sm truncate opacity-70 font-mono">
-                  {{ JSON.stringify(entry.payload).slice(0, 120) }}{{ JSON.stringify(entry.payload).length > 120 ? '...' : '' }}
+                  {{ formatPayload(entry.payload).slice(0, 120) }}{{ formatPayload(entry.payload).length > 120 ? '...' : '' }}
                 </p>
               </div>
               <!-- Expand button -->
@@ -349,7 +703,7 @@ onMounted(() => {
               v-if="expandedPayloadId === entry.id"
               class="mt-3 pt-3 border-t border-base-300"
             >
-              <pre class="text-xs bg-base-200 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap break-all">{{ JSON.stringify(entry.payload, null, 2) }}</pre>
+              <pre class="text-xs bg-base-200 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap break-all">{{ formatPayload(entry.payload, 2) }}</pre>
             </div>
           </div>
 
@@ -358,9 +712,8 @@ onMounted(() => {
             v-if="filteredLog.length === 0"
             class="flex flex-col items-center justify-center py-12 opacity-50"
           >
-            <div class="text-4xl mb-3">📡</div>
             <p class="text-sm">
-              {{ logPaused ? 'Log paused — resume to capture events' : 'No events captured yet. Create or modify a game to see events.' }}
+              {{ logPaused ? 'Log paused — resume to capture events' : 'No events captured yet. Incoming WebSocket events will appear here as they occur.' }}
             </p>
           </div>
         </div>

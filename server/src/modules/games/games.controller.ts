@@ -8,6 +8,7 @@ import { NotFoundError, ConflictError, BadRequestError } from '../../shared/erro
 import fs from 'node:fs';
 import { archiveUrlToPath, serverArchiveUrlToPath, serverConfigUrlToPath } from '../../middleware/upload';
 import { GameResource } from './games.resource';
+import { assertGameVisible, gameVisibilityCondition } from '@/modules/games/games.access';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
 import { UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '../../middleware/upload';
@@ -80,7 +81,7 @@ export async function listGames(req: Request) {
   const query = req.query as unknown as ListGamesQuery;
   const { page, perPage, offset } = parsePagination(query);
 
-  const conditions = [];
+  const conditions = [gameVisibilityCondition(req)];
   if (query.search) conditions.push(like(games.name, query.search));
   if (query.type) conditions.push(eq(games.type, query.type));
   if (query.status) conditions.push(eq(games.status, query.status));
@@ -108,7 +109,7 @@ export async function listGames(req: Request) {
 export async function getGame(req: Request) {
   const id = String(req.params.id);
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
   return GameResource.make(game);
 }
 
@@ -117,7 +118,7 @@ export async function getGameStatus(req: Request) {
   const query = req.query as unknown as GameStatusQueryInput;
 
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
   if (!game.gamedigType) {
     throw new BadRequestError('This game has no gamedig type configured');
   }
@@ -137,7 +138,7 @@ export async function getGameStatus(req: Request) {
 export async function exportGameController(req: Request, res: Response) {
   const id = String(req.params.id);
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   const { buffer, filename } = exportGame(game);
 

@@ -123,7 +123,7 @@ export interface SerializedPlaySession {
   gameName: string;
   userId: number;
   userName: string;
-  userEmail: string;
+  userEmail: string | null;
   startedAt: Date | string;
   endedAt: Date | string | null;
   duration: number | null;
@@ -168,6 +168,7 @@ export type WSEvent =
   | { type: 'key:unassigned'; payload: { gameId: string; keyId: number } }
   | { type: 'key:deleted'; payload: { gameId: string; keyId: number } }
   | { type: 'session:started'; payload: { gameId: string; session: SerializedPlaySession } }
+  | { type: 'session:updated'; payload: { gameId: string; session: SerializedPlaySession } }
   | { type: 'session:ended'; payload: { gameId: string; sessionId: number; userId: number } }
   | { type: 'activity:created'; payload: SerializedActivity }
   | { type: 'activity:updated'; payload: SerializedActivity }

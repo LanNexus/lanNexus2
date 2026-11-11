@@ -13,15 +13,39 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
   const stats = ref<SessionStats | null>(null);
   const loading = ref(false);
   const starting = ref(false);
+  const refreshError = ref<string | null>(null);
+  let sessionsRequest = 0;
+  let statsRequest = 0;
+  let loadedGameId: string | null = null;
 
   // WebSocket subscriptions
-  wsService.on('session:started', () => {
-    fetchStats();
+  function refreshGameSessions(payload: unknown) {
+    if (loadedGameId && payload && typeof payload === 'object'
+      && 'gameId' in payload && payload.gameId === loadedGameId) {
+      void fetchGameSessions(loadedGameId);
+    }
+  }
+  wsService.on('session:started', (payload) => {
+    refreshGameSessions(payload);
   });
 
-  wsService.on('session:ended', () => {
-    fetchStats();
+  wsService.on('session:ended', (payload) => {
+    refreshGameSessions(payload);
   });
+  wsService.on('session:updated', refreshGameSessions);
+  wsService.on('connection:ready', () => {
+    if (loadedGameId) void fetchGameSessions(loadedGameId);
+  });
+
+  function applySnapshot(snapshot: PaginatedSessions & { stats: SessionStats }) {
+    ++sessionsRequest;
+    ++statsRequest;
+    allSessions.value = snapshot.items;
+    meta.value = snapshot.meta;
+    stats.value = snapshot.stats;
+    loading.value = false;
+    refreshError.value = null;
+  }
 
   // Actions
   async function startPlaying(gameId: string): Promise<PlaySession | null> {
@@ -46,6 +70,7 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
   }
 
   async function fetchGameSessions(gameId: string, active?: boolean) {
+    loadedGameId = gameId;
     loading.value = true;
     try {
       gameSessions.value = await sessionsApi.getGameSessions(gameId, active);
@@ -56,24 +81,29 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
     }
   }
 
-  async function fetchAllSessions(params?: { mode?: 'active'; page?: number; perPage?: number }) {
-    loading.value = true;
+  async function fetchAllSessions(params?: { mode?: 'active'; page?: number; perPage?: number }, silent = false) {
+    const request = ++sessionsRequest;
+    if (!silent) loading.value = true;
     try {
       const result: PaginatedSessions = await sessionsApi.getAllSessions(params);
+      if (request !== sessionsRequest) return;
       allSessions.value = result.items;
       meta.value = result.meta;
+      refreshError.value = null;
     } catch {
-      allSessions.value = [];
+      if (request === sessionsRequest) refreshError.value = 'Could not load game sessions. Reconnect or reload to retry.';
     } finally {
-      loading.value = false;
+      if (request === sessionsRequest) loading.value = false;
     }
   }
 
   async function fetchStats() {
+    const request = ++statsRequest;
     try {
-      stats.value = await sessionsApi.getSessionStats();
+      const result = await sessionsApi.getSessionStats();
+      if (request === statsRequest) stats.value = result;
     } catch {
-      stats.value = null;
+      if (request === statsRequest) refreshError.value = 'Could not load game statistics. Reconnect or reload to retry.';
     }
   }
 
@@ -85,6 +115,8 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
     stats,
     loading,
     starting,
+    refreshError,
+    applySnapshot,
     startPlaying,
     stopPlaying,
     fetchGameSessions,

@@ -6,30 +6,55 @@ import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import { getAvatarUrl } from '../api/avatars';
 import { wsService } from '../services/websocket';
+import type { PaginatedSessions, SessionStats } from '../api/play-sessions';
 
 const store = usePlaySessionsStore();
-const { allSessions, meta, stats, loading } = storeToRefs(store);
+const { allSessions, meta, stats, loading, refreshError } = storeToRefs(store);
 
 const showActiveOnly = ref(false);
 const currentPage = ref(1);
 const now = ref(Date.now());
+const connected = ref(wsService.connected);
+const stopConnectionListener = wsService.onState((value) => { connected.value = value; });
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let unmounted = false;
 
-function refreshAll() {
-  store.fetchStats();
-  loadSessions();
+function subscribe() {
+  wsService.send('sessions:subscribe', {
+    ...(showActiveOnly.value ? { mode: 'active' } : {}),
+    page: currentPage.value,
+  });
 }
 
-// WebSocket live updates
-wsService.on('session:started', refreshAll);
-wsService.on('session:ended', refreshAll);
+function receiveSnapshot(payload: unknown) {
+  if (!payload || typeof payload !== 'object'
+    || !('items' in payload) || !Array.isArray(payload.items)
+    || !('meta' in payload) || !payload.meta
+    || !('stats' in payload) || !payload.stats) {
+    refreshError.value = 'Received an invalid live sessions snapshot.';
+    return;
+  }
+  store.applySnapshot(payload as PaginatedSessions & { stats: SessionStats });
+}
+
+function receiveError() {
+  refreshError.value = 'Could not refresh live game sessions. Reconnect or reload to retry.';
+}
+
+wsService.on('sessions:snapshot', receiveSnapshot);
+wsService.on('sessions:error', receiveError);
+wsService.on('connection:ready', subscribe);
 
 async function loadSessions() {
+  if (connected.value) {
+    subscribe();
+    return;
+  }
   await store.fetchAllSessions({
     mode: showActiveOnly.value ? 'active' : undefined,
     page: currentPage.value,
-  });
+  }, true);
 }
 
 function handleFilterChange() {
@@ -43,7 +68,7 @@ function handlePageChange(page: number) {
 }
 
 function liveDuration(session: { startedAt: string; endedAt: string | null; duration: number | null }): string {
-  if (session.endedAt && session.duration !== null) {
+  if (session.duration !== null) {
     return formatDuration(session.duration);
   }
   const seconds = Math.floor((now.value - new Date(session.startedAt).getTime()) / 1000);
@@ -77,22 +102,36 @@ const maxTopGameSeconds = computed(() => {
 });
 
 onMounted(async () => {
-  await Promise.all([store.fetchStats(), loadSessions()]);
+  if (connected.value) subscribe();
+  else await Promise.all([store.fetchStats(), loadSessions()]);
+  if (unmounted) return;
   timer = setInterval(() => {
     now.value = Date.now();
-    store.fetchStats();
-  }, 5000);
+  }, 1000);
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (timer) clearInterval(timer);
+  stopConnectionListener();
+  wsService.send('sessions:unsubscribe', {});
+  wsService.off('sessions:snapshot', receiveSnapshot);
+  wsService.off('sessions:error', receiveError);
+  wsService.off('connection:ready', subscribe);
 });
 </script>
 
 <template>
-  <PageLayout :loading="loading">
+  <PageLayout>
     <template #title>Game Sessions</template>
     <template #subtitle>Who's playing what — now and historically</template>
+    <template #actions>
+      <span class="badge" :class="connected ? 'badge-success' : 'badge-ghost'" role="status">
+        {{ connected ? 'Live updates' : 'Live updates disconnected' }}
+      </span>
+    </template>
+
+    <div v-if="refreshError" class="alert alert-warning mb-4" role="alert">{{ refreshError }}</div>
 
     <!-- Stats Banner -->
     <div v-if="stats" class="stats shadow mb-6">

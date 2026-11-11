@@ -6,6 +6,7 @@ import { NotFoundError, ConflictError, ForbiddenError } from '../../shared/error
 import { KeyResource } from './keys.resource';
 import { broadcast } from '../../ws';
 import type { AddKeyInput, AssignKeyInput } from './keys.validation';
+import { assertGameVisible } from '@/modules/games/games.access';
 
 /** List keys for a game. Returns different shapes based on role. */
 export async function listKeys(req: Request) {
@@ -13,7 +14,7 @@ export async function listKeys(req: Request) {
   const user = req.user!;
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   if (user.role === 'admin') {
     // Admin: return all keys with claimer name
@@ -87,7 +88,7 @@ export async function claimKey(req: Request) {
   const user = req.user!;
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   // Check if user already has a key for this game
   const [alreadyClaimed] = await db

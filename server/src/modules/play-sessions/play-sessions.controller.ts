@@ -7,9 +7,8 @@ import { PlaySessionResource } from './play-sessions.resource';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
 import type { ListSessionsQuery, ListGameSessionsQuery } from './play-sessions.validation';
-
-/** Whole-second duration of a session, counting an open session up to now. */
-const durationSeconds = sql`COALESCE(${playSessions.endedAt}, CAST(strftime('%s','now') AS INTEGER)) - ${playSessions.startedAt}`;
+import { assertGameVisible } from '@/modules/games/games.access';
+import { confirmedSeconds, durationSeconds } from '@/modules/play-sessions/play-sessions.duration';
 
 /** Start playing a game — create a new play session */
 export async function startSession(req: Request) {
@@ -17,7 +16,7 @@ export async function startSession(req: Request) {
   const user = req.user!;
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   // Check for existing active session
   const [existing] = await db
@@ -31,7 +30,7 @@ export async function startSession(req: Request) {
   if (!newSession) throw new NotFoundError('Session not found after insert');
 
   const resource = PlaySessionResource.fromRow(newSession, game.name, game.icon ?? null, user.displayName || user.email || 'Player', user.email, user.avatarOptions as Record<string, unknown> | null);
-  broadcast({ type: 'session:started', payload: { gameId, session: resource as never } });
+  broadcast({ type: 'session:started', payload: { gameId, session: resource } });
   return resource;
 }
 
@@ -48,7 +47,11 @@ export async function endSession(req: Request) {
   if (session.endedAt) throw new ConflictError('Session has already ended');
 
   const now = new Date();
-  await db.update(playSessions).set({ endedAt: now }).where(eq(playSessions.id, sessionId));
+  const [ended] = await db.update(playSessions).set({
+    endedAt: now,
+    ...(session.runId ? { endReason: 'stopped' as const, trackedSeconds: confirmedSeconds(session, now) } : {}),
+  }).where(eq(playSessions.id, sessionId)).returning();
+  if (!ended) throw new NotFoundError('Session not found');
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
   const [sessionUser] = await db
@@ -58,7 +61,7 @@ export async function endSession(req: Request) {
     .limit(1);
 
   const resource = PlaySessionResource.fromRow(
-    { ...session, endedAt: now },
+    ended,
     game?.name ?? 'Unknown',
     game?.icon ?? null,
     sessionUser?.displayName || sessionUser?.email || 'Unknown',
@@ -75,7 +78,7 @@ export async function listGameSessions(req: Request) {
   const query = req.query as unknown as ListGameSessionsQuery;
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
-  if (!game) throw new NotFoundError('Game not found');
+  assertGameVisible(req, game);
 
   const conditions = [eq(playSessions.gameId, gameId)];
   if (query.active) {
@@ -89,6 +92,7 @@ export async function listGameSessions(req: Request) {
       userId: playSessions.userId,
       startedAt: playSessions.startedAt,
       endedAt: playSessions.endedAt,
+      trackedSeconds: playSessions.trackedSeconds,
       userName: users.displayName,
       userEmail: users.email,
       avatarOptions: users.avatarOptions,
@@ -104,6 +108,10 @@ export async function listGameSessions(req: Request) {
 /** List all sessions across all games */
 export async function listAllSessions(req: Request) {
   const query = req.query as unknown as ListSessionsQuery;
+  return querySessions(query);
+}
+
+export async function querySessions(query: ListSessionsQuery) {
   const { page, perPage, offset } = parsePagination(query);
 
   const conditions = [];
@@ -121,6 +129,7 @@ export async function listAllSessions(req: Request) {
         userId: playSessions.userId,
         startedAt: playSessions.startedAt,
         endedAt: playSessions.endedAt,
+        trackedSeconds: playSessions.trackedSeconds,
         gameName: games.name,
         gameIcon: games.icon,
         userName: users.displayName,

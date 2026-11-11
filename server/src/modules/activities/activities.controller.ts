@@ -7,6 +7,7 @@ import { NotFoundError, BadRequestError } from '../../shared/errors';
 import { ActivityResource } from './activities.resource';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
+import { durationSeconds } from '@/modules/play-sessions/play-sessions.duration';
 import type {
   CreateActivityInput,
   UpdateActivityInput,
@@ -449,9 +450,6 @@ export async function getDashboard() {
 async function getStats(db: any, playSessions: any, games: any, users: any, now: Date) {
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
-
-  /** Whole-second duration of a session, counting an open session up to now. */
-  const durationSeconds = sql`COALESCE(${playSessions.endedAt}, CAST(strftime('%s','now') AS INTEGER)) - ${playSessions.startedAt}`;
 
   const [activePlayersResult] = await db
     .select({ count: sql<number>`count(distinct ${playSessions.userId})` })

@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { db } from '../../db/client';
 import { users, oauthAccounts } from '../../db/schema';
+import { initialUserRole } from '../../db/initial-user-role';
 import { eq, and } from 'drizzle-orm';
 import { createSession, createSessionCookie, parseSessionCookie, validateSessionToken } from '../../auth/session';
 import { createOAuthStateCookie, parseOAuthStateCookie, clearOAuthStateCookie } from '../../auth/oauth-state';
@@ -207,6 +208,7 @@ async function findOrCreateUser(discordUser: DiscordUser, tokens: OAuth2Tokens):
       passwordHash: null,
       displayName: discordUser.global_name ?? discordUser.username,
       avatarOptions: discordUser.avatar ? { discordAvatar: discordUser.avatar } : null,
+      role: initialUserRole(),
     }).returning().get()!;
     tx.insert(oauthAccounts).values({
       userId: user.id, provider: PROVIDER_DISCORD, providerAccountId: discordUser.id, ...values,

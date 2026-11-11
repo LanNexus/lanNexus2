@@ -101,8 +101,8 @@ function avatarSrc(session: PlaySession): string {
   return getAvatarUrl(session.avatarOptions || { seed: String(session.userId) }, 'svg');
 }
 
-function formatDuration(startedAt: string): string {
-  const seconds = Math.floor((now.value - new Date(startedAt).getTime()) / 1000);
+function formatDuration(session: PlaySession): string {
+  const seconds = session.duration ?? Math.floor((now.value - new Date(session.startedAt).getTime()) / 1000);
   if (seconds < 60) return `${seconds}s`;
   const mins = Math.floor(seconds / 60);
   if (mins < 60) return `${mins}m`;
@@ -327,7 +327,7 @@ onUnmounted(() => {
                   <img :src="session.gameIcon" :alt="session.gameName" class="w-full h-full object-cover" />
                 </span>
                 <span class="text-sm font-medium">{{ session.userName || session.userEmail }}</span>
-                <span class="text-xs opacity-50 ml-2">{{ formatDuration(session.startedAt) }}</span>
+                <span class="text-xs opacity-50 ml-2">{{ formatDuration(session) }}</span>
               </div>
             </div>
           </div>

@@ -1,10 +1,12 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { APP_ROOT, env } from './config';
 import { requestLogger } from './middleware/request-logger';
 import { errorHandler } from './middleware/error';
+import { gameArchiveAccess } from '@/middleware/game-archive-access';
 import { authRouter } from './modules/auth/auth.routes';
 import { desktopAuthRouter } from '@/modules/auth/desktop.routes';
 import { keysRouter } from './modules/keys/keys.routes';
@@ -29,11 +31,21 @@ import {
 
 export function createApp() {
   const app = express();
+  const clientDistDir = path.join(APP_ROOT, 'client');
+  const clientIndexPath = path.join(clientDistDir, 'index.html');
 
   // Security
   app.use(helmet({
     contentSecurityPolicy: {
       directives: {
+        'img-src': [
+          "'self'",
+          'data:',
+          'https://images.igdb.com',
+          'https://cdn2.steamgriddb.com',
+          'https://shared.akamai.steamstatic.com',
+          'https://static.blockly.com',
+        ],
         'upgrade-insecure-requests': env.NODE_ENV === 'production' ? [] : null,
       },
     },
@@ -51,6 +63,8 @@ export function createApp() {
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
   });
+
+  app.use('/uploads', gameArchiveAccess);
 
   // Static file serving for uploads. The archive-specific mount must come
   // first: Express uses the first matching handler, so mounting the generic
@@ -111,6 +125,28 @@ export function createApp() {
   app.use(`${env.API_PREFIX}/servers`, serversRouter);
   app.use(`${env.API_PREFIX}/query`, queryRouter);
   app.use(env.API_PREFIX, oauthRouter);
+
+  if (existsSync(clientIndexPath)) {
+    app.use(express.static(clientDistDir));
+    app.get('*', (req, res, next) => {
+      if (
+        req.path === env.API_PREFIX ||
+        req.path.startsWith(`${env.API_PREFIX}/`) ||
+        req.path === '/uploads' ||
+        req.path.startsWith('/uploads/')
+      ) {
+        next();
+        return;
+      }
+
+      if (!req.accepts('html')) {
+        next();
+        return;
+      }
+
+      res.sendFile(clientIndexPath);
+    });
+  }
 
   // Error handler (must be last)
   app.use(errorHandler);

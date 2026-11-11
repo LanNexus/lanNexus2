@@ -1,6 +1,6 @@
 import { createAsyncRouter } from '../../shared/utils/async-handler';
 import { validate } from '../../middleware/validate';
-import { authenticate } from '../../middleware/auth';
+import { authenticate, optionalAuthenticate } from '@/middleware/auth';
 import { listSessionsQuerySchema, listGameSessionsQuerySchema } from './play-sessions.validation';
 import {
   startSession,
@@ -15,7 +15,7 @@ export const playSessionsRouter = createAsyncRouter();
 // Game-specific session routes
 playSessionsRouter.post('/:gameId/sessions', authenticate, startSession);
 playSessionsRouter.patch('/:gameId/sessions/:id', authenticate, endSession);
-playSessionsRouter.get('/:gameId/sessions', validate(listGameSessionsQuerySchema, 'query'), listGameSessions);
+playSessionsRouter.get('/:gameId/sessions', optionalAuthenticate, validate(listGameSessionsQuerySchema, 'query'), listGameSessions);
 
 // Global session routes
 playSessionsRouter.get('/sessions/stats', getSessionStats);
