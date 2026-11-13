@@ -98,9 +98,6 @@ function flushActiveTab() {
   const flushed = editorRef.value?.flush();
   if (!flushed) return;
   const key = activeTab.value;
-  // Never wipe a raw script with an empty workspace. This happens when a saved
-  // workspace cannot be loaded (e.g. it used blocks that no longer exist).
-  if (!flushed.code && scripts.value[key]) return;
   const stateChanged = JSON.stringify(blocklyState.value[key]) !== JSON.stringify(flushed.state);
   const codeChanged = scripts.value[key] !== flushed.code;
   if (!stateChanged && !codeChanged) return;
@@ -165,6 +162,7 @@ defineExpose({ flush: flushActiveTab });
           ref="editorRef"
           :key="activeTab"
           :model-value="blocklyState[activeTab] || undefined"
+          :code="scripts[activeTab]"
           :editor-type="editorType"
           :include-game-key="includeGameKey"
           :server-configs="serverConfigs"

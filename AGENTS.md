@@ -904,6 +904,25 @@ import { uploadImage, UPLOAD_BASE_URL } from '@/middleware/upload';
 
 ## Client (Vue 3 + Pinia)
 
+### Blockly editor
+
+[client/src/blocky/](client/src/blocky/) ports the ServerV2 Blockly block definitions, generators,
+toolboxes, and workspace layout. Keep the original block type names, input
+names, extra state, and generated runtime calls compatible with saved ServerV2
+workspace JSON. The new API continues storing workspace objects in the existing
+`*Blockly` fields; no database or workspace migration is required.
+
+[BlocklyEditor.vue](client/src/components/BlocklyEditor.vue) adapts that editor to [RunScripts.vue](client/src/components/RunScripts.vue).
+Opening or switching tabs does not regenerate an unchanged saved script.
+Fullscreen moves the existing workspace to the page body, keeps Blockly's
+floating fields and dropdowns above it, and resizes without resetting the
+viewport. It restores body scrolling when closed or unmounted.
+The game-server edit form supplies its uploaded config names and URLs to the
+Download Config block; a new server has no uploaded configs yet.
+
+Run the compatibility tests from `client/` with
+`bun test test/blockly-compatibility.test.ts`.
+
 ### API layer
 
 ```typescript

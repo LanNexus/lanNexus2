@@ -1,199 +1,378 @@
-/**
- * Toolbox definitions for the Blocky catalog.
- */
+// Toolbox Configuration
 import type * as Blockly from 'blockly';
-import { BLOCK_TYPES } from './blocks';
-import { setServerConfigs } from './variables';
-import type { EditorType, ServerConfig } from './types';
+import { setCustomVars, setServerConfigs } from './blocks.js';
 
-export interface ToolboxConfigParams {
-  editorType: EditorType;
-  includeGameKey: boolean;
-  serverConfigs: ServerConfig[];
-  customVars: boolean;
+export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
+    "kind": "categoryToolbox",
+    "contents": [
+        {
+            "kind": "category",
+            "name": "Run",
+            "colour": "#2ea85a",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "run_block"
+                },
+                {
+                    "kind": "block",
+                    "type": "key_value_pair"
+                },
+                {
+                    "kind": "block",
+                    "type": "key_equals_value_pair"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "File",
+            "colour": "#5b93d4",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "create_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "remove_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "copy_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "move_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "line_literal"
+                },
+                {
+                    "kind": "block",
+                    "type": "find_replace_in_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "append_file"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Configs",
+            "colour": "#e8913a",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "download_server_config"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Hex File",
+            "colour": "#6c5292",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "create_hex_file"
+                },
+                {
+                    "kind": "block",
+                    "type": "hex_section"
+                },
+                {
+                    "kind": "block",
+                    "type": "utf16le_encode"
+                },
+                {
+                    "kind": "block",
+                    "type": "ansi_encode"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Folder",
+            "colour": "#3da882",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "create_folder"
+                },
+                {
+                    "kind": "block",
+                    "type": "remove_folder"
+                },
+                {
+                    "kind": "block",
+                    "type": "copy_folder"
+                },
+                {
+                    "kind": "block",
+                    "type": "move_folder"
+                }
+            ]
+        },
+
+        {
+            "kind": "category",
+            "name": "Registry",
+            "colour": "#e05252",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "edit_registry"
+                },
+                {
+                    "kind": "block",
+                    "type": "delete_registry"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Variables",
+            "colour": "#4fb6d8",
+            "contents": [
+                {
+                    "kind": "block",
+                    "type": "gameexe_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "port_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "maxplayers_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "gameid_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "gamename_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "installpath_variable"
+                },
+                {
+                    "kind": "block",
+                    "type": "gametype_variable"
+                }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Text",
+            "colour": "#d7c768",
+            "contents": [
+                // {
+                //     "kind": "block",
+                //     "type": "text_literal"
+                // },
+                {
+                    "kind": "block",
+                    "type": "text_compose"
+                }
+            ]
+        }
+    ]
+
+};
+
+export interface ToolboxOptions {
+    editorType?: 'game' | 'server' | 'both';
+    includeGameKey?: boolean;
+    serverConfigs?: { name: string; url: string }[];
+    customVars?: boolean | { name: string; value: string }[];
 }
 
-function blockItem(type: string): Blockly.utils.toolbox.BlockInfo {
-  return { kind: 'block', type };
-}
+export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils.toolbox.ToolboxDefinition => {
+    // Update the module-level config names so the dropdown reflects the current list
+    setServerConfigs(options.serverConfigs ?? []);
+    if (Array.isArray(options.customVars)) setCustomVars(options.customVars);
 
-function category(
-  name: string,
-  colour: string,
-  types: string[],
-): Blockly.utils.toolbox.StaticCategoryInfo {
-  return {
-    kind: 'category',
-    name,
-    colour,
-    contents: types.map(blockItem),
-    id: undefined,
-    categorystyle: undefined,
-    cssconfig: undefined,
-    hidden: undefined,
-  };
-}
+    const isServer = options.editorType === 'server' || options.editorType === 'both';
+    const isGame = options.editorType !== 'server';
 
-const GAME_VARIABLES = [
-  BLOCK_TYPES.GAMEEXE_VARIABLE,
-  BLOCK_TYPES.USERNAME_VARIABLE,
-  BLOCK_TYPES.GAMEID_VARIABLE,
-  BLOCK_TYPES.GAMENAME_VARIABLE,
-  BLOCK_TYPES.INSTALLPATH_VARIABLE,
-  BLOCK_TYPES.GAMETYPE_VARIABLE,
-];
+    // Game editor: game-focused variables (no port/maxplayers)
+    // Server editor: server-focused variables (port, maxplayers; no gamekey)
+    const variablesContents: Blockly.utils.toolbox.ToolboxItemInfo[] = isServer
+        ? [
+            { kind: "block", type: "gameexe_variable" },
+            { kind: "block", type: "port_variable" },
+            { kind: "block", type: "maxplayers_variable" },
+            { kind: "block", type: "ip_variable" },
+            { kind: "block", type: "gameid_variable" },
+            { kind: "block", type: "gamename_variable" },
+            { kind: "block", type: "installpath_variable" },
+            { kind: "block", type: "gametype_variable" },
+            { kind: "block", type: "queryport_variable" },
+        ]
+        : [
+            { kind: "block", type: "gameexe_variable" },
+            { kind: "block", type: "username_variable" },
+            { kind: "block", type: "gameid_variable" },
+            { kind: "block", type: "gamename_variable" },
+            { kind: "block", type: "installpath_variable" },
+            { kind: "block", type: "gametype_variable" },
+        ];
 
-const SERVER_VARIABLES = [
-  BLOCK_TYPES.GAMEEXE_VARIABLE,
-  BLOCK_TYPES.PORT_VARIABLE,
-  BLOCK_TYPES.MAXPLAYERS_VARIABLE,
-  BLOCK_TYPES.IP_VARIABLE,
-  BLOCK_TYPES.GAMEID_VARIABLE,
-  BLOCK_TYPES.GAMENAME_VARIABLE,
-  BLOCK_TYPES.INSTALLPATH_VARIABLE,
-  BLOCK_TYPES.GAMETYPE_VARIABLE,
-  BLOCK_TYPES.QUERYPORT_VARIABLE,
-];
+    if (options.editorType === 'both') {
+        variablesContents.splice(1, 0, { kind: "block", type: "username_variable" });
+    }
 
-const BOTH_VARIABLES = [
-  BLOCK_TYPES.GAMEEXE_VARIABLE,
-  BLOCK_TYPES.USERNAME_VARIABLE,
-  BLOCK_TYPES.PORT_VARIABLE,
-  BLOCK_TYPES.MAXPLAYERS_VARIABLE,
-  BLOCK_TYPES.IP_VARIABLE,
-  BLOCK_TYPES.GAMEID_VARIABLE,
-  BLOCK_TYPES.GAMENAME_VARIABLE,
-  BLOCK_TYPES.INSTALLPATH_VARIABLE,
-  BLOCK_TYPES.GAMETYPE_VARIABLE,
-  BLOCK_TYPES.QUERYPORT_VARIABLE,
-];
+    if (options.includeGameKey) {
+        variablesContents.push({ kind: "block", type: "gamekey_variable" });
+    }
 
-function variablesFor(editorType: EditorType, includeGameKey: boolean): string[] {
-  const base =
-    editorType === 'game' ? GAME_VARIABLES : editorType === 'server' ? SERVER_VARIABLES : BOTH_VARIABLES;
-  return includeGameKey ? [...base, BLOCK_TYPES.GAMEKEY_VARIABLE] : [...base];
-}
+    const contents: Blockly.utils.toolbox.ToolboxItemInfo[] = [
+        {
+            kind: "category",
+            name: "Run",
+            colour: "#2ea85a",
+            contents: [
+                { kind: "block", type: "run_block" },
+                ...(isServer ? [{ kind: "block" as const, type: "run_command" }] : []),
+                { kind: "block", type: "key_value_pair" },
+                { kind: "block", type: "key_equals_value_pair" }
+            ]
+        },
+        {
+            kind: "category",
+            name: "File",
+            colour: "#5b93d4",
+            contents: [
+                { kind: "block", type: "create_file" },
+                { kind: "block", type: "remove_file" },
+                { kind: "block", type: "copy_file" },
+                { kind: "block", type: "move_file" },
+                { kind: "block", type: "line_literal" },
+                { kind: "block", type: "find_replace_in_file" },
+                { kind: "block", type: "append_file" },
+            ]
+        },
+        ...(isServer ? [{
+            kind: "category" as const,
+            name: "Configs",
+            colour: "#e8913a",
+            contents: [
+                { kind: "block" as const, type: "download_server_config" },
+            ]
+        }] : []),
+        ...(isGame ? [{
+            kind: "category" as const,
+            name: "Agent",
+            colour: "#7566c2",
+            contents: [
+                { kind: "block" as const, type: "get_or_start_server" },
+                { kind: "block" as const, type: "game_server_ip" },
+                { kind: "block" as const, type: "game_server_port" },
+                { kind: "block" as const, type: "game_server_address" },
+            ]
+        }] : []),
+        {
+            kind: "category",
+            name: "Hex File",
+            colour: "#6c5292",
+            contents: [
+                { kind: "block", type: "create_hex_file" },
+                { kind: "block", type: "hex_section" },
+                { kind: "block", type: "utf16le_encode" },
+                { kind: "block", type: "ansi_encode" }
+            ]
+        },
+        {
+            kind: "category",
+            name: "Folder",
+            colour: "#3da882",
+            contents: [
+                { kind: "block", type: "create_folder" },
+                { kind: "block", type: "remove_folder" },
+                { kind: "block", type: "copy_folder" },
+                { kind: "block", type: "move_folder" }
+            ]
+        },
+        {
+            kind: "category",
+            name: "Registry",
+            colour: "#e05252",
+            contents: [
+                { kind: "block", type: "edit_registry" },
+                { kind: "block", type: "delete_registry" }
+            ]
+        },
+        {
+            kind: "category",
+            name: "Variables",
+            colour: "#4fb6d8",
+            contents: variablesContents
+        },
+        {
+            kind: "category",
+            name: "Custom Vars",
+            colour: "#c96a1a",
+            contents: [
+                { kind: "block", type: "set_variable" },
+                { kind: "block", type: "get_variable" }
+            ]
+        },
+        {
+            kind: "category",
+            name: "Text",
+            colour: "#d7c768",
+            contents: [
+                // { kind: "block", type: "text_literal" },
+                { kind: "block", type: "text_compose" }
+            ]
+        },
+    ];
 
-const FILE_TYPES = [
-  BLOCK_TYPES.CREATE_FILE,
-  BLOCK_TYPES.REMOVE_FILE,
-  BLOCK_TYPES.COPY_FILE,
-  BLOCK_TYPES.MOVE_FILE,
-  BLOCK_TYPES.LINE_LITERAL,
-  BLOCK_TYPES.FIND_REPLACE_IN_FILE,
-  BLOCK_TYPES.APPEND_FILE,
-];
+    return {
+        kind: "categoryToolbox",
+        contents: options.customVars === false
+            ? contents.filter((item) => !('name' in item) || item.name !== 'Custom Vars')
+            : contents,
+    };
+};
 
-const HEX_TYPES = [
-  BLOCK_TYPES.CREATE_HEX_FILE,
-  BLOCK_TYPES.HEX_SECTION,
-  BLOCK_TYPES.UTF16LE_ENCODE,
-  BLOCK_TYPES.ANSI_ENCODE,
-];
+export const createPackageToolboxConfig = (): Blockly.utils.toolbox.ToolboxDefinition => {
+    const contents: Blockly.utils.toolbox.ToolboxItemInfo[] = [
+        {
+            kind: "category",
+            name: "Install",
+            colour: "#c87941",
+            contents: [
+                { kind: "block", type: "run_installer" },
+                { kind: "block", type: "installer_arg" },
+                { kind: "block", type: "installer_arg_string" },
+                { kind: "block", type: "extract_archive" },
+            ]
+        },
+        {
+            kind: "category",
+            name: "Variables",
+            colour: "#4fb6d8",
+            contents: [
+                { kind: "block", type: "package_file_variable" },
+                { kind: "block", type: "package_location_variable" },
+            ]
+        },
+        {
+            kind: "category",
+            name: "Text",
+            colour: "#d7c768",
+            contents: [
+                { kind: "block", type: "text_compose" }
+            ]
+        }
+    ];
 
-const FOLDER_TYPES = [
-  BLOCK_TYPES.CREATE_FOLDER,
-  BLOCK_TYPES.REMOVE_FOLDER,
-  BLOCK_TYPES.COPY_FOLDER,
-  BLOCK_TYPES.MOVE_FOLDER,
-];
-
-const REGISTRY_TYPES = [BLOCK_TYPES.EDIT_REGISTRY, BLOCK_TYPES.DELETE_REGISTRY];
-
-const AGENT_TYPES = [
-  BLOCK_TYPES.GET_OR_START_SERVER,
-  BLOCK_TYPES.GAME_SERVER_IP,
-  BLOCK_TYPES.GAME_SERVER_PORT,
-  BLOCK_TYPES.GAME_SERVER_ADDRESS,
-];
-
-/** Build a game/server toolbox. */
-export function createToolboxConfig(params: ToolboxConfigParams): Blockly.utils.toolbox.ToolboxInfo {
-  const { editorType, includeGameKey, serverConfigs, customVars } = params;
-  setServerConfigs(serverConfigs);
-
-  const isServer = editorType === 'server' || editorType === 'both';
-  const isGame = editorType === 'game' || editorType === 'both';
-
-  const runTypes: string[] = [BLOCK_TYPES.RUN];
-  if (isServer) runTypes.push(BLOCK_TYPES.RUN_COMMAND);
-  runTypes.push(BLOCK_TYPES.KEY_VALUE_PAIR, BLOCK_TYPES.KEY_EQUALS_VALUE_PAIR);
-
-  const contents: Blockly.utils.toolbox.ToolboxItemInfo[] = [
-    category('Run', '#2ea85a', runTypes),
-    category('File', '#5b93d4', FILE_TYPES),
-  ];
-  if (isServer) {
-    contents.push(category('Configs', '#e8913a', [BLOCK_TYPES.DOWNLOAD_SERVER_CONFIG]));
-  }
-  if (isGame) {
-    contents.push(category('Agent', '#7566c2', AGENT_TYPES));
-  }
-  contents.push(
-    category('Hex File', '#6c5292', HEX_TYPES),
-    category('Folder', '#3da882', FOLDER_TYPES),
-    category('Registry', '#e05252', REGISTRY_TYPES),
-    category('Variables', '#4fb6d8', variablesFor(editorType, includeGameKey)),
-  );
-  if (customVars) {
-    contents.push(
-      category('Custom Vars', '#c96a1a', [
-        BLOCK_TYPES.CUSTOM_VAR_FRAME,
-        BLOCK_TYPES.CUSTOM_VARIABLE,
-        BLOCK_TYPES.SET_VARIABLE,
-        BLOCK_TYPES.GET_VARIABLE,
-      ]),
-    );
-  }
-  contents.push(category('Text', '#d7c768', [BLOCK_TYPES.TEXT_COMPOSE]));
-
-  return { kind: 'categoryToolbox', contents };
-}
-
-/** Build the package installer toolbox. */
-export function createPackageToolboxConfig(): Blockly.utils.toolbox.ToolboxInfo {
-  return {
-    kind: 'categoryToolbox',
-    contents: [
-      category('Install', '#c87941', [
-        BLOCK_TYPES.RUN_INSTALLER,
-        BLOCK_TYPES.INSTALLER_ARG,
-        BLOCK_TYPES.INSTALLER_ARG_STRING,
-        BLOCK_TYPES.EXTRACT_ARCHIVE,
-      ]),
-      category('Variables', '#4fb6d8', [
-        BLOCK_TYPES.PACKAGE_FILE_VARIABLE,
-        BLOCK_TYPES.PACKAGE_LOCATION_VARIABLE,
-      ]),
-      category('Text', '#d7c768', [BLOCK_TYPES.TEXT_COMPOSE]),
-    ],
-  };
-}
-
-/** Fallback toolbox used when no editor type is supplied. */
-export const toolboxConfig: Blockly.utils.toolbox.ToolboxInfo = {
-  kind: 'categoryToolbox',
-  contents: [
-    category('Run', '#2ea85a', [
-      BLOCK_TYPES.RUN,
-      BLOCK_TYPES.RUN_COMMAND,
-      BLOCK_TYPES.KEY_VALUE_PAIR,
-      BLOCK_TYPES.KEY_EQUALS_VALUE_PAIR,
-    ]),
-    category('File', '#5b93d4', FILE_TYPES),
-    category('Configs', '#e8913a', [BLOCK_TYPES.DOWNLOAD_SERVER_CONFIG]),
-    category('Hex File', '#6c5292', HEX_TYPES),
-    category('Folder', '#3da882', FOLDER_TYPES),
-    category('Registry', '#e05252', REGISTRY_TYPES),
-    category('Variables', '#4fb6d8', [
-      BLOCK_TYPES.GAMEEXE_VARIABLE,
-      BLOCK_TYPES.PORT_VARIABLE,
-      BLOCK_TYPES.MAXPLAYERS_VARIABLE,
-      BLOCK_TYPES.GAMEID_VARIABLE,
-      BLOCK_TYPES.GAMENAME_VARIABLE,
-      BLOCK_TYPES.INSTALLPATH_VARIABLE,
-      BLOCK_TYPES.GAMETYPE_VARIABLE,
-    ]),
-    category('Text', '#d7c768', [BLOCK_TYPES.TEXT_COMPOSE]),
-  ],
+    return { kind: "categoryToolbox", contents };
 };

@@ -2,31 +2,30 @@
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import * as Blockly from 'blockly';
 import {
-  ensureRegistered,
+  createWorkspace,
+  destroyWorkspace,
   generateCode,
+  loadFromJSON,
+  resizeWorkspace,
   createToolboxConfig,
-  enforceWorkspaceRules,
-  refreshVariableDropdowns,
-  restorePendingVariableSelections,
+  createBlocklyTheme,
 } from '../blocky';
 import type { EditorType, ServerConfig } from '../blocky';
 
+defineOptions({ inheritAttrs: false });
+
 const props = withDefaults(
   defineProps<{
-    /** Existing workspace state (serialized JSON) to load */
     modelValue?: Record<string, unknown>;
-    /** Whether the editor is disabled */
+    code?: string;
     disabled?: boolean;
-    /** Which toolbox catalog to show */
     editorType?: EditorType;
-    /** Include the game key variable */
     includeGameKey?: boolean;
-    /** Downloadable server configs for the Download Config block */
     serverConfigs?: ServerConfig[];
-    /** Show the Custom Vars category */
     customVars?: boolean;
   }>(),
   {
+    code: '',
     editorType: 'both',
     includeGameKey: false,
     serverConfigs: () => [],
@@ -35,246 +34,209 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  /** Emits generated JS code + serialized workspace state (JSON) */
   change: [code: string, state: Record<string, unknown>];
-  /** Emits when saved workspace state could not be loaded */
   'load-failed': [];
 }>();
 
 const workspaceDiv = ref<HTMLDivElement | null>(null);
+const isFullscreen = ref(false);
+const loadFailed = ref(false);
 let workspace: Blockly.WorkspaceSvg | null = null;
+let themeObserver: MutationObserver | undefined;
+let savedState = '';
+let lastEmittedState = '';
+let edited = false;
+let previousOverflow = '';
+let disposed = false;
 
-const THEME_NAME = 'lannexus';
-
-// ── Theme ──────────────────────────────────────────────────────────────
-
-/**
- * Read the active daisyUI theme tokens. Values are OKLCH triplets such as
- * "49.12% 0.3096 275.75", so they are wrapped in oklch() for SVG fills.
- */
-function readThemeColours() {
-  const styles = getComputedStyle(document.documentElement);
-  const read = (name: string) => styles.getPropertyValue(name).trim();
-  return {
-    b1: read('--b1'),
-    b2: read('--b2'),
-    bc: read('--bc'),
-    p: read('--p'),
-  };
+function getState(): Record<string, unknown> {
+  return workspace ? Blockly.serialization.workspaces.save(workspace) : {};
 }
 
-function buildTheme(): Blockly.Theme {
-  const c = readThemeColours();
-  // Match the app's font stack so the editor does not look like a foreign widget.
-  const family =
-    getComputedStyle(document.body).fontFamily || 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-
-  return Blockly.Theme.defineTheme(THEME_NAME, {
-    name: THEME_NAME,
-    base: Blockly.Themes.Classic,
-    componentStyles: {
-      workspaceBackgroundColour: `oklch(${c.b1})`,
-      toolboxBackgroundColour: `oklch(${c.b2})`,
-      toolboxForegroundColour: `oklch(${c.bc})`,
-      flyoutBackgroundColour: `oklch(${c.b2})`,
-      flyoutForegroundColour: `oklch(${c.bc})`,
-      flyoutOpacity: 1,
-      scrollbarColour: `oklch(${c.bc})`,
-      scrollbarOpacity: 0.35,
-      insertionMarkerColour: `oklch(${c.p})`,
-      insertionMarkerOpacity: 0.3,
-      markerColour: `oklch(${c.bc})`,
-      cursorColour: `oklch(${c.bc})`,
-      selectedGlowColour: `oklch(${c.p})`,
-      selectedGlowOpacity: 0.3,
-    },
-    fontStyle: {
-      family,
-      weight: 'normal',
-      size: 12,
-    },
-  });
+function flush(): { code: string; state: Record<string, unknown> } {
+  const state = getState();
+  // Merely opening a saved workspace must not rewrite its companion script.
+  if (workspace && JSON.stringify(state) !== savedState) edited = true;
+  if (!workspace || !edited) {
+    return { code: props.code, state: props.modelValue ?? {} };
+  }
+  return { code: generateCode(workspace), state: getState() };
 }
 
-/** Recolour the grid pattern lines, which Blockly creates with a fixed colour. */
-function updateGridColour() {
-  if (!workspaceDiv.value) return;
-  const bc = getComputedStyle(document.documentElement).getPropertyValue('--bc').trim();
-  if (!bc) return;
-  workspaceDiv.value.querySelectorAll('[id^="blocklyGridPattern"] line').forEach((line) => {
-    line.setAttribute('stroke', `oklch(${bc} / 0.18)`);
-  });
+function syncFlyoutScrollbar(selector: string) {
+  const flyout = workspaceDiv.value?.querySelector(selector);
+  const scrollbar = flyout?.nextElementSibling;
+  const handle = scrollbar?.querySelector('.blocklyScrollbarHandle');
+  if (!(flyout instanceof SVGElement) || !(handle instanceof SVGElement)) return;
+  const hidden = flyout.getAttribute('display') === 'none' || flyout.style.display === 'none';
+  handle.style.display = hidden ? 'none' : 'block';
+  if (hidden) scrollbar?.setAttribute('width', '0');
+  else scrollbar?.removeAttribute('width');
 }
 
-function applyTheme() {
-  if (!workspace) return;
-  // setTheme() already refreshes the workspace and all subscribed components.
-  workspace.setTheme(buildTheme());
-  updateGridColour();
+function onChange(event: Blockly.Events.Abstract) {
+  if (!workspace || disposed) return;
+  if (event.isUiEvent) {
+    if (event.type === 'trashcan_open' || event.type === 'toolbox_item_select') {
+      nextTick(() => {
+        syncFlyoutScrollbar('.blocklyTrashcanFlyout');
+        syncFlyoutScrollbar('.blocklyToolboxFlyout');
+      });
+    }
+    return;
+  }
+  const result = flush();
+  const serialized = JSON.stringify(result.state);
+  if (!edited || serialized === lastEmittedState) return;
+  lastEmittedState = serialized;
+  emit('change', result.code, result.state);
 }
 
-// ── Workspace lifecycle ────────────────────────────────────────────────
+function restoreBody() {
+  document.body.style.overflow = previousOverflow;
+  document.body.classList.remove('blockly-fullscreen-active');
+}
 
-function initWorkspace() {
-  // The component can unmount before the nextTick callback runs (e.g. a rapid
-  // tab switch); never inject into a detached element.
-  if (!workspaceDiv.value || !workspaceDiv.value.isConnected) return;
+async function toggleFullscreen() {
+  Blockly.hideChaff();
+  if (!isFullscreen.value) {
+    previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('blockly-fullscreen-active');
+  } else {
+    restoreBody();
+  }
+  isFullscreen.value = !isFullscreen.value;
+  await nextTick();
+  if (workspace && !disposed) resizeWorkspace(workspace);
+}
 
-  // Register all Blocky blocks and generators exactly once.
-  ensureRegistered();
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isFullscreen.value) {
+    event.preventDefault();
+    toggleFullscreen();
+  }
+}
 
-  const toolbox = createToolboxConfig({
-    editorType: props.editorType,
-    includeGameKey: props.includeGameKey,
-    serverConfigs: props.serverConfigs,
-    customVars: props.customVars,
-  });
+onMounted(async () => {
+  await nextTick();
+  if (disposed || !workspaceDiv.value?.isConnected) return;
 
-  // Create the workspace and load its state without emitting change events.
-  // Events are disabled while the workspace is built so rendering never
-  // overwrites the script before the user has had a chance to edit it.
   Blockly.Events.disable();
   try {
-    workspace = Blockly.inject(workspaceDiv.value, {
-      toolbox,
-      grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
-      zoom: { controls: true, wheel: true, startScale: 0.8, minScale: 0.5, maxScale: 2 },
-      trashcan: true,
-      scrollbars: true,
-      renderer: 'zelos',
-      theme: buildTheme(),
+    workspace = createWorkspace({
+      workspaceContainer: workspaceDiv.value,
+      toolboxDefinition: createToolboxConfig({
+        editorType: props.editorType,
+        includeGameKey: props.includeGameKey,
+        serverConfigs: props.serverConfigs,
+        customVars: props.customVars,
+      }),
+      themeFactory: createBlocklyTheme,
     });
-
-    // Load existing workspace state from JSON
-    if (props.modelValue) {
-      try {
-        Blockly.serialization.workspaces.load(props.modelValue, workspace);
-      } catch {
-        // Deserialization is not atomic: blocks created before the failure
-        // would otherwise remain and their generated code would overwrite the
-        // raw script. Clear them and let the parent know to drop the stale
-        // blockly state.
-        workspace.clear();
+    if (props.modelValue && Object.keys(props.modelValue).length > 0) {
+      if (!loadFromJSON(workspace, JSON.stringify(props.modelValue))) {
+        loadFailed.value = true;
         emit('load-failed');
       }
     }
+    savedState = JSON.stringify(getState());
+    lastEmittedState = savedState;
   } finally {
     Blockly.Events.enable();
   }
 
-  // Restore deferred dropdown selections, then enforce workspace rules.
-  restorePendingVariableSelections(workspace);
-  enforceWorkspaceRules(workspace);
-
-  // Match the grid lines to the active theme
-  updateGridColour();
-
-  // Listen for changes. UI events (theme changes, viewport moves, selections)
-  // must not regenerate the script — only real workspace edits should.
-  workspace.addChangeListener((event: Blockly.Events.Abstract) => {
-    if (!workspace) return;
-    if (event.isUiEvent) return;
-    enforceWorkspaceRules(workspace);
-    refreshVariableDropdowns(workspace);
-    // Serialize workspace to JSON state
-    const state = Blockly.serialization.workspaces.save(workspace);
-    // Generate JS from workspace
-    const jsCode = generateCode(workspace);
-    emit('change', jsCode, state);
+  workspace.addChangeListener(onChange);
+  themeObserver = new MutationObserver(() => {
+    workspace?.setTheme(createBlocklyTheme(Blockly));
   });
-
-  // If the restored workspace generates code, emit it so the parent's raw
-  // script stays in sync with the visual state. Empty workspaces are left
-  // alone so a code-only script is never wiped by rendering.
-  const jsCode = generateCode(workspace);
-  if (jsCode) {
-    const state = Blockly.serialization.workspaces.save(workspace);
-    emit('change', jsCode, state);
-  }
-}
-
-function getState(): Record<string, unknown> {
-  if (!workspace) return {};
-  return Blockly.serialization.workspaces.save(workspace);
-}
-
-/**
- * Synchronously return the current generated code and workspace state. Used by
- * the parent to flush pending edits before switching tabs or submitting, since
- * Blockly change events are asynchronous.
- */
-function flush(): { code: string; state: Record<string, unknown> } {
-  if (!workspace) return { code: '', state: {} };
-  enforceWorkspaceRules(workspace);
-  return {
-    code: generateCode(workspace),
-    state: Blockly.serialization.workspaces.save(workspace),
-  };
-}
-
-let observer: MutationObserver | undefined;
-
-onMounted(() => {
-  // Wait one tick so the div has dimensions before Blockly injects
-  nextTick(() => initWorkspace());
-
-  observer = new MutationObserver(() => {
-    applyTheme();
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'class'],
   });
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  document.addEventListener('keydown', onKeydown);
 });
 
 onBeforeUnmount(() => {
-  observer?.disconnect();
+  disposed = true;
+  themeObserver?.disconnect();
+  document.removeEventListener('keydown', onKeydown);
+  if (isFullscreen.value) restoreBody();
   if (workspace) {
+    destroyWorkspace(workspace);
     workspace.dispose();
     workspace = null;
   }
 });
 
-// Expose for parent
 defineExpose({ getState, flush });
 </script>
 
 <template>
-  <div
-    class="blockly-workspace w-full h-[400px] border border-base-300 rounded-lg"
-    ref="workspaceDiv"
-    :class="{ 'opacity-50 pointer-events-none': disabled }"
-  />
+  <Teleport to="body" :disabled="!isFullscreen">
+    <div
+      class="blockly-editor w-full"
+      :class="isFullscreen ? 'blockly-editor-fullscreen bg-base-100 p-4' : 'relative'"
+    >
+      <div class="flex items-center justify-between pb-2">
+        <span v-if="loadFailed" class="text-error text-sm" role="alert">
+          The saved workspace could not be loaded. The original script has been preserved.
+        </span>
+        <span v-else />
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          :aria-pressed="isFullscreen"
+          @click="toggleFullscreen"
+        >
+          {{ isFullscreen ? 'Exit Fullscreen' : 'Fullscreen' }}
+        </button>
+      </div>
+      <div
+        ref="workspaceDiv"
+        class="blockly-workspace w-full"
+        :class="{ 'opacity-50 pointer-events-none': disabled }"
+        :style="{ height: isFullscreen ? 'calc(100dvh - 6rem)' : '320px' }"
+      />
+    </div>
+  </Teleport>
 </template>
 
 <style>
-/*
-  Blockly's zelos renderer hardcodes light-mode field colours. Override them
-  with daisyUI theme tokens so inputs stay legible in both light and dark.
-  Scoped to the workspace element to beat the renderer's class selectors.
-*/
-.blockly-workspace .blocklyNonEditableField > rect:not(.blocklyDropdownRect),
-.blockly-workspace .blocklyEditableField > rect:not(.blocklyDropdownRect) {
-  fill: oklch(var(--b2));
+.blockly-editor-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
 }
 
-.blockly-workspace .blocklyNonEditableField > text,
-.blockly-workspace .blocklyEditableField > text,
-.blockly-workspace .blocklyNonEditableField > g > text,
-.blockly-workspace .blocklyEditableField > g > text {
+.blockly-fullscreen-active .blocklyWidgetDiv,
+.blockly-fullscreen-active .blocklyDropDownDiv,
+.blockly-fullscreen-active .blocklyTooltipDiv {
+  z-index: 100;
+}
+
+.blocklyHtmlInput {
+  background-color: white;
+  color: #111827;
+}
+
+.app-blockly-theme .blocklyCommentText {
   fill: oklch(var(--bc));
 }
 
-/* Blockly dropdowns are appended to the page body, so these are global. */
-.blocklyDropDownDiv {
+.app-blockly-theme .blocklyCommentTextarea {
   background-color: oklch(var(--b2));
-  border: 1px solid oklch(var(--b3));
   color: oklch(var(--bc));
+  border: 1px solid oklch(var(--b3));
 }
 
-.blocklyDropDownDiv .blocklyMenuItemHighlight {
-  background-color: oklch(var(--b3));
+.app-blockly-theme .blocklyCommentHandleFill {
+  fill: oklch(var(--bc) / 0.6);
 }
 
-/* Shadow blocks should not render a mutator icon. */
-.blocklyShadow .blocklyIconGroup {
-  display: none;
+.app-blockly-theme .blocklyCommentHandleTarget {
+  fill: oklch(var(--a));
 }
 </style>

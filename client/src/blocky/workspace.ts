@@ -1,146 +1,850 @@
-/**
- * Workspace rules: single Start enforcement, disconnected-block hatching, and
- * input validation.
- */
 import * as Blockly from 'blockly';
-import { BLOCK_TYPES, cleanupAutoChildren } from './blocks';
-import type { BlockValidationIssue } from './types';
+import { javascriptGenerator } from 'blockly/javascript';
+import { BLOCK_TYPES, registerBlocks, registerGenerators } from './blocks.js';
+import { toolboxConfig } from './toolboxes.js';
 
-export const DISCONNECTED_REASON = 'disconnected';
-
-/** Re-entrancy guard so rule application never recurses into itself. */
-let applyingRules = false;
-
-/** Start block that currently carries the "extra Start removed" warning. */
-let warnedStart: Blockly.Block | null = null;
-
-/** Blocks that are never hatched for being disconnected from Start. */
-export function isExemptFromDisconnection(block: Blockly.Block): boolean {
-  return block.type === BLOCK_TYPES.CUSTOM_VAR_FRAME;
-}
-
-/** Collect every block reachable from root through inputs and next links. */
-function collectReachable(root: Blockly.Block): Set<Blockly.Block> {
-  const seen = new Set<Blockly.Block>();
-  const stack: Blockly.Block[] = [root];
-  while (stack.length > 0) {
-    const block = stack.pop();
-    if (!block || seen.has(block)) continue;
-    seen.add(block);
-    for (const input of block.inputList) {
-      const target = input.connection?.targetBlock();
-      if (target) stack.push(target);
+declare global {
+    interface Window {
+        Blockly?: typeof Blockly;
     }
-    const next = block.getNextBlock();
-    if (next) stack.push(next);
-  }
-  return seen;
 }
 
-function clearTransientWarning(): void {
-  if (warnedStart && !warnedStart.isDisposed()) {
-    warnedStart.setWarningText(null);
-  }
-  warnedStart = null;
-}
+type Runtime = {
+    run: (
+        gameEXE: string,
+        launchParams?: string | Record<string, string>,
+    ) => Promise<unknown> | unknown;
+    runCommand?: (
+        command: string,
+        cwd: string,
+        options?: {
+            newWindow?: boolean;
+            detached?: boolean;
+        },
+    ) => Promise<unknown> | unknown;
+    createFolder: (path: string, name: string) => Promise<unknown> | unknown;
+    createFile: (
+        path: string,
+        name: string,
+        lines: string[],
+    ) => Promise<unknown> | unknown;
+    removeFolder: (path: string, name: string) => Promise<unknown> | unknown;
+    removeFile: (path: string, name: string) => Promise<unknown> | unknown;
+    copyFile: (srcPath: string, srcName: string, destPath: string, destName: string) => Promise<unknown> | unknown;
+    copyFolder: (srcPath: string, srcName: string, destPath: string, destName: string) => Promise<unknown> | unknown;
+    moveFile: (srcPath: string, srcName: string, destPath: string, destName: string) => Promise<unknown> | unknown;
+    moveFolder: (srcPath: string, srcName: string, destPath: string, destName: string) => Promise<unknown> | unknown;
+    editRegistry: (
+        hkey: string,
+        path: string,
+        name: string,
+        type: string,
+        data: string,
+    ) => Promise<unknown> | unknown;
+    createHexFile: (
+        path: string,
+        name: string,
+        bufferSize: number,
+        sections: Array<{ address: string; data: string }>,
+    ) => Promise<unknown> | unknown;
+    toUtf16LE: (text: string) => string;
+    toANSI: (text: string) => string;
+    findReplaceInFile: (path: string, name: string, find: string, replace: string) => Promise<unknown> | unknown;
+    getOrStartServer: () => Promise<unknown> | unknown;
+};
 
-/**
- * Enforce the Blocky workspace rules:
- * - exactly one Start block (auto-created when missing)
- * - blocks unreachable from Start are hatched
- * - auto-created default children displaced by a load are removed
- *
- * Events are suppressed while the rules run so the mutations do not trigger
- * recursive rule application.
- */
-export function enforceWorkspaceRules(workspace: Blockly.WorkspaceSvg): void {
-  if (applyingRules) return;
-  applyingRules = true;
-  try {
-    Blockly.Events.disable();
-    clearTransientWarning();
-    cleanupAutoChildren(workspace);
+type CreateWorkspaceOptions = {
+    toolboxDefinition?: Blockly.utils.toolbox.ToolboxDefinition;
+    themeFactory?: (blockly: typeof Blockly) => Blockly.Theme;
+    runtime?: Runtime;
+    workspaceContainerId?: string;
+    workspaceContainer?: HTMLElement | null;
+};
 
-    const starts = workspace
-      .getBlocksByType(BLOCK_TYPES.START, false)
-      .filter((block) => !block.isShadow());
+type MissingInputError = {
+    blockId: string;
+    blockType: string;
+    inputName: string;
+    message: string;
+};
 
-    if (starts.length > 1) {
-      const [first, ...extras] = starts;
-      for (const extra of extras) {
-        extra.dispose();
-      }
-      first.setWarningText('Only one Start block is allowed. Extra Start blocks were removed.');
-      warnedStart = first;
-      const target = first;
-      setTimeout(() => {
-        Blockly.Events.disable();
-        try {
-          if (warnedStart === target && !target.isDisposed()) {
-            target.setWarningText(null);
-          }
-        } finally {
-          Blockly.Events.enable();
+// Shared clipboard for all Blockly workspaces
+let sharedClipboard: object | null = null;
+
+let activeWorkspace: Blockly.WorkspaceSvg | null = null;
+let hasRegistered = false;
+const centeredWorkspaces = new WeakSet<Blockly.WorkspaceSvg>();
+const workspaceObservers = new WeakMap<Blockly.WorkspaceSvg, ResizeObserver>();
+const trackedWorkspaces = new Set<Blockly.WorkspaceSvg>();
+let hasGlobalListeners = false;
+let hasBlocklyInputProtection = false;
+let blocklyInputProtectionObserver: MutationObserver | null = null;
+const workspaceRuntime = new WeakMap<Blockly.WorkspaceSvg, Runtime>();
+
+const applyBlocklyInputProtection = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+) => {
+    field.setAttribute('autocomplete', 'off');
+    field.setAttribute('autocorrect', 'off');
+    field.setAttribute('autocapitalize', 'off');
+    field.setAttribute('spellcheck', 'false');
+    field.setAttribute('data-lpignore', 'true');
+    field.setAttribute('data-1p-ignore', 'true');
+    field.setAttribute('data-bwignore', 'true');
+
+    if (!field.getAttribute('name')) {
+        field.setAttribute('name', 'blockly-field-input');
+    }
+};
+
+const protectBlocklyWidgetInputs = () => {
+    const widget = document.querySelector('.blocklyWidgetDiv');
+    if (!(widget instanceof HTMLElement)) {
+        return;
+    }
+
+    widget.setAttribute('autocomplete', 'off');
+    widget.setAttribute('data-lpignore', 'true');
+    widget.setAttribute('data-1p-ignore', 'true');
+    widget.setAttribute('data-bwignore', 'true');
+
+    const fields = widget.querySelectorAll('input, textarea');
+    fields.forEach((field) => {
+        if (
+            field instanceof HTMLInputElement ||
+            field instanceof HTMLTextAreaElement
+        ) {
+            applyBlocklyInputProtection(field);
         }
-        if (warnedStart === target) warnedStart = null;
-      }, 5000);
-    } else if (starts.length === 0) {
-      const start = workspace.newBlock(BLOCK_TYPES.START) as Blockly.BlockSvg;
-      if (typeof start.initSvg === 'function') {
+    });
+};
+
+const registerBlocklyInputProtection = () => {
+    if (hasBlocklyInputProtection) {
+        return;
+    }
+
+    document.addEventListener(
+        'focusin',
+        (event) => {
+            const target = event.target;
+
+            if (
+                !(target instanceof HTMLInputElement) &&
+                !(target instanceof HTMLTextAreaElement)
+            ) {
+                return;
+            }
+
+            if (!target.closest('.blocklyWidgetDiv')) {
+                return;
+            }
+
+            applyBlocklyInputProtection(target);
+        },
+        true,
+    );
+
+    if (!blocklyInputProtectionObserver) {
+        blocklyInputProtectionObserver = new MutationObserver(() => {
+            protectBlocklyWidgetInputs();
+        });
+        blocklyInputProtectionObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+        });
+    }
+
+    protectBlocklyWidgetInputs();
+    hasBlocklyInputProtection = true;
+};
+
+const getBlockly = () => {
+    if (typeof window !== 'undefined' && !window.Blockly) {
+        window.Blockly = Blockly;
+    }
+
+    return Blockly;
+};
+
+const ensureRegistered = (blockly: typeof Blockly) => {
+    if (hasRegistered) {
+        return;
+    }
+
+    registerBlocks(blockly);
+    registerGenerators(blockly);
+    hasRegistered = true;
+};
+
+const getJavaScriptGenerator = (blockly: typeof Blockly) => {
+    const blocklyWithGenerator = blockly as typeof Blockly & {
+        JavaScript?: typeof javascriptGenerator;
+    };
+
+    return blocklyWithGenerator.JavaScript ?? javascriptGenerator;
+};
+
+const getEventBlockId = (event: Blockly.Events.Abstract): string | null => {
+    if ('blockId' in event && typeof event.blockId === 'string') {
+        return event.blockId;
+    }
+
+    return null;
+};
+
+const enforceSingleStart = (
+    workspace: Blockly.WorkspaceSvg,
+    event: Blockly.Events.Abstract,
+) => {
+    const startBlocks = workspace.getBlocksByType(BLOCK_TYPES.START, false);
+
+    if (startBlocks.length <= 1) {
+        return;
+    }
+
+    const blockId = getEventBlockId(event);
+    const newBlock = blockId ? workspace.getBlockById(blockId) : null;
+
+    if (newBlock && newBlock.type === BLOCK_TYPES.START) {
+        newBlock.dispose(true);
+        console.warn('Only one Start block is allowed.');
+        return;
+    }
+
+    startBlocks.slice(1).forEach((block) => block.dispose(true));
+    console.warn('Only one Start block is allowed.');
+};
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const copyBlocksToSharedClipboard = (_workspace: Blockly.WorkspaceSvg) => {
+    const selected = Blockly.getSelected();
+
+    if (!selected || !(selected instanceof Blockly.BlockSvg)) {
+        return false;
+    }
+
+    try {
+        const blockJson = Blockly.serialization.blocks.save(selected, {
+            addCoordinates: true,
+            addInputBlocks: true,
+            addNextBlocks: true,
+        });
+        sharedClipboard = blockJson;
+        return true;
+    } catch (error) {
+        console.error('Error copying block:', error);
+        return false;
+    }
+};
+
+const pasteBlocksFromSharedClipboard = (workspace: Blockly.WorkspaceSvg) => {
+    if (!sharedClipboard) {
+        return false;
+    }
+
+    try {
+        const blockJson = structuredClone(sharedClipboard) as Blockly.serialization.blocks.State;
+
+        // Offset pasted blocks slightly so they don't overlap
+        if (typeof blockJson.x === 'number') {
+            blockJson.x += 20;
+        }
+        if (typeof blockJson.y === 'number') {
+            blockJson.y += 20;
+        }
+
+        const newBlock = Blockly.serialization.blocks.append(
+            blockJson,
+            workspace,
+            { recordUndo: true },
+        );
+
+        if (newBlock) {
+            // Select the newly pasted block
+            if (newBlock instanceof Blockly.BlockSvg) {
+                Blockly.common.setSelected(newBlock);
+            }
+
+            // Update clipboard position for subsequent pastes
+            sharedClipboard = blockJson;
+        }
+
+        return true;
+    } catch (error) {
+        console.error('Error pasting block:', error);
+        return false;
+    }
+};
+
+const cutBlocksToSharedClipboard = (workspace: Blockly.WorkspaceSvg) => {
+    const selected = Blockly.getSelected();
+
+    if (!selected || !(selected instanceof Blockly.BlockSvg)) {
+        return false;
+    }
+
+    if (copyBlocksToSharedClipboard(workspace)) {
+        selected.dispose(true, true);
+        return true;
+    }
+
+    return false;
+};
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const setupSharedClipboard = (_workspace: Blockly.WorkspaceSvg) => {
+    const shortcutRegistry = Blockly.ShortcutRegistry.registry;
+
+    // Register custom copy action
+    const copyShortcut: Blockly.ShortcutRegistry.KeyboardShortcut = {
+        name: 'shared_copy',
+        preconditionFn: (workspace) => {
+            return !workspace.options.readOnly && !!Blockly.getSelected();
+        },
+        callback: (workspace) => {
+            return copyBlocksToSharedClipboard(
+                workspace as Blockly.WorkspaceSvg,
+            );
+        },
+        keyCodes: [],
+    };
+
+    // Register custom paste action
+    const pasteShortcut: Blockly.ShortcutRegistry.KeyboardShortcut = {
+        name: 'shared_paste',
+        preconditionFn: (workspace) => {
+            return !workspace.options.readOnly && !!sharedClipboard;
+        },
+        callback: (workspace) => {
+            return pasteBlocksFromSharedClipboard(
+                workspace as Blockly.WorkspaceSvg,
+            );
+        },
+        keyCodes: [],
+    };
+
+    // Register custom cut action
+    const cutShortcut: Blockly.ShortcutRegistry.KeyboardShortcut = {
+        name: 'shared_cut',
+        preconditionFn: (workspace) => {
+            const selected = Blockly.getSelected();
+            return (
+                !workspace.options.readOnly &&
+                !!selected &&
+                selected instanceof Blockly.BlockSvg &&
+                selected.isDeletable()
+            );
+        },
+        callback: (workspace) => {
+            return cutBlocksToSharedClipboard(
+                workspace as Blockly.WorkspaceSvg,
+            );
+        },
+        keyCodes: [],
+    };
+
+    const shortcuts = shortcutRegistry.getRegistry();
+    for (const name of ['copy', 'paste', 'cut', 'shared_copy', 'shared_paste', 'shared_cut']) {
+        if (shortcuts[name]) shortcutRegistry.unregister(name);
+    }
+
+    shortcutRegistry.register(copyShortcut);
+    shortcutRegistry.register(pasteShortcut);
+    shortcutRegistry.register(cutShortcut);
+
+    // Add key mappings with Ctrl modifier
+    const ctrlC = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.C,
+        [Blockly.utils.KeyCodes.CTRL],
+    );
+    const ctrlV = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.V,
+        [Blockly.utils.KeyCodes.CTRL],
+    );
+    const ctrlX = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.X,
+        [Blockly.utils.KeyCodes.CTRL],
+    );
+
+    // Also support Cmd on Mac
+    const metaC = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.C,
+        [Blockly.utils.KeyCodes.META],
+    );
+    const metaV = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.V,
+        [Blockly.utils.KeyCodes.META],
+    );
+    const metaX = shortcutRegistry.createSerializedKey(
+        Blockly.utils.KeyCodes.X,
+        [Blockly.utils.KeyCodes.META],
+    );
+
+    shortcutRegistry.addKeyMapping(ctrlC, 'shared_copy', true);
+    shortcutRegistry.addKeyMapping(ctrlV, 'shared_paste', true);
+    shortcutRegistry.addKeyMapping(ctrlX, 'shared_cut', true);
+    shortcutRegistry.addKeyMapping(metaC, 'shared_copy', true);
+    shortcutRegistry.addKeyMapping(metaV, 'shared_paste', true);
+    shortcutRegistry.addKeyMapping(metaX, 'shared_cut', true);
+};
+
+let hasSharedClipboardSetup = false;
+
+const ensureDefaultChain = (workspace: Blockly.Workspace) => {
+    const startBlocks = workspace.getBlocksByType(BLOCK_TYPES.START, false);
+
+    if (startBlocks.length > 0) {
+        return;
+    }
+
+    const start = workspace.newBlock(BLOCK_TYPES.START);
+    if (start instanceof Blockly.BlockSvg) {
         start.initSvg();
-      }
-      start.moveBy(40, 40);
+        start.render();
+    }
+    start.moveBy(40, 40);
+};
+
+const centerWorkspace = (workspace: Blockly.WorkspaceSvg) => {
+    if (typeof workspace.scrollCenter === 'function') {
+        workspace.scrollCenter();
+        return;
     }
 
-    const effectiveStart = workspace
-      .getBlocksByType(BLOCK_TYPES.START, false)
-      .find((block) => !block.isShadow());
+    const metrics = workspace.getMetrics();
 
-    if (!effectiveStart) return;
-
-    const reachable = collectReachable(effectiveStart);
-
-    // The custom variable frame is a declaration container, not part of the
-    // Start chain. Exempt it and everything nested inside it.
-    const exempt = new Set<Blockly.Block>();
-    for (const block of workspace.getAllBlocks(false)) {
-      if (isExemptFromDisconnection(block)) {
-        collectReachable(block).forEach((nested) => exempt.add(nested));
-      }
+    if (!metrics) {
+        return;
     }
 
-    for (const block of workspace.getAllBlocks(false)) {
-      if (block.isShadow()) continue;
-      if (exempt.has(block)) {
-        block.setDisabledReason(false, DISCONNECTED_REASON);
-        continue;
-      }
-      block.setDisabledReason(!reachable.has(block), DISCONNECTED_REASON);
+    const x = (metrics.viewWidth - metrics.contentWidth) / 2;
+    const y = (metrics.viewHeight - metrics.contentHeight) / 2;
+
+    workspace.scroll(x, y);
+};
+
+const resizeWorkspaceInternal = (workspace: Blockly.WorkspaceSvg) => {
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return;
     }
-  } finally {
-    Blockly.Events.enable();
-    applyingRules = false;
-  }
-}
+
+    if (typeof workspace.resize === 'function') {
+        workspace.resize();
+    }
+
+    if (typeof Blockly.svgResize === 'function') {
+        Blockly.svgResize(workspace);
+    }
+};
+
+const scheduleAutoCenter = (workspace: Blockly.WorkspaceSvg) => {
+    if (centeredWorkspaces.has(workspace)) {
+        return;
+    }
+
+    centeredWorkspaces.add(workspace);
+
+    scheduleCenter(workspace);
+};
+
+const scheduleCenter = (workspace: Blockly.WorkspaceSvg) => {
+    requestAnimationFrame(() => {
+        if (!trackedWorkspaces.has(workspace)) return;
+        resizeWorkspaceInternal(workspace);
+        centerWorkspace(workspace);
+
+        requestAnimationFrame(() => {
+            if (!trackedWorkspaces.has(workspace)) return;
+            resizeWorkspaceInternal(workspace);
+            centerWorkspace(workspace);
+        });
+    });
+};
+
+const setupResizeObserver = (
+    workspace: Blockly.WorkspaceSvg,
+    container: HTMLElement,
+) => {
+    if (!('ResizeObserver' in window)) {
+        return;
+    }
+
+    const existingObserver = workspaceObservers.get(workspace);
+
+    if (existingObserver) {
+        existingObserver.disconnect();
+    }
+
+    const observer = new ResizeObserver(() => {
+        resizeWorkspaceInternal(workspace);
+    });
+
+    observer.observe(container);
+    workspaceObservers.set(workspace, observer);
+};
+
+const registerGlobalListeners = () => {
+    if (hasGlobalListeners) {
+        return;
+    }
+
+    const handleResize = () => {
+        trackedWorkspaces.forEach((workspace) => {
+            resizeWorkspaceInternal(workspace);
+        });
+    };
+
+    window.addEventListener('resize', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    hasGlobalListeners = true;
+};
+
+const getStartBlock = (workspace: Blockly.Workspace) => {
+    const startBlocks = workspace.getBlocksByType(BLOCK_TYPES.START, false);
+    return startBlocks[0] ?? null;
+};
 
 /**
- * Report value inputs with no connected block. This is exposed for future
- * validation UI; it is deliberately not wired into the change listener.
+ * Walk all blocks reachable from the Start block (following next-connections
+ * and every input connection) and return their IDs.
  */
-export function validateBlocks(workspace: Blockly.WorkspaceSvg): BlockValidationIssue[] {
-  const issues: BlockValidationIssue[] = [];
-  for (const block of workspace.getAllBlocks(false)) {
-    if (block.isShadow()) continue;
-    for (const input of block.inputList) {
-      if (input.connection?.type !== Blockly.ConnectionType.INPUT_VALUE) continue;
-      if (input.connection.targetBlock()) continue;
-      issues.push({
-        blockId: block.id,
-        blockType: block.type,
-        inputName: input.name,
-        message: `Input "${input.name}" on ${block.type} is not connected.`,
-      });
+const getReachableBlockIds = (
+    workspace: Blockly.Workspace,
+): Set<string> => {
+    const start = getStartBlock(workspace);
+
+    if (!start) {
+        return new Set();
     }
-  }
-  return issues;
-}
+
+    const reachable = new Set<string>();
+    const queue: Blockly.Block[] = [start];
+
+    while (queue.length > 0) {
+        const block = queue.shift()!;
+
+        if (reachable.has(block.id)) {
+            continue;
+        }
+
+        reachable.add(block.id);
+
+        const nextBlock = block.nextConnection?.targetBlock();
+
+        if (nextBlock) {
+            queue.push(nextBlock);
+        }
+
+        for (const input of block.inputList) {
+            const child = input.connection?.targetBlock();
+
+            if (child) {
+                queue.push(child);
+            }
+        }
+    }
+
+    return reachable;
+};
+
+/**
+ * Enable/disable blocks based on whether they are connected to the Start
+ * block chain. Disabled blocks render with Blockly's built-in hatch pattern
+ * so users can see they will not be included in code generation.
+ */
+export const updateDisconnectedBlockStyles = (
+    workspace: Blockly.Workspace,
+) => {
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return;
+    }
+
+    const reachable = getReachableBlockIds(workspace);
+
+    Blockly.Events.disable();
+
+    try {
+        workspace.getAllBlocks(false).forEach((block) => {
+            if (block.isInFlyout) {
+                return;
+            }
+
+            const shouldBeEnabled = reachable.has(block.id);
+
+            if (block.isEnabled() !== shouldBeEnabled) {
+                block.setDisabledReason(!shouldBeEnabled, 'disconnected');
+            }
+        });
+    } finally {
+        Blockly.Events.enable();
+    }
+};
+
+export const createWorkspace = ({
+    toolboxDefinition,
+    themeFactory,
+    runtime,
+    workspaceContainerId,
+    workspaceContainer,
+}: CreateWorkspaceOptions): Blockly.WorkspaceSvg => {
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        throw new Error('Blockly is not available on window.Blockly.');
+    }
+
+    const container =
+        workspaceContainer ??
+        (workspaceContainerId
+            ? document.getElementById(workspaceContainerId)
+            : null);
+
+    if (!container) {
+        throw new Error('Workspace container not found.');
+    }
+
+    ensureRegistered(Blockly);
+    registerBlocklyInputProtection();
+
+    const resolvedRuntime = runtime ?? null;
+
+    const workspace = Blockly.inject(container, {
+        toolbox: toolboxDefinition ?? toolboxConfig,
+        theme: themeFactory ? themeFactory(Blockly) : Blockly.Themes.Classic,
+        renderer: 'zelos',
+        grid: {
+            spacing: 20,
+            length: 3,
+            colour: '#d1d5db',
+            snap: true,
+        },
+        zoom: {
+            controls: true,
+            wheel: true,
+            startScale: 0.8,
+            maxScale: 2,
+            minScale: 0.5,
+            scaleSpeed: 1.1,
+        },
+        trashcan: true,
+        scrollbars: true,
+    });
+
+    activeWorkspace = workspace;
+    trackedWorkspaces.add(workspace);
+    registerGlobalListeners();
+    setupResizeObserver(workspace, container);
+
+    // Setup shared clipboard on first workspace creation
+    if (!hasSharedClipboardSetup) {
+        setupSharedClipboard(workspace);
+        hasSharedClipboardSetup = true;
+    }
+
+    workspace.addChangeListener((event) => {
+        if (event.type === Blockly.Events.BLOCK_CREATE) {
+            enforceSingleStart(workspace, event);
+        }
+
+        if (
+            event.type === Blockly.Events.BLOCK_CREATE ||
+            event.type === Blockly.Events.BLOCK_MOVE ||
+            event.type === Blockly.Events.BLOCK_DELETE ||
+            event.type === Blockly.Events.FINISHED_LOADING
+        ) {
+            updateDisconnectedBlockStyles(workspace);
+        }
+
+        if (event.type === Blockly.Events.FINISHED_LOADING) {
+            scheduleAutoCenter(workspace);
+        }
+    });
+
+    ensureDefaultChain(workspace);
+
+    scheduleAutoCenter(workspace);
+
+    if (resolvedRuntime) {
+        workspaceRuntime.set(workspace, resolvedRuntime);
+    }
+
+    return workspace;
+};
+
+export const destroyWorkspace = (
+    workspace: Blockly.WorkspaceSvg | null = activeWorkspace,
+) => {
+    if (!workspace) {
+        return;
+    }
+
+    trackedWorkspaces.delete(workspace);
+
+    const observer = workspaceObservers.get(workspace);
+
+    if (observer) {
+        observer.disconnect();
+        workspaceObservers.delete(workspace);
+    }
+
+    if (activeWorkspace === workspace) {
+        activeWorkspace = null;
+    }
+};
+
+export const validateBlocks = (
+    workspace: Blockly.WorkspaceSvg | null = activeWorkspace,
+) => {
+    if (!workspace) {
+        return [];
+    }
+
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return [];
+    }
+
+    const errors: MissingInputError[] = [];
+    const blocks = workspace.getAllBlocks(false);
+
+    blocks.forEach((block) => {
+        block.inputList.forEach((input) => {
+            if (input.type !== Blockly.inputs.inputTypes.VALUE) {
+                return;
+            }
+
+            const targetBlock = input.connection?.targetBlock();
+
+            if (!targetBlock) {
+                errors.push({
+                    blockId: block.id,
+                    blockType: block.type,
+                    inputName: input.name,
+                    message: `${block.type} is missing value for ${input.name}.`,
+                });
+            }
+        });
+    });
+
+    return errors;
+};
+
+export const generateCode = (
+    workspace: Blockly.Workspace | null = activeWorkspace,
+) => {
+    if (!workspace) {
+        return '';
+    }
+
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return '';
+    }
+
+    const jsGenerator = getJavaScriptGenerator(Blockly);
+
+    if (!jsGenerator) {
+        return '';
+    }
+
+    const start = getStartBlock(workspace);
+
+    if (!start) {
+        return '';
+    }
+
+    updateDisconnectedBlockStyles(workspace);
+    jsGenerator.init(workspace);
+    const code = jsGenerator.blockToCode(start);
+    return typeof code === 'string' ? code : code[0];
+};
+
+export const generateJSON = (
+    workspace: Blockly.WorkspaceSvg | null = activeWorkspace,
+) => {
+    if (!workspace) {
+        return null;
+    }
+
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return null;
+    }
+
+    try {
+        const json = Blockly.serialization.workspaces.save(workspace);
+        return JSON.stringify(json);
+    } catch (error) {
+        console.error('Error generating Blockly JSON:', error);
+        return null;
+    }
+};
+
+export const loadFromJSON = (
+    workspace: Blockly.Workspace | null = activeWorkspace,
+    jsonString: string | null,
+) => {
+    if (!workspace || !jsonString) {
+        return false;
+    }
+
+    const Blockly = getBlockly();
+
+    if (!Blockly) {
+        return false;
+    }
+
+    try {
+        workspace.clear();
+        const json = JSON.parse(jsonString);
+        Blockly.serialization.workspaces.load(json, workspace);
+        // After all blocks are loaded, restore any dropdown field values that were
+        // deferred because their options weren't available during deserialization
+        // (e.g. custom_variable blocks whose frame hadn't been loaded yet).
+        workspace.getAllBlocks(false).forEach((block: Blockly.Block & { _pendingVarName?: string | null }) => {
+            if (block._pendingVarName) {
+                const name = block._pendingVarName;
+                block._pendingVarName = null;
+                block.setFieldValue(name, 'VAR_NAME');
+            }
+        });
+        updateDisconnectedBlockStyles(workspace);
+        if (workspace instanceof Blockly.WorkspaceSvg) scheduleAutoCenter(workspace);
+        return true;
+    } catch (error) {
+        console.error('Error loading Blockly JSON:', error);
+        workspace.clear();
+        ensureDefaultChain(workspace);
+        return false;
+    }
+};
+
+export const resizeWorkspace = (
+    workspace: Blockly.WorkspaceSvg | null = activeWorkspace,
+) => {
+    if (!workspace) {
+        return;
+    }
+
+    resizeWorkspaceInternal(workspace);
+};
+
+const BlocklyEditor = {
+    createWorkspace,
+    destroyWorkspace,
+    generateCode,
+    generateJSON,
+    loadFromJSON,
+    validateBlocks,
+    resizeWorkspace,
+};
+
+export default BlocklyEditor;

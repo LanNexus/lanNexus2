@@ -8,7 +8,7 @@ import { listAgents } from '../api/agents';
 import type { Game } from '../api/games';
 import type { Agent } from '../api/agents';
 import type { ServerDetail, CreateServerPayload } from '../api/servers';
-import { DEFAULT_SERVER_CONFIGS } from '../blocky';
+import type { ServerConfig as BlocklyServerConfig } from '../blocky';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import RunScripts from '../components/RunScripts.vue';
@@ -58,6 +58,7 @@ const blockly = ref<Record<string, BlocklyState>>({
   stop: {},
   query: {},
 });
+const serverConfigs = ref<BlocklyServerConfig[]>([]);
 
 // Archive state. In create mode the file is held until the server exists.
 const currentArchive = ref<string | null>(null);
@@ -143,6 +144,7 @@ function applyServer(server: ServerDetail) {
     stop: (server.stopBlockly ?? {}) as BlocklyState,
     query: (server.queryBlockly ?? {}) as BlocklyState,
   };
+  serverConfigs.value = server.configs.map(({ name, url }) => ({ name, url }));
   currentArchive.value = server.archive;
   previousGame.value = games.value.find((game) => game.id === server.gameId) ?? null;
   nextTick(() => {
@@ -554,7 +556,7 @@ watch(
       <RunScripts
         ref="runScriptsRef"
         editor-type="server"
-        :server-configs="DEFAULT_SERVER_CONFIGS"
+        :server-configs="serverConfigs"
         :custom-vars="true"
         :install="scripts.install"
         :uninstall="scripts.uninstall"
