@@ -208,7 +208,7 @@ can emit. This is the authoritative contract.
 | `createHexFile` | `(path: string, name: string, bufferSize: number, sections: Array<{ address: string; data: string }>) => Promise<unknown> \| unknown` | `create_hex_file` |
 | `toUtf16LE` | `(text: string) => string` | `utf16le_encode` |
 | `toANSI` | `(text: string) => string` | `ansi_encode` |
-| `findReplaceInFile` | `(path: string, name: string, find: string, replace: string) => Promise<unknown> \| unknown` | `find_replace_in_file` |
+| `findReplaceInFile` | `(path: string, filename: string, key: string, value: string) => Promise<unknown> \| unknown` | `find_replace_in_file` |
 | `appendFile` | `(path: string, name: string, lines: string[]) => Promise<unknown> \| unknown` | `append_file` |
 | `downloadServerConfig` | `(configName: string, destPath: string, destName: string, configUrl: string) => Promise<unknown> \| unknown` | `download_server_config` |
 | `extractArchive` | `(srcPath: string, srcName: string, destPath: string) => Promise<unknown> \| unknown` | `extract_archive` |
@@ -292,7 +292,7 @@ with check `'COMMAND'` unless noted; value blocks use `setOutput(true, 'String')
 | `move_file` | File / `#5b93d4` | Values `SRC_PATH`, `SRC_NAME`, `DEST_PATH`, `DEST_NAME` | `await moveFile(srcPath, srcName, destPath, destName);` |
 | `append_file` | File / `#5b93d4` | Values `PATH`, `NAME`; statement `LINES` (check `line_literal`) | `await appendFile(path, name, [line, …]);` |
 | `line_literal` | File / `#3d6fa8` | Value `VALUE_INPUT`; chain check `line_literal` | `''` (consumed by `create_file`/`append_file`) |
-| `find_replace_in_file` | File / `#5b93d4` | Values `PATH`, `NAME`, `FIND`, `REPLACE` | `await findReplaceInFile(path, name, find, replace);` |
+| `find_replace_in_file` | File / `#5b93d4` | Values `PATH`, `FILENAME`, `KEY`, `VALUE` | `await findReplaceInFile(path, filename, key, value);` |
 | `create_hex_file` | Hex File / `#6c5292` | Values `PATH`, `NAME`; field `BUFFER_SIZE` (number, default `65536`, min `1`); statement `SECTIONS` (check `hex_section`) | `await createHexFile(path, name, bufferSize, [{ address, data }, …]);` |
 | `hex_section` | Hex File / `#3d2a55` | Values `ADDRESS`, `DATA`; chain check `hex_section` | `''` (consumed by `create_hex_file`) |
 | `utf16le_encode` | Hex File / `#6c5292` | Value `TEXT` | `toUtf16LE(text)` (value) |

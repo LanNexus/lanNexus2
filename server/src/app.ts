@@ -12,6 +12,7 @@ import { desktopAuthRouter } from '@/modules/auth/desktop.routes';
 import { keysRouter } from './modules/keys/keys.routes';
 import { gamesRouter } from './modules/games/games.routes';
 import { adminRouter } from './modules/admin/admin.routes';
+import { brandingRouter } from './modules/admin/branding.routes';
 import { avatarsRouter } from './modules/avatars/avatars.routes';
 import { playSessionsRouter } from './modules/play-sessions/play-sessions.routes';
 import { activitiesRouter } from './modules/activities/activities.routes';
@@ -114,6 +115,7 @@ export function createApp() {
   app.use(`${env.API_PREFIX}/games`, keysRouter);
   app.use(`${env.API_PREFIX}/games`, gamesRouter);
   app.use(`${env.API_PREFIX}/admin`, adminRouter);
+  app.use(`${env.API_PREFIX}/branding`, brandingRouter);
   app.use(`${env.API_PREFIX}/avatars`, avatarsRouter);
   app.use(`${env.API_PREFIX}/games`, playSessionsRouter);
   app.use(env.API_PREFIX, playSessionsRouter);

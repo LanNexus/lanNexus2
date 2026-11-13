@@ -31,12 +31,14 @@ export const createGameSchema = z.object({
   // GameDig protocol type for server status queries
   gamedigType: z.string().min(1).max(64).optional(),
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
-  // Run scripts — JavaScript source strings executed by the Agent
-  install: z.string().max(100_000).optional(),
-  uninstall: z.string().max(100_000).optional(),
-  play: z.string().max(100_000).optional(),
-  stop: z.string().max(100_000).optional(),
-  query: z.string().max(100_000).optional(),
+  // Run scripts — JavaScript source strings executed by the Agent.
+  // Nullable so a cleared script is persisted as NULL (undefined would mean
+  // "leave unchanged" on update, making it impossible to clear a script).
+  install: z.string().max(100_000).nullable().optional(),
+  uninstall: z.string().max(100_000).nullable().optional(),
+  play: z.string().max(100_000).nullable().optional(),
+  stop: z.string().max(100_000).nullable().optional(),
+  query: z.string().max(100_000).nullable().optional(),
   // Blockly workspace JSON for visual editing
   installBlockly: z.record(z.unknown()).optional(),
   uninstallBlockly: z.record(z.unknown()).optional(),

@@ -225,6 +225,33 @@ describe('createServerSchema', () => {
         createServerSchema.safeParse({ ...minimalServer, installBlockly: 'workspace' }).success,
       ).toBe(false);
     });
+
+    it('accepts null for every script field and preserves it', () => {
+      const result = createServerSchema.safeParse({
+        ...minimalServer,
+        install: null,
+        uninstall: null,
+        play: null,
+        stop: null,
+        query: null,
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        for (const field of ['install', 'uninstall', 'play', 'stop', 'query'] as const) {
+          expect(result.data[field]).toBeNull();
+        }
+      }
+    });
+
+    it('rejects a non-string, non-null script value', () => {
+      for (const field of ['install', 'uninstall', 'play', 'stop', 'query'] as const) {
+        for (const value of [123, true, {}, [], 1.5]) {
+          expect(createServerSchema.safeParse({ ...minimalServer, [field]: value }).success).toBe(
+            false,
+          );
+        }
+      }
+    });
   });
 
   it('rejects an invalid status', () => {
@@ -269,6 +296,42 @@ describe('updateServerSchema', () => {
         true,
       );
     }
+  });
+
+  describe('script fields', () => {
+    it('accepts null for every script field and preserves it', () => {
+      for (const field of ['install', 'uninstall', 'play', 'stop', 'query'] as const) {
+        const result = updateServerSchema.safeParse({ [field]: null });
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data[field]).toBeNull();
+        }
+      }
+    });
+
+    it('accepts a non-empty string for a script field', () => {
+      const result = updateServerSchema.safeParse({ install: 'bash start.sh' });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.install).toBe('bash start.sh');
+      }
+    });
+
+    it('accepts an empty string for a script field', () => {
+      const result = updateServerSchema.safeParse({ play: '' });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.play).toBe('');
+      }
+    });
+
+    it('rejects a non-string, non-null script value', () => {
+      for (const field of ['install', 'uninstall', 'play', 'stop', 'query'] as const) {
+        for (const value of [123, true, {}, [], 1.5]) {
+          expect(updateServerSchema.safeParse({ [field]: value }).success).toBe(false);
+        }
+      }
+    });
   });
 });
 

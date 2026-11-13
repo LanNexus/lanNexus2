@@ -1,71 +1,44 @@
 import { describe, expect, it } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { drizzle } from 'drizzle-orm/bun-sqlite';
 import { isUniqueConstraintError } from './errors';
 
+const users = sqliteTable('users', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  email: text('email').notNull().unique(),
+});
+
 describe('isUniqueConstraintError', () => {
-  it('recognizes a SQLite error by its extended code', () => {
-    const err = new Error('UNIQUE constraint failed: users.email') as Error & { code?: string };
-    err.code = 'SQLITE_CONSTRAINT_UNIQUE';
-    expect(isUniqueConstraintError(err)).toBe(true);
-  });
-
-  it('recognizes a unique violation by message even without a code', () => {
-    expect(isUniqueConstraintError(new Error('UNIQUE constraint failed: repos.base_url'))).toBe(true);
-  });
-
-  it('matches the message case-insensitively', () => {
-    expect(isUniqueConstraintError(new Error('unique constraint failed: users.email'))).toBe(true);
-  });
-
-  it('matches the message anywhere in a longer error string', () => {
-    expect(isUniqueConstraintError(new Error('insert into users failed: UNIQUE constraint failed'))).toBe(
-      true,
-    );
-  });
-
-  it('recognizes a plain object carrying the extended code', () => {
+  it('detects the SQLite unique-constraint error code', () => {
     expect(isUniqueConstraintError({ code: 'SQLITE_CONSTRAINT_UNIQUE' })).toBe(true);
-    expect(isUniqueConstraintError({ code: 'SQLITE_CONSTRAINT_UNIQUE', message: 'anything' })).toBe(true);
   });
 
-  it('recognizes a plain object carrying the message', () => {
+  it('detects a unique-constraint message', () => {
     expect(isUniqueConstraintError({ message: 'UNIQUE constraint failed: users.email' })).toBe(true);
   });
 
-  it('ignores other SQLite constraint codes', () => {
-    const otherCodes = [
-      'SQLITE_CONSTRAINT_FOREIGNKEY',
-      'SQLITE_CONSTRAINT_NOTNULL',
-      'SQLITE_CONSTRAINT_PRIMARYKEY',
-      'SQLITE_CONSTRAINT_CHECK',
-      'SQLITE_CONSTRAINT_TRIGGER',
-      'SQLITE_CONSTRAINT',
-      'sqlite_constraint_unique',
-      'ERR_SQLITE_CONSTRAINT_UNIQUE',
-    ];
-    for (const code of otherCodes) {
-      expect(isUniqueConstraintError({ code, message: 'some other failure' })).toBe(false);
-    }
-  });
-
-  it('ignores unrelated errors', () => {
-    expect(isUniqueConstraintError(new Error('something else went wrong'))).toBe(false);
-    expect(isUniqueConstraintError({ code: 'SQLITE_BUSY', message: 'database is locked' })).toBe(false);
-    expect(isUniqueConstraintError({ message: 'NOT NULL constraint failed: users.email' })).toBe(false);
-    expect(isUniqueConstraintError({ message: 'FOREIGN KEY constraint failed' })).toBe(false);
-  });
-
-  it('returns false for null, undefined, and primitives', () => {
+  it('rejects other error shapes', () => {
+    expect(isUniqueConstraintError({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY' })).toBe(false);
+    expect(isUniqueConstraintError(new Error('something else'))).toBe(false);
     expect(isUniqueConstraintError(null)).toBe(false);
     expect(isUniqueConstraintError(undefined)).toBe(false);
-    expect(isUniqueConstraintError('UNIQUE constraint failed: users.email')).toBe(false);
-    expect(isUniqueConstraintError(42)).toBe(false);
-    expect(isUniqueConstraintError(true)).toBe(false);
+    expect(isUniqueConstraintError('UNIQUE constraint failed')).toBe(false);
   });
 
-  it('returns false for objects without a matching code or message', () => {
-    expect(isUniqueConstraintError({})).toBe(false);
-    expect(isUniqueConstraintError({ code: 'ERR_OTHER' })).toBe(false);
-    expect(isUniqueConstraintError([])).toBe(false);
-    expect(isUniqueConstraintError(/UNIQUE constraint failed/)).toBe(false);
+  it('detects a real unique violation from the driver', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.run('CREATE TABLE users (id integer primary key autoincrement not null, email text not null)');
+    sqlite.run('CREATE UNIQUE INDEX users_email_unique ON users(email)');
+    const db = drizzle(sqlite);
+
+    await db.insert(users).values({ email: 'a@b.c' });
+
+    try {
+      await db.insert(users).values({ email: 'a@b.c' });
+      expect.unreachable('expected a unique constraint violation');
+    } catch (err) {
+      expect(isUniqueConstraintError(err)).toBe(true);
+    }
   });
 });

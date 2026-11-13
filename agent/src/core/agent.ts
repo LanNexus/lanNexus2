@@ -38,6 +38,7 @@ export class Agent {
       name: config.name,
     };
     this.client = new ServerClient(config, logger, state);
+    this.wireLogSink();
   }
 
   async start(): Promise<void> {
@@ -57,7 +58,6 @@ export class Agent {
 
     this.client.connect();
     this.startTimers();
-    this.wireLogSink();
 
     process.on('SIGINT', this.handleShutdownSignal);
     process.on('SIGTERM', this.handleShutdownSignal);
@@ -90,6 +90,7 @@ export class Agent {
     this.httpServer?.stop();
     this.httpServer = null;
     this.logger.setSink(null);
+    await this.logger.close();
   }
 
   private startTimers(): void {

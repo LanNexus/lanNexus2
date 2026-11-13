@@ -52,8 +52,9 @@ beforeAll(() => {
   mockBaseUrl = `http://127.0.0.1:${mockServer.port}`;
 });
 
-afterAll(() => {
+afterAll(async () => {
   mockServer.stop(true);
+  await logger.close();
   rmSync(dataDir, { recursive: true, force: true });
 });
 

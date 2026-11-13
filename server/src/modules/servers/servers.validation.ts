@@ -8,11 +8,13 @@ export const SERVER_INSTALL_STATUSES = ['idle', 'installing', 'failed'] as const
 const archiveUrlSchema = z.string().regex(/^\/uploads\/servers\/archives\/[a-zA-Z0-9_-]+\.zip$/);
 
 const scriptFields = {
-  install: z.string().max(100_000).optional(),
-  uninstall: z.string().max(100_000).optional(),
-  play: z.string().max(100_000).optional(),
-  stop: z.string().max(100_000).optional(),
-  query: z.string().max(100_000).optional(),
+  // Nullable so a cleared script is persisted as NULL (undefined would mean
+  // "leave unchanged" on update, making it impossible to clear a script).
+  install: z.string().max(100_000).nullable().optional(),
+  uninstall: z.string().max(100_000).nullable().optional(),
+  play: z.string().max(100_000).nullable().optional(),
+  stop: z.string().max(100_000).nullable().optional(),
+  query: z.string().max(100_000).nullable().optional(),
   installBlockly: z.record(z.unknown()).optional(),
   uninstallBlockly: z.record(z.unknown()).optional(),
   playBlockly: z.record(z.unknown()).optional(),

@@ -88,6 +88,138 @@ describe('updateGameSchema', () => {
   });
 });
 
+describe('script fields (install/uninstall/play/stop/query)', () => {
+  const scriptFields = ['install', 'uninstall', 'play', 'stop', 'query'] as const;
+
+  describe('createGameSchema', () => {
+    it('accepts null for every script field and preserves it', () => {
+      for (const field of scriptFields) {
+        const result = createGameSchema.safeParse({
+          name: 'Test Game',
+          type: 'FPS',
+          [field]: null,
+        });
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data[field]).toBeNull();
+        }
+      }
+    });
+
+    it('allows omitting every script field', () => {
+      const result = createGameSchema.safeParse({ name: 'Test Game', type: 'FPS' });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        for (const field of scriptFields) {
+          expect(result.data[field]).toBeUndefined();
+        }
+      }
+    });
+
+    it('accepts a non-empty script string', () => {
+      const result = createGameSchema.safeParse({
+        name: 'Test Game',
+        type: 'FPS',
+        install: 'echo install',
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.install).toBe('echo install');
+      }
+    });
+
+    it('accepts an empty script string', () => {
+      const result = createGameSchema.safeParse({
+        name: 'Test Game',
+        type: 'FPS',
+        install: '',
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.install).toBe('');
+      }
+    });
+
+    it('rejects a non-string, non-null script value', () => {
+      const result = createGameSchema.safeParse({
+        name: 'Test Game',
+        type: 'FPS',
+        install: 123,
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects a script longer than 100,000 characters', () => {
+      const result = createGameSchema.safeParse({
+        name: 'Test Game',
+        type: 'FPS',
+        install: 'a'.repeat(100_001),
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('accepts a script of exactly 100,000 characters', () => {
+      const result = createGameSchema.safeParse({
+        name: 'Test Game',
+        type: 'FPS',
+        install: 'a'.repeat(100_000),
+      });
+      expect(result.success).toBe(true);
+    });
+  });
+
+  describe('updateGameSchema', () => {
+    it('accepts null for every script field and preserves it (regression: clearing a script)', () => {
+      for (const field of scriptFields) {
+        const result = updateGameSchema.safeParse({ [field]: null });
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data[field]).toBeNull();
+        }
+      }
+    });
+
+    it('parses { install: null } to an object containing install: null', () => {
+      expect(updateGameSchema.parse({ install: null })).toEqual({ install: null });
+    });
+
+    it('accepts a non-empty script string', () => {
+      const result = updateGameSchema.safeParse({ play: 'echo play' });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.play).toBe('echo play');
+      }
+    });
+
+    it('accepts an empty script string', () => {
+      const result = updateGameSchema.safeParse({ stop: '' });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.stop).toBe('');
+      }
+    });
+
+    it('allows omitting script fields (partial update)', () => {
+      const result = updateGameSchema.safeParse({});
+      expect(result.success).toBe(true);
+      if (result.success) {
+        for (const field of scriptFields) {
+          expect(result.data[field]).toBeUndefined();
+        }
+      }
+    });
+
+    it('rejects a non-string, non-null script value', () => {
+      expect(updateGameSchema.safeParse({ install: 42 }).success).toBe(false);
+      expect(updateGameSchema.safeParse({ query: true }).success).toBe(false);
+    });
+
+    it('rejects a script longer than 100,000 characters', () => {
+      expect(updateGameSchema.safeParse({ install: 'a'.repeat(100_001) }).success).toBe(false);
+    });
+  });
+});
+
 describe('createGameSchema igdbId', () => {
   it('accepts an optional igdbId', () => {
     const result = createGameSchema.safeParse({

@@ -1,5 +1,7 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import winston from 'winston';
+import Transport from 'winston-transport';
 import type { LogLevel } from './config';
 
 export interface LogEntry {
@@ -16,33 +18,113 @@ export type LogSink = (entry: LogEntry) => void;
 interface AgentLoggerOptions {
   dataDir: string;
   level?: LogLevel;
+  /** Set to false to suppress console output (used by tests). Defaults to true. */
+  console?: boolean;
 }
 
-const LEVEL_RANK: Record<LogLevel, number> = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40,
-};
+/** Upper bound for flushing transports during shutdown. */
+const CLOSE_TIMEOUT_MS = 2_000;
 
 /**
- * Plain-text logger writing to the console and `<dataDir>/logs/agent.log`, with
- * an optional sink used to forward entries over the agent WebSocket.
+ * Winston transport that forwards structured entries to a mutable sink. It is
+ * always attached; `setSink(null)` simply stops forwarding. A broken sink is
+ * swallowed so it can never break logging or stall the transport stream.
  */
-export class AgentLogger {
-  private readonly logDir: string;
-  private readonly logFile: string;
-  private readonly level: LogLevel;
+class ForwardTransport extends Transport {
   private sink: LogSink | null = null;
-
-  constructor(options: AgentLoggerOptions) {
-    this.level = options.level ?? 'info';
-    this.logDir = join(options.dataDir, 'logs');
-    this.logFile = join(this.logDir, 'agent.log');
-  }
 
   setSink(sink: LogSink | null): void {
     this.sink = sink;
+  }
+
+  override log(info: unknown, callback: () => void): void {
+    try {
+      const sink = this.sink;
+      if (sink !== null) {
+        const entry = info as Record<string, unknown>;
+        const level = entry.level as LogLevel;
+        const message = String(entry.message ?? '');
+        const timestamp = String(entry.timestamp ?? new Date().toISOString());
+        sink({
+          timestamp,
+          level,
+          message,
+          context: entry.context,
+          line: formatLogLine(timestamp, level, message, entry.context),
+        });
+      }
+    } catch {
+      // A broken sink must never break logging.
+    } finally {
+      callback();
+    }
+  }
+}
+
+/**
+ * Winston-backed logger writing plain-text lines to the console and
+ * `<dataDir>/logs/agent.log`, with a sink used to forward entries over the
+ * agent WebSocket.
+ */
+export class AgentLogger {
+  private readonly logger: winston.Logger;
+  private readonly forward: ForwardTransport;
+  private closed = false;
+
+  constructor(options: AgentLoggerOptions) {
+    const logDir = join(options.dataDir, 'logs');
+    const logFile = join(logDir, 'agent.log');
+
+    try {
+      mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // File transport retries; console and forwarding still work.
+    }
+
+    this.forward = new ForwardTransport();
+
+    const transports: Transport[] = [];
+    if (options.console !== false) {
+      transports.push(
+        new winston.transports.Console({
+          forceConsole: true,
+          stderrLevels: ['error'],
+          consoleWarnLevels: ['warn'],
+        }),
+      );
+    }
+    transports.push(this.forward);
+
+    this.logger = winston.createLogger({
+      level: options.level ?? 'info',
+      exitOnError: false,
+      format: winston.format.combine(
+        winston.format.timestamp(),
+        winston.format.printf((info) =>
+          formatLogLine(
+            String(info.timestamp),
+            info.level as LogLevel,
+            String(info.message),
+            info.context,
+          ),
+        ),
+      ),
+      transports,
+    });
+
+    // A failing transport must never crash the agent.
+    this.logger.on('error', () => {});
+    this.logger.on('warn', () => {});
+
+    try {
+      this.logger.add(new winston.transports.File({ filename: logFile, eol: '\n' }));
+    } catch {
+      // File logging is best effort.
+    }
+  }
+
+  setSink(sink: LogSink | null): void {
+    this.forward.setSink(sink);
   }
 
   debug(message: string, context?: unknown): void {
@@ -61,52 +143,50 @@ export class AgentLogger {
     this.write('error', message, context);
   }
 
-  private write(level: LogLevel, message: string, context?: unknown): void {
-    if (LEVEL_RANK[level] < LEVEL_RANK[this.level]) return;
+  /**
+   * Flush and close every transport. Safe to call more than once.
+   */
+  close(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    this.closed = true;
 
-    const timestamp = new Date().toISOString();
-    let line = `${timestamp} [${level.toUpperCase()}] ${message}`;
-    if (context !== undefined) {
-      line += ` ${stringifyContext(context)}`;
-    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
 
-    this.print(line, level);
-    this.append(line);
+      this.logger.once('finish', finish);
+      const timer = setTimeout(finish, CLOSE_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
 
-    if (this.sink !== null) {
       try {
-        this.sink({ timestamp, level, message, context, line });
+        this.logger.end();
       } catch {
-        // A broken sink must never break logging.
+        finish();
       }
-    }
+    });
   }
 
-  private print(line: string, level: LogLevel): void {
-    switch (level) {
-      case 'debug':
-        console.debug(line);
-        break;
-      case 'info':
-        console.info(line);
-        break;
-      case 'warn':
-        console.warn(line);
-        break;
-      case 'error':
-        console.error(line);
-        break;
-    }
+  private write(level: LogLevel, message: string, context?: unknown): void {
+    if (this.closed) return;
+    this.logger.log({ level, message, context });
   }
+}
 
-  private append(line: string): void {
-    try {
-      mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
-      appendFileSync(this.logFile, `${line}\n`, 'utf8');
-    } catch {
-      // File logging is best effort.
-    }
+function formatLogLine(
+  timestamp: string,
+  level: LogLevel,
+  message: string,
+  context?: unknown,
+): string {
+  let line = `${timestamp} [${level.toUpperCase()}] ${message}`;
+  if (context !== undefined) {
+    line += ` ${stringifyContext(context)}`;
   }
+  return line;
 }
 
 function stringifyContext(context: unknown): string {
