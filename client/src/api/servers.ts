@@ -110,11 +110,12 @@ export interface CreateServerPayload {
   pid?: number | null;
   currentPlayers?: number;
   autoStart?: boolean;
-  install?: string;
-  uninstall?: string;
-  play?: string;
-  stop?: string;
-  query?: string;
+  // Nullable so a cleared script persists as NULL (undefined means "leave unchanged").
+  install?: string | null;
+  uninstall?: string | null;
+  play?: string | null;
+  stop?: string | null;
+  query?: string | null;
   installBlockly?: Record<string, unknown>;
   uninstallBlockly?: Record<string, unknown>;
   playBlockly?: Record<string, unknown>;

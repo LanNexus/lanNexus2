@@ -27,7 +27,9 @@ import {
   LayoutDashboard,
   PartyPopper,
   Server,
+  ServerCog,
   HardDriveDownload,
+  Download,
   Shield,
   CodeXml,
 } from 'lucide-vue-next';
@@ -38,10 +40,12 @@ export interface NavItem {
   path: string;
   /** Route name (for programmatic navigation) */
   name: string;
-  /** Lazy-loaded component (eager for HomeView). Omitted for dropdown groups. */
+  /** Lazy-loaded component (eager for HomeView). */
   component?: RouteRecordRaw['component'];
   /** Display label for navbar */
   label: string;
+  /** Short description shown on the admin index page */
+  description?: string;
   /** Whether to show this item in the left navbar links */
   nav: boolean;
   /** Lucide icon component */
@@ -54,27 +58,22 @@ export interface NavItem {
   align?: 'left' | 'right';
   /** Show only the icon in the navbar, hiding the label */
   iconOnly?: boolean;
-  /**
-   * Child items rendered as a dropdown. A group owns its children and does not
-   * produce a route of its own (its `path`/`component` are ignored by buildRoutes).
-   */
-  children?: NavItem[];
 }
 
 /**
- * Admin pages, shown as children of the single "Admin" navbar dropdown.
+ * Admin pages, linked from the "Admin" index page at /admin.
  * Kept here (rather than scattered in navItems) so the admin routes stay
- * grouped in one place while remaining real routes via recursive flattening.
+ * grouped in one place while remaining real routes.
  */
-const adminPages: NavItem[] = [
-  { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', nav: false, icon: Pencil, admin: true },
-  { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', nav: false, icon: HardDriveDownload, admin: true },
-  { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', nav: false, icon: HardDriveDownload, admin: true },
-  { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', nav: false, icon: Server, admin: true },
-  { path: '/servers', name: 'servers', component: () => import('../views/ServersView.vue'), label: 'Servers', nav: false, icon: Server, admin: true },
-  { path: '/users', name: 'admin', component: () => import('../views/AdminView.vue'), label: 'Users', nav: false, icon: Users, admin: true },
-  { path: '/ws-events', name: 'admin-ws-events', component: () => import('../views/AdminWsEventsView.vue'), label: 'WS Events', nav: false, icon: Radio, admin: true },
-  { path: '/api-reference', name: 'admin-api-reference', component: () => import('../views/AdminApiReferenceView.vue'), label: 'API Reference', nav: false, icon: CodeXml, admin: true },
+export const adminPages: NavItem[] = [
+  { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', description: 'Customize the sign-in name and server logo', nav: false, icon: Pencil, admin: true },
+  { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', description: 'Register and manage remote game repositories', nav: false, icon: HardDriveDownload, admin: true },
+  { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', description: 'Browse and import games from every registered repository', nav: false, icon: Download, admin: true },
+  { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', description: 'Monitor and manage host agents', nav: false, icon: Server, admin: true },
+  { path: '/servers', name: 'servers', component: () => import('../views/ServersView.vue'), label: 'Servers', description: 'Manage dedicated game servers and their archives', nav: false, icon: ServerCog, admin: true },
+  { path: '/users', name: 'admin', component: () => import('../views/AdminView.vue'), label: 'Users', description: 'Manage user accounts and roles', nav: false, icon: Users, admin: true },
+  { path: '/ws-events', name: 'admin-ws-events', component: () => import('../views/AdminWsEventsView.vue'), label: 'WS Events', description: 'Inspect live WebSocket events', nav: false, icon: Radio, admin: true },
+  { path: '/api-reference', name: 'admin-api-reference', component: () => import('../views/AdminApiReferenceView.vue'), label: 'API Reference', description: 'Browse the HTTP API endpoints', nav: false, icon: CodeXml, admin: true },
 ];
 
 export const navItems: NavItem[] = [
@@ -85,15 +84,9 @@ export const navItems: NavItem[] = [
   { path: '/games/new', name: 'game-create', component: () => import('../views/GameCreateView.vue'), label: '', nav: false, icon: Plus },
   { path: '/games/:id/edit', name: 'game-edit', component: () => import('../views/GameEditView.vue'), label: '', nav: false, icon: Pencil },
   { path: '/games/:id', name: 'game-detail', component: () => import('../views/GameDetailView.vue'), label: '', nav: false, icon: Eye },
-  {
-    path: '',
-    name: 'admin-menu',
-    label: 'Admin',
-    nav: true,
-    icon: Shield,
-    admin: true,
-    children: adminPages,
-  },
+  { path: '/admin', name: 'admin-index', component: () => import('../views/AdminIndexView.vue'), label: 'Admin', nav: true, icon: Shield, admin: true },
+  // Admin pages linked from /admin (hidden from the navbar).
+  ...adminPages,
   { path: '/repos/new', name: 'repo-create', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Plus },
   { path: '/repos/:id/edit', name: 'repo-edit', component: () => import('../views/RepoFormView.vue'), label: '', nav: false, icon: Pencil },
   { path: '/repos/:id/games', name: 'repo-games', component: () => import('../views/RepoGamesView.vue'), label: '', nav: false, icon: Eye },
@@ -119,19 +112,12 @@ export const navItems: NavItem[] = [
   { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('../views/NotFoundView.vue'), label: '', nav: false, icon: Meh },
 ];
 
-/** Recursively flatten nested nav items; groups are replaced by their children. */
-function flattenNavItems(items: NavItem[]): NavItem[] {
-  return items.flatMap((item) =>
-    item.children ? flattenNavItems(item.children) : [item],
-  );
-}
-
 /**
  * Build Vue Router routes from the nav items.
- * Groups (items with children) never produce a route; leaf children do.
+ * Every nav item is a leaf route; items with `nav: false` are still registered.
  */
 export function buildRoutes(): RouteRecordRaw[] {
-  return flattenNavItems(navItems).map(({ path, name, component }) => ({
+  return navItems.map(({ path, name, component }) => ({
     path,
     name,
     component,

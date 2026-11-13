@@ -161,7 +161,7 @@ async function submit() {
         </div>
       </div>
 
-      <AvatarPicker hide-actions @update:options="avatarOptions = $event" />
+      <AvatarPicker :self="false" hide-actions @update:options="avatarOptions = $event" />
     </div>
   </PageLayout>
 </template>

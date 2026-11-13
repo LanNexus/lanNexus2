@@ -291,7 +291,7 @@ export function registerGenerators(generator: Blockly.CodeGenerator): void {
     [BLOCK_TYPES.MOVE_FILE]: (block, gen) =>
       `await moveFile(${valueCode(block, gen, 'SRC_PATH')}, ${valueCode(block, gen, 'SRC_NAME')}, ${valueCode(block, gen, 'DEST_PATH')}, ${valueCode(block, gen, 'DEST_NAME')});`,
     [BLOCK_TYPES.FIND_REPLACE_IN_FILE]: (block, gen) =>
-      `await findReplaceInFile(${valueCode(block, gen, 'PATH')}, ${valueCode(block, gen, 'NAME')}, ${valueCode(block, gen, 'FIND')}, ${valueCode(block, gen, 'REPLACE')});`,
+      `await findReplaceInFile(${valueCode(block, gen, 'PATH')}, ${valueCode(block, gen, 'FILENAME')}, ${valueCode(block, gen, 'KEY')}, ${valueCode(block, gen, 'VALUE')});`,
     [BLOCK_TYPES.APPEND_FILE]: generateAppendFile,
     [BLOCK_TYPES.LINE_LITERAL]: () => '',
 

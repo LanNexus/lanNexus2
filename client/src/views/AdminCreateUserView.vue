@@ -108,7 +108,7 @@ async function handleSubmit() {
         </div>
       </div>
 
-      <AvatarPicker :save-handler="undefined" :hide-actions="true" @update:options="avatarOptions = $event" />
+      <AvatarPicker :self="false" :hide-actions="true" @update:options="avatarOptions = $event" />
     </div>
   </PageLayout>
 </template>

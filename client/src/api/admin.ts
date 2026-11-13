@@ -71,6 +71,11 @@ export async function getBranding() {
   return data;
 }
 
+export async function getBrandingLogo() {
+  const { data } = await api.get<{ logoUrl: string | null }>('/branding');
+  return data;
+}
+
 export async function uploadBrandingLogo(logo: File) {
   const body = new FormData();
   body.append('logo', logo);

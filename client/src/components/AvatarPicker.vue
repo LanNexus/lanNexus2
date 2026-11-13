@@ -4,6 +4,18 @@ import { useAuthStore } from '../stores/auth';
 import { storeToRefs } from 'pinia';
 import FormField from './FormField.vue';
 import { getAvatarUrl } from '../api/avatars';
+import {
+  BG_COLORS,
+  CLOTHES_COLORS,
+  FACIAL_HAIR_COLORS,
+  HAIR_COLORS,
+  SKIN_COLORS,
+  defaultOptions,
+  randomFrom,
+  resolveInitialOptions,
+  shouldShowAvatarActions,
+  type AvatarOptions,
+} from '../utils/avatar-options';
 
 const emit = defineEmits<{ (e: 'update:options', value: Record<string, unknown>): void }>();
 
@@ -12,10 +24,24 @@ const { user } = storeToRefs(auth);
 
 // Optional override for save behavior (e.g. admin editing another user).
 // Defaults to updating the current user's own profile.
-const props = defineProps<{
-  saveHandler?: (avatarOptions: Record<string, unknown>) => Promise<void>;
-  hideActions?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    saveHandler?: (avatarOptions: Record<string, unknown>) => Promise<void>;
+    hideActions?: boolean;
+    // When false, edit the options passed via `initialOptions` instead of the
+    // logged-in user. Used by admin edit/create and registration flows.
+    self?: boolean;
+    // Saved avatar options for the user being edited (non-self mode).
+    initialOptions?: Record<string, unknown> | null;
+    // Name used to seed a default avatar when the edited user has none saved.
+    seedName?: string | null;
+  }>(),
+  {
+    self: true,
+    initialOptions: null,
+    seedName: null,
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Option enums (DiceBear avataaars)
@@ -139,74 +165,26 @@ const BACKGROUND_TYPES = [
 ];
 
 // ---------------------------------------------------------------------------
-// Curated color palettes for randomize / presets
-// ---------------------------------------------------------------------------
-const BG_COLORS = ['b6e3f4', 'd1d4f9', 'ffd5dc', 'ffdfbf', 'c0aede', 'ffffff', 'f0f0f0', '27465c', '4a2c5e'];
-const SKIN_COLORS = ['ae5d29', 'd08b5b', 'f8d5c2', 'f5c9a8', 'c68642', '8d5524', '613a1f'];
-const HAIR_COLORS = ['2c130c', '4a2c1a', '724133', 'a55728', 'b58143', 'd6b370', 'e8e1e1', 'f5f5dc', '541106'];
-const CLOTHES_COLORS = ['262e33', '65c9ff', '5199e4', '25557c', '929591', '5e5e5e', 'e9e9e9', 'f79f1c', 'e6475a'];
-const FACIAL_HAIR_COLORS = ['2c130c', '4a2c1a', '724133', 'a55728', 'b58143', 'd6b370', 'e8e1e1'];
-
-// ---------------------------------------------------------------------------
 // Reactive avatar options
 // ---------------------------------------------------------------------------
-interface AvatarOptions {
-  seed: string;
-  backgroundColor: string;
-  backgroundType: string;
-  skinColor: string;
-  clothing: string;
-  clothesColor: string;
-  top: string;
-  hairColor: string;
-  eyebrows: string;
-  eyes: string;
-  mouth: string;
-  accessories: string;
-  accessoriesProbability: number;
-  accessoriesColor: string;
-  facialHair: string;
-  facialHairProbability: number;
-  facialHairColor: string;
-  flip: boolean;
-}
-
-function randomFrom<T>(arr: readonly T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)]!;
-}
-
-function defaultOptions(): AvatarOptions {
-  const seed = user.value?.displayName || user.value?.email || 'user';
-  return {
-    seed,
-    backgroundColor: randomFrom(BG_COLORS),
-    backgroundType: 'solid',
-    skinColor: randomFrom(SKIN_COLORS),
-    clothing: 'blazerAndShirt',
-    clothesColor: randomFrom(CLOTHES_COLORS),
-    top: 'shortWaved',
-    hairColor: randomFrom(HAIR_COLORS),
-    eyebrows: 'default',
-    eyes: 'default',
-    mouth: 'smile',
-    accessories: 'blank',
-    accessoriesProbability: 0,
-    accessoriesColor: '262e33',
-    facialHair: 'blank',
-    facialHairProbability: 0,
-    facialHairColor: randomFrom(FACIAL_HAIR_COLORS),
-    flip: false,
-  };
-}
-
 const options = ref<AvatarOptions>(
-  (user.value?.avatarOptions as unknown as AvatarOptions) || defaultOptions(),
+  resolveInitialOptions({
+    self: props.self,
+    user: user.value,
+    initialOptions: props.initialOptions,
+    seedName: props.seedName,
+  }),
 );
 
-// Re-seed if user loads after mount
+// Re-seed if the logged-in user loads after mount. Never overwrite the edited
+// user's options when the picker is in non-self mode.
 watch(user, (u) => {
+  if (!props.self) return;
   if (u?.avatarOptions) {
-    options.value = u.avatarOptions as unknown as AvatarOptions;
+    options.value = {
+      ...defaultOptions(undefined, u),
+      ...u.avatarOptions,
+    } as AvatarOptions;
   }
 });
 
@@ -219,31 +197,27 @@ watch(
   { deep: true, immediate: true },
 );
 
-// Auto-zero probability when "None" is selected, restore to 100 when a real option is picked
+// Keep probabilities in sync with selections. Immediate so saved options that
+// predate probability fields (or omitted them) still render the chosen style.
 watch(
   () => options.value.accessories,
   (val) => {
     options.value.accessoriesProbability = val === 'blank' ? 0 : 100;
   },
+  { immediate: true },
 );
 watch(
   () => options.value.facialHair,
   (val) => {
     options.value.facialHairProbability = val === 'blank' ? 0 : 100;
   },
+  { immediate: true },
 );
 
-// Ensure probabilities are in sync with selections (covers loading saved options
-// that may not have these fields yet)
+// Ensure a loaded avatar always has an accessories color
 watchEffect(() => {
-  if (options.value.accessoriesProbability === undefined) {
-    options.value.accessoriesProbability = options.value.accessories === 'blank' ? 0 : 100;
-  }
   if (options.value.accessoriesColor === undefined) {
     options.value.accessoriesColor = '262e33';
-  }
-  if (options.value.facialHairProbability === undefined) {
-    options.value.facialHairProbability = options.value.facialHair === 'blank' ? 0 : 100;
   }
 });
 
@@ -301,7 +275,21 @@ const saveError = ref('');
 const saveSuccess = ref('');
 const saving = ref(false);
 
+// In non-self mode the picker edits another user, so a save handler is required.
+// Without one, saving would fall back to the logged-in user's own profile.
+const showActions = computed(() =>
+  shouldShowAvatarActions({
+    self: props.self,
+    hideActions: props.hideActions,
+    saveHandler: props.saveHandler,
+  }),
+);
+
 async function saveAvatar() {
+  if (!props.self && !props.saveHandler) {
+    saveError.value = 'No save handler configured';
+    return;
+  }
   saveError.value = '';
   saveSuccess.value = '';
   saving.value = true;
@@ -606,7 +594,7 @@ async function saveAvatar() {
           </div>
 
           <!-- Actions -->
-          <div v-if="!hideActions" class="card-actions justify-end mt-4 pt-4 border-t border-base-300">
+          <div v-if="showActions" class="card-actions justify-end mt-4 pt-4 border-t border-base-300">
             <button
               type="button"
               class="btn btn-primary"

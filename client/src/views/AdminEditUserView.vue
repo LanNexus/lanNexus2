@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAdminStore } from '../stores/admin';
+import type { AdminUser } from '../api/admin';
 import { usePlaySessionsStore } from '../stores/play-sessions';
 import { storeToRefs } from 'pinia';
 import PageLayout from '../components/PageLayout.vue';
@@ -22,6 +23,7 @@ const error = ref('');
 const fieldErrors = ref<Record<string, string[]>>({});
 const loading = ref(true);
 const submitting = ref(false);
+const targetUser = ref<AdminUser | null>(null);
 
 const userSessions = computed(() =>
   allSessions.value.filter((s) => s.userId === id).slice(0, 10),
@@ -52,6 +54,7 @@ function formatTime(dateStr: string): string {
 onMounted(async () => {
   try {
     const user = await store.getUser(id);
+    targetUser.value = user;
     email.value = user.email ?? '';
     displayName.value = user.displayName || '';
     role.value = user.role;
@@ -83,7 +86,7 @@ async function handleSubmit() {
 }
 
 async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
-  await store.updateUser(id, { avatarOptions });
+  targetUser.value = await store.updateUser(id, { avatarOptions });
 }
 </script>
 
@@ -144,7 +147,12 @@ async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
         </div>
       </div>
 
-      <AvatarPicker :save-handler="handleSaveAvatar" />
+      <AvatarPicker
+        :self="false"
+        :initial-options="targetUser?.avatarOptions ?? null"
+        :seed-name="targetUser?.displayName || targetUser?.email || null"
+        :save-handler="handleSaveAvatar"
+      />
 
       <!-- Play History -->
       <div v-if="userSessions.length > 0" class="card bg-base-100 shadow-md">

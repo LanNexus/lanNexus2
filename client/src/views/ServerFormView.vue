@@ -267,11 +267,13 @@ async function save() {
     maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : undefined,
     autoStart: form.value.autoStart,
     serverConfig: config,
-    install: scripts.value.install || undefined,
-    uninstall: scripts.value.uninstall || undefined,
-    play: scripts.value.play || undefined,
-    stop: scripts.value.stop || undefined,
-    query: scripts.value.query || undefined,
+    // Send null (not undefined) when a script is cleared, so the partial
+    // update persists NULL instead of leaving the stored script unchanged.
+    install: scripts.value.install || null,
+    uninstall: scripts.value.uninstall || null,
+    play: scripts.value.play || null,
+    stop: scripts.value.stop || null,
+    query: scripts.value.query || null,
     installBlockly: Object.keys(blockly.value.install).length ? blockly.value.install : undefined,
     uninstallBlockly: Object.keys(blockly.value.uninstall).length
       ? blockly.value.uninstall

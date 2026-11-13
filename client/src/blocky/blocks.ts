@@ -386,9 +386,9 @@ export function registerBlocks(blockly: typeof Blockly): void {
       init(this: Blockly.Block) {
         this.appendDummyInput().appendField('Find & Replace in File');
         addStringInput(this, 'PATH');
-        addStringInput(this, 'NAME');
-        addStringInput(this, 'FIND');
-        addStringInput(this, 'REPLACE');
+        addStringInput(this, 'FILENAME');
+        addStringInput(this, 'KEY');
+        addStringInput(this, 'VALUE');
         this.setPreviousStatement(true, 'COMMAND');
         this.setNextStatement(true, 'COMMAND');
         this.setColour(COLOURS.FILE);

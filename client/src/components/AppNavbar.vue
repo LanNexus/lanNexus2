@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { storeToRefs } from 'pinia';
 import { ChevronDown, CircleUser, LogIn, LogOut, Menu } from 'lucide-vue-next';
 import { getAvatarUrl } from '../api/avatars';
-import { navItems } from '../config/navigation';
+import { getBrandingLogo } from '../api/admin';
+import { adminPages, navItems } from '../config/navigation';
 import brandLogo from '../assets/logo.svg';
 
 const auth = useAuthStore();
@@ -13,22 +14,33 @@ const { user } = storeToRefs(auth);
 const router = useRouter();
 const route = useRoute();
 
+const brandingLogoUrl = ref<string | null>(null);
+
+onMounted(async () => {
+  try {
+    brandingLogoUrl.value = (await getBrandingLogo()).logoUrl;
+  } catch {
+    // Branding is optional; ignore fetch failures.
+  }
+});
+
 // Desktop left links exclude the right-aligned items.
 const publicLinks = computed(
-  () => navItems.filter((item) => item.nav && !item.admin && item.align !== 'right' && !item.children?.length),
+  () => navItems.filter((item) => item.nav && !item.admin && item.align !== 'right'),
 );
 // Mobile keeps the natural nav order, including right-aligned items.
-const mobileLinks = computed(() => navItems.filter((item) => item.nav && !item.admin && !item.children?.length));
+const mobileLinks = computed(() => navItems.filter((item) => item.nav && !item.admin));
 // Right-aligned desktop links (Dashboard).
 const rightLinks = computed(
-  () => navItems.filter((item) => item.nav && !item.admin && item.align === 'right' && !item.children?.length),
+  () => navItems.filter((item) => item.nav && !item.admin && item.align === 'right'),
 );
 
-// Admin pages live under one dropdown group; its children carry the real routes.
-const adminMenu = navItems.find((item) => item.nav && item.admin && !!item.children?.length);
+// The single Admin navbar link, plus the pages it indexes.
+const adminLink = navItems.find((item) => item.nav && item.admin);
 const isAdmin = computed(() => user.value?.role === 'admin');
-const adminChildren = computed(() => (isAdmin.value ? adminMenu?.children ?? [] : []));
-const adminActive = computed(() => adminChildren.value.some((child) => isActive(child.path)));
+const adminActive = computed(
+  () => (!!adminLink && isActive(adminLink.path)) || adminPages.some((page) => isActive(page.path)),
+);
 
 const accountName = computed(() => user.value?.displayName || user.value?.email || '');
 const avatarUrl = computed(() => {
@@ -54,11 +66,19 @@ function isActive(path: string): boolean {
 
 <template>
   <div class="navbar bg-base-100 shadow-sm border-b border-base-300/50">
-    <!-- Left: brand + nav links -->
+    <!-- Left: branding + product logos, nav links -->
     <div class="flex-1 gap-1">
-      <router-link to="/" class="btn btn-ghost px-2">
-        <img :src="brandLogo" alt="lanNexus2" class="h-8 w-auto" />
-      </router-link>
+      <div class="flex items-center gap-2">
+        <img
+          v-if="brandingLogoUrl"
+          :src="brandingLogoUrl"
+          alt="Server logo"
+          class="h-8 w-auto max-w-32 object-contain"
+        />
+        <router-link to="/" class="btn btn-ghost px-2">
+          <img :src="brandLogo" alt="lanNexus2" class="h-8 w-auto" />
+        </router-link>
+      </div>
       <template v-for="item in publicLinks" :key="item.path">
         <a
           v-if="item.newTab"
@@ -83,32 +103,18 @@ function isActive(path: string): boolean {
 
     </div>
 
-    <!-- Right: admin dropdown + auth controls -->
+    <!-- Right: admin link + auth controls -->
     <div class="flex-none gap-1 hidden md:flex items-center">
-      <!-- Admin dropdown -->
-      <div v-if="isAdmin && adminMenu" class="dropdown dropdown-end">
-        <button
-          tabindex="0"
-          role="button"
-          class="btn btn-ghost normal-case text-sm gap-2"
-          :class="{ 'bg-base-300/60 font-medium': adminActive }"
-        >
-          <component :is="adminMenu.icon" :size="16" />
-          {{ adminMenu.label }}
-          <ChevronDown :size="14" class="opacity-60" />
-        </button>
-        <ul
-          tabindex="0"
-          class="dropdown-content menu bg-base-100 rounded-box z-50 mt-2 w-56 p-2 shadow-md border border-base-300/50"
-        >
-          <li v-for="item in adminChildren" :key="item.path">
-            <router-link :to="item.path" class="gap-3">
-              <component :is="item.icon" :size="16" />
-              {{ item.label }}
-            </router-link>
-          </li>
-        </ul>
-      </div>
+      <!-- Admin link -->
+      <router-link
+        v-if="isAdmin && adminLink"
+        :to="adminLink.path"
+        class="btn btn-ghost normal-case text-sm gap-2"
+        :class="{ 'bg-base-300/60 font-medium': adminActive }"
+      >
+        <component :is="adminLink.icon" :size="16" />
+        {{ adminLink.label }}
+      </router-link>
 
       <!-- Account dropdown -->
       <div v-if="user" class="dropdown dropdown-end">
@@ -190,13 +196,12 @@ function isActive(path: string): boolean {
           </router-link>
         </li>
 
-        <template v-if="adminChildren.length">
+        <template v-if="isAdmin && adminLink">
           <div class="divider my-1"></div>
-          <li class="menu-title">{{ adminMenu?.label }}</li>
-          <li v-for="item in adminChildren" :key="item.path">
-            <router-link :to="item.path" class="gap-3">
-              <component :is="item.icon" :size="16" />
-              {{ item.label }}
+          <li>
+            <router-link :to="adminLink.path" class="gap-3">
+              <component :is="adminLink.icon" :size="16" />
+              {{ adminLink.label }}
             </router-link>
           </li>
         </template>
