@@ -1,6 +1,7 @@
 // Toolbox Configuration
 import type * as Blockly from 'blockly';
-import { setCustomVars, setServerConfigs } from './blocks.js';
+import { setCustomVars } from './blocks.js';
+import { bindServerToolboxContext } from './server-context';
 
 export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
     "kind": "categoryToolbox",
@@ -190,12 +191,11 @@ export interface ToolboxOptions {
     editorType?: 'game' | 'server' | 'both';
     includeGameKey?: boolean;
     serverConfigs?: { name: string; url: string }[];
+    serverConfigFields?: { key: string }[];
     customVars?: boolean | { name: string; value: string }[];
 }
 
 export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils.toolbox.ToolboxDefinition => {
-    // Update the module-level config names so the dropdown reflects the current list
-    setServerConfigs(options.serverConfigs ?? []);
     if (Array.isArray(options.customVars)) setCustomVars(options.customVars);
 
     const isServer = options.editorType === 'server' || options.editorType === 'both';
@@ -264,6 +264,7 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             colour: "#e8913a",
             contents: [
                 { kind: "block" as const, type: "download_server_config" },
+                { kind: "block" as const, type: "get_config_value" },
             ]
         }] : []),
         ...(isGame ? [{
@@ -310,7 +311,7 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
         },
         {
             kind: "category",
-            name: "Variables",
+            name: isServer ? "Vars" : "Variables",
             colour: "#4fb6d8",
             contents: variablesContents
         },
@@ -334,12 +335,14 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
         },
     ];
 
-    return {
+    const toolbox: Blockly.utils.toolbox.ToolboxDefinition = {
         kind: "categoryToolbox",
         contents: options.customVars === false
             ? contents.filter((item) => !('name' in item) || item.name !== 'Custom Vars')
             : contents,
     };
+    bindServerToolboxContext(toolbox, options);
+    return toolbox;
 };
 
 export const createPackageToolboxConfig = (): Blockly.utils.toolbox.ToolboxDefinition => {

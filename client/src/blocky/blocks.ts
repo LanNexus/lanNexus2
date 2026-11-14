@@ -1,5 +1,6 @@
 import { javascriptGenerator } from 'blockly/javascript';
 import type * as Blockly from 'blockly';
+import { getWorkspaceServerContext, serverContextOptions, ServerContextDropdown } from './server-context';
 
 const getJavaScriptGenerator = (Blockly: any) => {
     return Blockly.JavaScript ?? Blockly.javascriptGenerator ?? javascriptGenerator;
@@ -71,6 +72,7 @@ export const BLOCK_TYPES = {
     CUSTOM_VAR_FRAME: 'custom_var_frame',
     SET_VARIABLE: 'set_variable',
     GET_VARIABLE: 'get_variable',
+    GET_CONFIG_VALUE: 'get_config_value',
     GET_OR_START_SERVER: 'get_or_start_server',
     GAME_SERVER_IP: 'game_server_ip',
     GAME_SERVER_PORT: 'game_server_port',
@@ -1565,6 +1567,7 @@ export const registerBlocks = (blockly: typeof Blockly) => {
         blockly.Blocks[BLOCK_TYPES.DOWNLOAD_SERVER_CONFIG] = {
             init() {
                 const getConfigOptions = () => {
+                    if (getWorkspaceServerContext(this.workspace)) return serverContextOptions(this, 'CONFIG_NAME');
                     return _serverConfigs.length > 0
                         ? _serverConfigs.map((c) => [c.name, c.name] as [string, string])
                         : [['(no configs uploaded)', '__none__'] as [string, string]];
@@ -1572,7 +1575,7 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                 this.appendDummyInput()
                     .appendField('Download Config')
                     .appendField(
-                        new blockly.FieldDropdown(getConfigOptions),
+                        new ServerContextDropdown(getConfigOptions),
                         'CONFIG_NAME',
                     );
                 this.appendValueInput('DEST_PATH')
@@ -1595,6 +1598,19 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                     b.initSvg?.(); b.render?.();
                     if (b.outputConnection) conn.connect(b.outputConnection);
                 });
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.GET_CONFIG_VALUE]) {
+        blockly.Blocks[BLOCK_TYPES.GET_CONFIG_VALUE] = {
+            init() {
+                this.appendDummyInput()
+                    .appendField('get')
+                    .appendField(new ServerContextDropdown(() => serverContextOptions(this, 'CONFIG_KEY')), 'CONFIG_KEY');
+                this.setOutput(true);
+                this.setColour('#e8913a');
+                this.setTooltip('Read a saved server configuration value at runtime. This is not a script-local variable. Define keys in Server Configuration Fields.');
             },
         };
     }
@@ -2443,9 +2459,15 @@ export const registerGenerators = (Blockly: any) => {
         const destPath =
             jsGenerator.valueToCode(block, 'DEST_PATH', jsGenerator.ORDER_ATOMIC) ||
             '""';
-        const configUrl = _serverConfigs.find((c) => c.name === configName)?.url ?? '';
+        const configs = getWorkspaceServerContext(block.workspace)?.serverConfigs ?? _serverConfigs;
+        const configUrl = configs.find((c) => c.name === configName)?.url ?? '';
 
         return `await downloadServerConfig(${JSON.stringify(configName)}, ${destPath}, ${JSON.stringify(configName)}, ${JSON.stringify(configUrl)});\n`;
+    });
+
+    register(BLOCK_TYPES.GET_CONFIG_VALUE, (block: any) => {
+        const key = block.getFieldValue('CONFIG_KEY') ?? '';
+        return [`getConfigValue(${JSON.stringify(key)})`, jsGenerator.ORDER_FUNCTION_CALL];
     });
 
     register(BLOCK_TYPES.UTF16LE, (block: any) => {

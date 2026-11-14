@@ -1,0 +1,256 @@
+# Authenticated lifecycle execution
+
+See [README.md](README.md) for setup, transport opt-in, logging retention, and
+troubleshooting. This runtime supports a subset of saved ServerV2-generated
+helpers on native Linux and Windows, not full legacy compatibility. Native
+Windows execution remains pending verification on a Windows host; Linux checks
+alone do not certify Windows process cleanup or game-server compatibility.
+
+Execution is enabled only over HTTPS, or with the explicit insecure-execution
+configuration flag for a trusted LAN. Legacy HTTP jobs and `jobs.jsonl` are never
+executed. Commands are durably deduplicated in `authenticated-lifecycle.sqlite`
+before acknowledgment. Normal admission allows 64 queued/active commands, with
+32 additional slots reserved for stop/uninstall cleanup. At most two scripts run
+at a time, serialized per server. Eight slots cover managed servers and accepted
+in-flight starts; duplicate starts are rejected. Unconfirmed process termination
+retains ownership and capacity rather than claiming the server stopped.
+Interrupted commands fail closed on restart; they are not replayed.
+
+The `lifecycle:v1` wire envelope is limited to 512 KiB with a maximum 60-second
+validity window. Wrong-target, expired, conflicting, or over-capacity commands
+are rejected. Duplicate IDs with identical content are acknowledged without
+running again. Acceptance means queued, not completed; a lost acknowledgment
+does not prove rejection.
+
+The journal admits at most 1,024 command records, reserving cleanup capacity and
+retaining deduplication through the validity window plus 30 seconds. Completed
+script payloads are compacted; the latest recovery record per controller/agent/
+server is retained. A 64 MiB database-page ceiling and additional admission
+budgets protect report/cleanup space; this is not a combined DB/WAL disk quota.
+`JOURNAL_CAPACITY` or `STORAGE_UNAVAILABLE` rejects new work before acceptance.
+
+Install trees are separate from agent credentials and journal state, scoped by
+controller URL, agent identity, and server ID. The worker is a separate Bun
+process with automatic `.env` loading disabled and a sanitized, platform-specific
+environment, not a copy of the credential-bearing agent's environment.
+Administrator JavaScript is trusted code, **not a sandbox**:
+it runs with the agent OS account's permissions. Run the agent as a dedicated,
+unprivileged account. Saved generated JavaScript is authoritative; Blockly JSON
+is never regenerated. A meaningful workspace without generated code is rejected.
+
+## Supported helpers
+
+- `run(executable, string | Record<string,string>)`: starts an executable under
+  the install root. Object entries preserve argument boundaries and order; raw
+  strings support single/double quoted arguments and escaped whitespace, without
+  shell expansion. Start operations must spawn exactly one tracked process.
+- `runCommand(command, cwd, options)`: runs `/bin/sh -c` on Linux or
+  `cmd.exe /d /s /c` on Windows in a confined working
+  directory. It waits for successful exit by default, including during start.
+  During start, explicit `{ detached: true }` tracks the command as the server
+  launch instead. The generated options argument is accepted, but no
+  GUI terminal is opened, and commands remain owned by the agent.
+- `runInstaller(path, name, args)`: awaits an executable, with ordered mixed
+  string/object arguments. This does not implement Windows MSI elevation.
+- `createFolder`, `createFile`, `appendFile`, `removeFolder`, `removeFile`,
+  `copyFile`, `moveFile`, `moveFolder`, `findReplaceInFile`, `createHexFile`,
+  `toUtf16LE`, `toANSI`, and `log`.
+- `downloadServerConfig(configName, destPath, destName, configUrl)` and
+  `extractArchive(srcPath, srcName, destPath)`.
+
+All generated bare context names are supplied. Game ID/name/type come from game
+metadata, not the server identity or GameDig query type. Missing optional values
+are empty strings. Player-specific username/key data is not available to a
+dedicated-server worker.
+
+Registry helpers, `getOrStartServer`, and recursive `copyFolder` explicitly fail
+as unsupported. Managed servers must remain in the foreground; self-daemonizing
+executables are unsupported. Stop targets only the locally owned process tree,
+never a remotely supplied PID.
+
+## Platform behavior
+
+Linux process ownership uses the worker's POSIX process group. Windows uses a
+native Job Object supervisor; a Windows process-tree implementation is required,
+not PID-only termination or a `taskkill` fallback. Loss of the ownership channel
+must terminate owned work rather than leave an unmanaged server running.
+
+`run` and `runInstaller` launch executables directly, without implicit shell
+expansion or automatic `.bat`/`.cmd` handling. Use `runCommand` explicitly for
+shell commands. Its syntax is platform-specific: POSIX shell on Linux, Windows
+command-shell syntax on Windows, not PowerShell. Prefer object arguments for
+`run` to preserve argument boundaries, especially for paths containing spaces.
+Windows installers run with the agent account's existing privileges; there is
+no UAC prompt, elevation, registry support, or Windows service installer.
+
+Paths use the host platform's rules and must stay within the server install
+root. Do not reuse Linux absolute paths on Windows. Keep the installation and
+state private with Windows ACLs; POSIX permission bits alone are not an ACL
+policy. Script helpers are safety guards, not a security sandbox.
+
+Saved JavaScript and Blockly workspaces are not rewritten when changing host OS.
+Review binaries, paths, shell syntax, dependencies, and launch arguments before
+assigning a server to a Windows or Linux agent. For example, the Linux `chmod`
+step below is not a Windows install step. Use a native Windows executable in
+the corresponding Windows archive and save an explicitly reviewed server script.
+
+## Configuration values
+
+The Blockly `get_config_value` expression, shown as **get [key]**, generates
+`getConfigValue(key)`. Deploy an updated agent supporting this helper before
+dispatching scripts that use the block; older agents cannot execute them.
+
+The synchronous helper reads an exact own key from the authenticated command's
+`server_config` snapshot, not from a live API request. It preserves the saved
+value's type, including `false`, `0`, empty strings, objects, arrays, and `null`.
+A missing key or unset/non-object configuration throws a clear error rather
+than silently substituting a value; inherited properties are not settings.
+
+```javascript
+const port = getConfigValue('port');
+await run(executable, { '--port': String(port) });
+```
+
+Generated scripts contain the key, not the configured value. Save values on the
+server's detail page before dispatching a new command to use them. Already
+accepted commands retain their original snapshot, even while queued. Field
+definitions on Edit and uploaded config files are separate from these values;
+use `downloadServerConfig` for files. Neither config values nor uploaded files
+are secret storage: server resources expose values and upload URLs are public.
+
+## Script selection and operation defaults
+
+Dedicated-server commands use only the server record's `install`, `uninstall`,
+`play`, `stop`, and `query` JavaScript and corresponding Blockly fields. They never
+inherit game/client scripts. Null, empty, or whitespace-only JavaScript uses the
+defaults below, unless a meaningful server workspace lacks generated JavaScript;
+that remains an error. Executable, GameDig type, query port, and install archive
+fallbacks to the linked game remain unchanged; this isolates scripts, not assets.
+
+There is no migration, automatic copying, or stored-data rewrite. If a deployment
+relied on inheritance, an administrator must review and explicitly save the
+relevant dedicated-server script/workspace in the server record, not blindly copy
+client scripts. Already accepted commands keep their original payload snapshots;
+later record changes do not rewrite queued work.
+
+- **Install:** requires an archive and SHA-256 checksum. Downloads to
+  `packageFile`; without an install script, extracts the ZIP into `installPath`.
+  With a script, the script controls extraction and setup. Success records the
+  installation and reports `isInstalled: true`, `installStatus: idle`.
+- **Start:** runs `play_script`, or launches `executable` without arguments when
+  no script exists. Exactly one managed foreground process must be launched.
+- **Stop:** runs the optional stop script, then terminates the locally owned
+  process tree, even if that script fails. Stopped status requires confirmed
+  termination. A supplied remote PID is not trusted.
+- **Uninstall:** runs the optional uninstall script, then removes the install
+  tree and installed-state record on success. Stop a managed server first.
+
+Use `await` for asynchronous helpers. Without it, a script can report completion
+before its work finishes. A start script must use `run` or
+`runCommand(command, cwd, { detached: true })` to create the tracked process;
+`runInstaller` waits for exit and does not track a server. The `detached` option
+does not detach the server from agent ownership. For example:
+
+```javascript
+await runCommand('chmod +x ./server', installPath);
+await run('./server', { '--port': String(port) });
+```
+
+## Downloads and bounds
+
+Only same-origin configured-controller `/uploads/games/` or `/uploads/servers/`
+URLs are accepted. Downloads send no agent token and never follow redirects.
+Installs require a matching SHA-256 checksum. ZIP is the only supported archive
+format; encrypted, ZIP64, multi-disk, special-file, duplicate-path, and
+traversal entries are rejected. Limits: 256 MiB archive/download, 1,000 entries,
+128 MiB per expanded entry, 512 MiB total expanded bytes, including alias copies.
+Unix symlink entries are accepted only as file aliases: their payload must be a
+strict UTF-8 basename naming a direct regular-file entry in the same archive
+directory. Aliases become independent regular-file copies; no filesystem symlinks
+are created. Absolute or escaping targets, missing targets, alias chains, cycles,
+and directory targets are rejected. Filesystem helpers
+reject paths outside the install root and existing symlink components. These
+checks are safety guards, not protection against malicious administrator JS or
+concurrent hostile filesystem mutation.
+
+Extraction is built in (stored/deflated ZIP entries); no system `unzip` is needed.
+Download requests time out after two minutes. Upload URLs must have the same
+origin as the configured controller, so configure the controller's
+`AGENT_ACCESS_URL` accordingly; another hostname or port is rejected even if it
+points to the same machine.
+
+Scripts have a ten-minute deadline. Worker output is drained continuously,
+logged in chunks of at most 4,000 characters with server/job/operation/stream
+context, and capped at 1 MiB per worker. Successful script completion and a live
+managed process after a brief startup-failure check establish process liveness,
+not endpoint readiness. The controller retains the reported PID in `starting`
+while checking a configured GameDig endpoint; see below. Without a GameDig type,
+`running` means only process-alive, with endpoint health unverified. Exits report
+stopped. Command expiry gates
+admission only; accepted queued work remains authorized until completion or restart.
+Authenticated status reports are persisted separately from execution and retried
+in per-server FIFO order, with exponential backoff capped at 30 seconds. Delivery
+continues after offline startup/authentication recovery without rerunning scripts.
+Installation transitions are not coalesced, preserving controller autoStart effects.
+Transient failures, including HTTP 401, retain reports for retry. HTTP 403/404,
+explicit reassignment responses, or a replaced agent identity retire undeliverable
+reports instead; only the latest 256 retirement metadata records are retained.
+Pending-report budgets can reject new commands rather than discard transitions.
+Report delivery is not exactly-once: a lost HTTP response can cause a retry after
+the controller already applied the transition.
+
+Local installed state lives in the new journal, not legacy `installed.json`.
+Restart reconciliation uses only the latest command per controller/agent/server,
+reports interrupted work as failed/stopped, and downgrades retained run reports
+to stopped in their existing FIFO positions. It never reexecutes scripts or
+adopts old PIDs. Durable status delivery and remote log delivery are separate
+outboxes with different retention rules.
+
+## Endpoint readiness
+
+When a GameDig type is configured (server override or linked-game fallback), the
+controller requires a successful fresh query before promoting to `running`,
+broadcasting `server:ready`, or returning `200` from get-or-start. An agent's
+process-alive report alone is insufficient. Existing running endpoints are freshly
+rechecked for get-or-start. An admitted pending check returns `202`; a recheck
+deferred by backoff/capacity without pending work returns `503` with
+`Retry-After: 1`. Retry that request rather than waiting for an unscheduled ready
+event. Readiness verifies the stored endpoint, not that its responder owns the
+reported PID, and is not continuous health monitoring after promotion.
+
+Queries use only the assigned agent's stored IP and resolved GameDig type/query
+port. Request host overrides and GameDig's returned connect address do not select
+the target. Readiness bypasses the positive query cache; ordinary diagnostic
+queries keep their existing caching and access policy.
+
+The controller checks at most four endpoints concurrently and admits at most 64
+pending readiness attempts, including transitions from verified to pending.
+The in-memory verified cache retains at most 256 entries. A server has at most
+one physical query in flight and a one-second backoff after completion, including
+across PID/configuration generations and cancellation; the coordinator scans every 500 ms.
+Each probe makes one GameDig attempt with a one-second socket timeout and an
+attempt timeout capped at 2.5 seconds or the remaining startup budget.
+`SERVER_STARTING_TIMEOUT_MS` (default 120000) bounds a startup attempt. The
+controller persists its attempt UUID and absolute deadline in its private
+`server_readiness` table. API restarts, PID/configuration changes, heartbeats,
+and repeated polls do not renew that deadline. Existing running endpoints are
+rechecked after restart; a legacy `starting` row without a durable attempt fails
+closed into managed stop instead of receiving a fresh startup window. Successful
+promotion atomically clears only the matching durable attempt.
+
+Timeout or startup-admission capacity exhaustion requests an authenticated managed
+**stop**. Client-driven revalidation capacity exhaustion does not stop an otherwise
+healthy running server. The controller retains the durable unfinished attempt,
+`stopping`, and the PID until authenticated agent confirmation of `stopped`;
+dispatch failure or a lost acknowledgment does not establish process death.
+Get-or-start waits rather than launching a duplicate or failing over while
+execution is uncertain. Agent-owned processes continue occupying agent capacity
+until termination is confirmed.
+
+Readiness obeys `GAMEDIG_SSRF_DENY_PRIVATE`, whose global default remains `true`.
+There is no automatic LAN bypass. For an administrator-approved trusted LAN,
+explicitly set `GAMEDIG_SSRF_DENY_PRIVATE=false` in **the controller's** `server/.env`
+and restart the controller. This relaxes the existing GameDig private-address
+policy, including diagnostic queries, not just readiness. Check the actual query
+listener, query port, firewall, and dedicated-server launch arguments before
+interpreting a timeout as a crashed process. See [OpenTTD troubleshooting](README.md#troubleshooting).

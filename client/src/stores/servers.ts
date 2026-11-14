@@ -28,6 +28,22 @@ export const useServersStore = defineStore('servers', () => {
   // Detail sub-state
   const configs = ref<ServerConfig[]>([]);
   const liveStatus = ref<ServerStatusInfo | null>(null);
+  let detailReadToken = 0;
+  let configReadToken = 0;
+  let detailReadOwner: number | null = null;
+
+  function getDetailReadToken() {
+    return detailReadToken;
+  }
+
+  // A view can release only its own read, without cancelling a newer route's read.
+  function invalidateDetailReads(token?: number) {
+    if (token !== undefined && token !== detailReadToken) return;
+    detailReadToken++;
+    configReadToken++;
+    detailReadOwner = null;
+    loading.value = false;
+  }
 
   // Getters
   const hasServers = computed(() => servers.value.length > 0);
@@ -91,16 +107,25 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function fetchServer(id: number) {
+    const token = ++detailReadToken;
+    const configsToken = ++configReadToken;
+    detailReadOwner = id;
     loading.value = true;
     try {
-      current.value = await serversApi.getServer(id);
-      configs.value = current.value.configs;
-      return current.value;
+      const server = await serversApi.getServer(id);
+      if (token === detailReadToken) {
+        current.value = server;
+        if (configsToken === configReadToken) configs.value = server.configs;
+      }
+      return server;
     } catch {
-      current.value = null;
+      if (token === detailReadToken) {
+        current.value = null;
+        if (configsToken === configReadToken) configs.value = [];
+      }
       return null;
     } finally {
-      loading.value = false;
+      if (token === detailReadToken) loading.value = false;
     }
   }
 
@@ -155,18 +180,26 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function fetchConfigs(id: number) {
-    configs.value = await serversApi.listServerConfigs(id);
+    const detailToken = detailReadToken;
+    const owner = detailReadOwner ?? current.value?.id;
+    const token = owner === undefined || owner === id ? ++configReadToken : null;
+    const result = await serversApi.listServerConfigs(id);
+    if (token !== null && token === configReadToken && detailToken === detailReadToken) {
+      configs.value = result;
+    }
+    return result;
   }
 
   async function uploadConfig(id: number, file: File, name?: string, description?: string) {
     const config = await serversApi.uploadServerConfig(id, file, name, description);
-    configs.value.unshift(config);
+    // An upload may finish after navigation to a different server.
+    if (current.value?.id === id) configs.value.unshift(config);
     return config;
   }
 
   async function deleteConfig(id: number, configId: number) {
     await serversApi.deleteServerConfig(id, configId);
-    configs.value = configs.value.filter((c) => c.id !== configId);
+    if (current.value?.id === id) configs.value = configs.value.filter((c) => c.id !== configId);
   }
 
   async function fetchLiveStatus(id: number, params?: ServerStatusParams) {
@@ -247,11 +280,13 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   function clearCurrent() {
+    invalidateDetailReads();
     current.value = null;
     liveStatus.value = null;
   }
 
   function clearConfigs() {
+    configReadToken++;
     configs.value = [];
   }
 
@@ -273,6 +308,8 @@ export const useServersStore = defineStore('servers', () => {
     // Actions
     fetchServers,
     fetchServer,
+    getDetailReadToken,
+    invalidateDetailReads,
     createServer,
     updateServer,
     deleteServer,

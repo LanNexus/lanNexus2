@@ -1,120 +1,235 @@
 # lanNexus2 Agent
 
-The agent is the counterpart to the central lanNexus2 server. It runs on a host
-that can host game servers, registers itself with the central server, opens a
-WebSocket to stream logs and host information, and serves a small HTTP API that
-the central server calls for game-server lifecycle triggers.
+Runs on a game-server host, registers with the central server, executes authenticated
+install/start/stop/uninstall commands, and forwards host information and logs.
 
-This first phase is connectivity only: lifecycle jobs are accepted and stored
-locally, not executed.
+## Requirements and trust
 
-## Requirements
-
-- Bun 1.x
+- Bun 1.x on native Linux or Windows. **Native Windows verification is pending**:
+  development checks in this change run on Linux, not a Windows host.
+- Linux requires `/bin/sh` for shell commands; Windows uses `cmd.exe`. Install
+  any executables and game-server dependencies required by your scripts.
+  Built-in ZIP extraction does not require system `unzip`.
+- Run as a dedicated, unprivileged OS account. Administrator-supplied JavaScript
+  is trusted code, **not sandboxed**, and has that account's permissions.
 
 ## Quick start
+
+From `agent/`:
 
 ```bash
 bun install
 cp .env.example .env   # optional
-bun run dev -- --server http://localhost:3000
+bun run start -- --server https://lannexus.example.com --name "Game Host"
 ```
 
-The agent registers with the server, stores the issued token in
-`data/agent.json`, opens the WebSocket, and starts the HTTP API on port 3001.
+Use a trusted HTTPS endpoint that serves the API, `/ws/agent`, and uploads.
+HTTPS/WSS enables command execution by default. HTTP still supports registration
+and logging but does not advertise execution capability unless explicitly enabled.
 
-## CLI
+For a **trusted LAN only**, you can opt into unencrypted execution:
 
 ```bash
-bun run src/index.ts -- --server http://localhost:3000
-bun run src/index.ts --server http://192.168.1.10:3000 --name "Living Room PC"
+bun run start -- --server http://192.168.1.10:3000 --allow-insecure-execution
 ```
 
-Options may be written as `--key value` or `--key=value`:
+This exposes bearer tokens, commands, downloads, and logs to network interception
+or modification. Do not use it on an untrusted network. The flag does **not**
+enable lifecycle calls through the agent's HTTP API.
+
+The agent saves its token in `data/agent.json`, connects to the controller's
+WebSocket, and exposes health on port 3001. Reuse the data directory on restart;
+run only one agent per data directory. `bun run dev` enables hot reload, which
+can interrupt running servers; use `start` for persistent hosts.
+
+### Native Windows setup
+
+Use native Windows Bun, not WSL, for Windows game-server executables. From
+`agent/` in PowerShell, install dependencies and build the native supervisor
+before starting the agent:
+
+```powershell
+bun install
+Copy-Item .env.example .env # optional
+& .\native\windows\build.ps1
+bun run start -- --server https://lannexus.example.com --name "Windows Game Host"
+```
+
+The source build requires the MSVC C compiler and Windows SDK (Visual Studio
+Build Tools with the C++ workload); ordinary runtime use does not require a
+compiler. Use a developer PowerShell with the compiler available. The supervisor
+uses Windows Job Objects for process-tree ownership; it is not a Windows service
+installer. Run under a dedicated non-administrator account, and restrict the
+agent installation and data directory with Windows ACLs. POSIX `0600` modes do
+not establish equivalent Windows access restrictions.
+
+Review each saved server script and archive for its target OS. Linux commands
+such as `chmod`, Linux binaries, and POSIX shell syntax are not converted to
+Windows equivalents. `run` launches an executable directly; `.bat`/`.cmd` files
+need an explicit shell command via `runCommand`. There is no UAC elevation or
+registry-helper support. See [platform behavior](LIFECYCLE.md#platform-behavior).
+
+Before relying on a Windows deployment, verify install/start/stop/uninstall with
+the actual native server, including paths containing spaces, child-process
+cleanup, agent interruption, and restart reconciliation. Verify that unrelated
+processes survive stop and that no owned server remains after agent termination.
+These native checks are pending; a successful Linux test run is not a substitute.
+
+## Configuration
+
+Options accept `--key value` or `--key=value`. CLI values override environment
+variables; Bun loads `.env` automatically.
 
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
-| `--server` | `AGENT_SERVER` | _(required)_ | Base URL of the central server. Adds `http://` and port `3000` when omitted. |
-| `--port` | `AGENT_PORT` | `3001` | Port for the agent HTTP API. |
-| `--name` | `AGENT_NAME` | machine hostname | Name registered with the server. |
-| `--token` | `AGENT_TOKEN` | saved token | Bearer token from a previous run. |
-| `--ip` | `AGENT_IP` | auto-detected LAN IPv4 | IP reported to the server. |
+| `--server` | `AGENT_SERVER` | required | Controller base URL. Bare addresses use HTTP and port 3000; HTTPS defaults to 443. |
+| `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
+| `--port` | `AGENT_PORT` | `3001` | Local HTTP health port. |
+| `--name` | `AGENT_NAME` | hostname | Registered host name. |
+| `--token` | `AGENT_TOKEN` | saved token | Existing agent bearer token. |
+| `--ip` | `AGENT_IP` | detected LAN IPv4 | Address reported to the controller. |
 | `--interval` | `AGENT_INTERVAL` | `15000` | Heartbeat interval in milliseconds. |
-| `--log-level` | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error`. |
-| `--data-dir` | `AGENT_DATA_DIR` | `<agent>/data` | Directory for state, jobs, and logs. |
+| `--log-level` | `LOG_LEVEL` | `info` | Local console/file minimum: `debug`, `info`, `warn`, `error`. Remote forwarding includes all levels. |
+| `--data-dir` | `AGENT_DATA_DIR` | `<agent>/data` | State directory; relative paths resolve against `agent/`. |
 
-## Protocol
+## Commands and HTTP health
 
-### Registration
+Registration uses `POST /api/v1/agents/register`. The agent authenticates its
+`/ws/agent` connection and status reports with `Authorization: Bearer <token>`.
+An acknowledged server hello and advertised `lifecycle:v1` capability are required
+for commands. Each command has an ID, target agent/server, expiry, and operation.
+Acceptance is acknowledged only after durable journal insertion; acceptance is
+not completion. There is no HTTP fallback and historical `jobs.jsonl` is never run.
 
-`POST {serverUrl}/api/v1/agents/register` with JSON
-`{ name, os, hostname, ip, apiPort, version }` and an
-`Authorization: Bearer <token>` header when a token is already known. The
-response is `{ agent: { id, ... }, token }`. A `409` means an agent with the
-same name already exists.
+Expiry gates admission, not execution of already accepted queued work. The agent
+supports eight managed/in-flight starts, two concurrent lifecycle scripts, and
+per-server serialization. Queue/journal limits reject excess work, with capacity
+reserved for cleanup. Status reports persist in a separate FIFO outbox and retry
+across restarts without replaying scripts; permanent authorization/target failures
+retire reports. See [LIFECYCLE.md](LIFECYCLE.md) for limits and recovery semantics.
 
-### Agent WebSocket
+The local HTTP listener binds `0.0.0.0` and has no authentication:
 
-`ws(s)://<server host:port>/ws/agent` with an
-`Authorization: Bearer <token>` header. Close code `4001` means the token is
-invalid; the agent clears the saved token, re-registers, and reconnects.
-
-Agent to server messages are JSON `{ type, payload }`:
-
-| Type | Payload |
-|---|---|
-| `agent:hello` | `{ name, os, hostname, version, ip, apiPort }` |
-| `agent:info` | `{ name, os, hostname, version, ip, apiPort }` |
-| `agent:log` | `{ level, message, timestamp }` |
-| `agent:heartbeat` | `{}` |
-
-Server to agent:
-
-| Type | Payload |
-|---|---|
-| `agent:hello` | `{ agentId }` |
-
-The socket reconnects with exponential backoff from 1 second up to 30 seconds.
-Messages produced while disconnected are queued, up to 500, dropping the oldest.
-
-### Agent HTTP API
-
-No authentication; trusted LAN only.
-
-| Method | Path | Description |
+| Method | Path | Result |
 |---|---|---|
-| `GET` | `/health` | `{ status, name, version, agentId, uptime }` |
-| `POST` | `/game-servers/:id/install` | Accept an install job. |
-| `POST` | `/game-servers/:id/uninstall` | Accept an uninstall job. |
-| `POST` | `/game-servers/:id/start` | Accept a start job. |
-| `POST` | `/game-servers/:id/stop` | Accept a stop job. |
+| `GET` | `/health` | `{ status, name, version, agentId, uptime }`; uptime is seconds. |
+| any | `/game-servers/:id/{install,uninstall,start,stop}` | `410`, code `GONE`; no job is queued or executed. |
+| any | other paths | `404`, code `NOT_FOUND`. |
 
-Lifecycle endpoints validate that the body is a JSON object, append a
-`pending` job to `data/jobs.jsonl`, and return `202` with
-`{ accepted: true, jobId }`. An install for a game server already recorded in
-`data/installed.json` returns `400` with a body containing `already installed`.
-Unknown routes return `404`.
+Restrict health-port access with the host firewall. Lifecycle traffic uses the
+agent's outbound controller connection, not inbound port 3001.
 
-## Data files
+See [LIFECYCLE.md](LIFECYCLE.md) for script helpers, operation defaults, download
+restrictions, deadlines, and restart behavior.
 
-All data lives under `data/` (override with `--data-dir`):
+Dedicated-server scripts and Blockly workspaces come only from the server record,
+never the linked game's client scripts. Empty scripts use built-in defaults;
+meaningful workspaces without generated JavaScript are rejected. Asset/metadata
+fallbacks remain unchanged. See [script selection](LIFECYCLE.md#script-selection-and-operation-defaults)
+for compatibility guidance.
 
-```
-data/agent.json       registration state (server URL, token, agent id, name)
-data/jobs.jsonl       accepted lifecycle jobs, one JSON object per line
-data/installed.json   game server ids recorded as installed locally
-data/logs/agent.log   plain-text log file
-```
+With a configured GameDig type, a live process and PID remain `starting` until
+the controller successfully queries the stored agent IP/query port with a fresh
+probe. Only then can it advertise `running` / `server:ready` or return get-or-start
+`200`. Timeout requests managed stop; `stopping` and the PID remain until agent
+confirmation. Without GameDig, running means process-alive, not verified endpoint
+health. Startup attempt deadlines persist in the controller database across API
+restarts and PID/configuration changes. A pending check returns get-or-start
+`202`; deferred revalidation without pending work returns `503` with
+`Retry-After: 1`, requiring a retry rather than waiting for an unscheduled event.
+See [readiness and LAN policy](LIFECYCLE.md#endpoint-readiness).
 
-`data/agent.json` is written with mode `0600` and its directory with `0700`.
-State and jobs are only written locally; deleting `data/` forces a fresh
-registration on the next start.
+## Logs and persistence
 
-## Scripts
+Console and rotating `logs/agent.log` files use the configured local level.
+Rotation keeps up to three files, approximately 5 MiB each. Remote forwarding
+includes debug entries independently of that level, rendered context, and bounded
+Error stacks. Do not log secrets: structured sensitive fields are redacted, but
+free-text messages and script output are not automatically scrubbed.
+Terminal escape/control sequences are removed except newline/tab; multiline
+entries repeat timestamps/levels, and worker output repeats its job/stream label.
+
+Remote logs are persisted before sending and deleted after the server acknowledges
+database insertion. The controller-scoped SQLite outbox survives disconnects and
+agent restarts. It retains at most **10,000 events / 16 MiB of serialized JSON**;
+individual events are truncated to **9,000 JSON bytes**. Oldest events are evicted
+when full, and persistence failures can lose events. Rate-limited local warnings
+identify truncation, eviction, and persistence failure. **Logging is bounded, not
+lossless.**
+
+Delivery is paced at four events/second, including retries; unacknowledged events
+become eligible for retry after 15 seconds. Server deduplication is bounded and
+in-memory: a server restart or dedup eviction can produce duplicate log rows.
+Controller retention keeps the newest 2,000 rows per agent and 20,000 globally,
+ordered by receipt ID, not client timestamp. These are row limits, not a DB/WAL
+byte quota. Shared ingestion is capped at 100 new logs/second, in addition to
+the WebSocket per-agent 100/10-second limit; throttled events remain unacknowledged
+for later retry. An acknowledgment confirms insertion, not indefinite retention.
+Shutdown attempts a five-second remote drain, leaving retained unacknowledged
+events on disk. Script stdout/stderr share a separate 1 MiB per-worker cap and
+carry `[server=… job=… op=…]` plus stream context.
+
+| Path under the data directory | Purpose |
+|---|---|
+| `agent.json` | Controller identity and raw bearer token (POSIX mode `0600`; protect with ACLs on Windows). |
+| `authenticated-lifecycle.sqlite` | Bounded command journal, installed state, pending status reports, and retirement metadata. |
+| `instances/` | Controller/agent/server-scoped installation trees. |
+| `log-outbox-*.sqlite` | Controller-scoped unacknowledged log events. |
+| `logs/agent.log` | Rotating local logs. |
+| `jobs.jsonl`, `installed.json` | Legacy files; not used for execution or current installed state. |
+
+Keep state private and back it up only while the agent is stopped. Deleting the
+data directory also deletes installations and retained logs; it is not a routine
+reconnection fix.
+
+## Troubleshooting
+
+- **Online but execution unavailable:** use HTTPS or deliberately enable the LAN
+  opt-in, and run matching controller/agent versions with `lifecycle:v1` support.
+- **Registration `409`:** reuse the original token/data directory or choose a
+  different name. Close code `4001` clears an invalid saved token and re-registers.
+- **Command timed out awaiting acknowledgment:** execution may already have begun;
+  inspect status/logs before issuing another command. Do not assume it failed.
+- **Script failure:** inspect the server/job/operation-prefixed logs. Missing
+  generated JavaScript requires saving the script again; unsupported helpers,
+  checksum mismatches, download restrictions, and nonzero process exits fail work.
+- **OpenTTD launches a GUI instead of a dedicated server (server 20):** review
+  the server's saved play script. `await run(executable, {});` supplies no
+  dedicated-server argument. Save `await run(executable, { "-D": "" });` for
+  foreground dedicated mode; do not add `-f` (background daemon mode). Check the
+  configured GameDig type and query port against the actual server listener.
+  Readiness checks cannot correct launch arguments, and no saved user script is
+  automatically rewritten.
+- **`XDG_RUNTIME_DIR` warning:** this alone does not prove that the managed
+  process exited. Inspect exit logs and the actual query response. Forwarding
+  desktop environment variables into the worker is not the dedicated-server
+  fix; use the correct foreground server arguments instead.
+- **Readiness blocked by a private/reserved address:** the controller defaults to
+  `GAMEDIG_SSRF_DENY_PRIVATE=true`. An administrator may explicitly set it to
+  `false` in `server/.env` for an approved trusted LAN and restart the controller;
+  readiness never bypasses the policy automatically. This also relaxes the
+  existing diagnostic-query policy. Check query port/listener and firewall too.
+- **Stop tries to edit a missing `private.cfg` (server 20):** the inherited
+  game/client stop script caused this failure. New commands no longer inherit it;
+  leave the server stop script/workspace empty to use built-in process cleanup,
+  or save an explicitly reviewed dedicated-server stop script. Do not create a
+  dummy config file. Already accepted commands still contain their old payloads.
+- **Restart:** interrupted work is not replayed and old PIDs are never adopted.
+  Inspect failed/stopped status before explicitly requesting new work.
+- **Capacity or journal rejection:** stop unused managed servers and check disk
+  space, pending-report connectivity, and permissions. Do not delete the journal
+  to bypass admission: it contains deduplication and recovery state.
+- **Status lagging behind execution:** transient delivery errors retry with up to
+  30-second backoff; HTTP 401 remains pending. HTTP 403/404, reassignment, or an
+  identity replacement retires undeliverable reports. Inspect the local warnings.
+
+The socket reconnects with exponential backoff from one to 30 seconds.
+
+## Development
 
 | Command | Purpose |
 |---|---|
-| `bun run dev` | Hot-reload dev server |
-| `bun run start` | Run without hot reload |
-| `bun run typecheck` | `tsc --noEmit` |
-| `bun test` | Run tests with bun test |
+| `bun run dev` | Hot-reload agent. |
+| `bun run start` | Run without hot reload. |
+| `bun run typecheck` | TypeScript checks. |
+| `bun test` | Agent tests. |

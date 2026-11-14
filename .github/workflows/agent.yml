@@ -1,0 +1,85 @@
+name: Agent verification
+
+on:
+  push:
+    paths:
+      - agent/**
+      - .github/workflows/agent.yml
+  pull_request:
+    paths:
+      - agent/**
+      - .github/workflows/agent.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Agent / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.10
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck agent
+        run: bun run typecheck
+      - name: Build Windows native supervisor with MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'MSVC x64 build tools are required' }
+          Import-Module "$installation\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          Get-Command cl.exe -ErrorAction Stop | Out-Null
+          & ./native/windows/build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Native supervisor build failed: $LASTEXITCODE" }
+      - name: Run Linux runtime and lifecycle tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Existing POSIX fixtures use this absolute temporary directory.
+          mkdir -p /tmp/opencode
+          bun test --timeout 30000
+      - name: Run portable agent tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # POSIX execution/ZIP fixtures assume /tmp, chmod, symlinks and sh.
+          # Keep those in the Linux suite; do not silently skip Windows coverage.
+          bun test --timeout 30000 ./tests/config.test.ts ./tests/jobs.test.ts ./tests/http-server.test.ts ./tests/logger.test.ts ./tests/server-client.test.ts ./tests/script-config.test.ts ./src/api/lifecycle-protocol.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Windows native backend tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Discover both *windows*.test.ts and tests/windows/**/*.test.ts.
+          # Fail closed if backend tests are missing, instead of passing an empty suite.
+          $tests = @(Get-ChildItem tests, src -Recurse -Filter '*.test.ts' |
+            Where-Object { $_.FullName -match '[\\/]windows[\\/]|windows[^\\/]*\.test\.ts$' } |
+            ForEach-Object { $_.FullName })
+          if ($tests.Count -eq 0) { throw 'No Windows native backend tests found' }
+          bun test --timeout 30000 @tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -11,6 +11,7 @@ import { hashToken } from '../../auth/crypto';
 import { closeAgentSockets } from '../../ws/agent';
 import { extractAgentToken } from '../../middleware/agent-auth';
 import { AgentResource, AgentLogResource } from './agents.resource';
+import { persistAgentLog } from './log-retention';
 import type {
   CreateAgentInput,
   UpdateAgentInput,
@@ -215,16 +216,24 @@ export async function listAgentLogs(req: Request) {
     ? and(eq(agentLogs.agentId, agentId), eq(agentLogs.level, query.level))
     : eq(agentLogs.agentId, agentId);
 
-  const [rows, countResult] = await Promise.all([
-    db.select().from(agentLogs).where(where).orderBy(desc(agentLogs.timestamp), desc(agentLogs.id)).limit(perPage).offset(offset),
-    db.select({ total: sql<number>`count(*)` }).from(agentLogs).where(where),
-  ]);
-
-  const total = Number(countResult[0]?.total ?? 0);
+  // IDs track insertion order, unlike the agent-supplied timestamp. Read the
+  // watermark, count, and page in one SQLite snapshot for live reconciliation.
+  const { rows, total, snapshotWatermark } = db.transaction((tx) => {
+    const counts = tx.select({
+      total: sql<number>`count(*)`,
+      watermark: sql<number>`coalesce(max(${agentLogs.id}), 0)`,
+    }).from(agentLogs).where(where).get();
+    const rows = tx.select().from(agentLogs).where(where)
+      .orderBy(desc(agentLogs.timestamp), desc(agentLogs.id))
+      .limit(perPage).offset(offset).all();
+    return { rows, total: Number(counts?.total ?? 0),
+      snapshotWatermark: Number(counts?.watermark ?? 0) };
+  });
 
   return {
     items: AgentLogResource.collection(rows),
     meta: buildMeta(total, page, perPage),
+    snapshotWatermark,
   };
 }
 
@@ -235,11 +244,11 @@ export async function createAgentLog(req: Request) {
   const [agent] = await db.select().from(agents).where(eq(agents.id, agentId)).limit(1);
   if (!agent) throw new NotFoundError('Agent not found');
 
-  const [row] = await db.insert(agentLogs).values({
+  const row = persistAgentLog(db, {
     agentId,
     level: input.level ?? 'info',
     message: input.message,
-  }).returning();
+  });
 
-  return AgentLogResource.make(row!);
+  return AgentLogResource.make(row);
 }

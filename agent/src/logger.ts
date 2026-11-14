@@ -1,7 +1,9 @@
 import { mkdirSync } from 'node:fs';
+import { protectDataDirectory } from './core/platform';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import winston from 'winston';
-import Transport from 'winston-transport';
+import type Transport from 'winston-transport';
 import type { LogLevel } from './config';
 
 export interface LogEntry {
@@ -26,52 +28,17 @@ interface AgentLoggerOptions {
 const CLOSE_TIMEOUT_MS = 2_000;
 
 /**
- * Winston transport that forwards structured entries to a mutable sink. It is
- * always attached; `setSink(null)` simply stops forwarding. A broken sink is
- * swallowed so it can never break logging or stall the transport stream.
- */
-class ForwardTransport extends Transport {
-  private sink: LogSink | null = null;
-
-  setSink(sink: LogSink | null): void {
-    this.sink = sink;
-  }
-
-  override log(info: unknown, callback: () => void): void {
-    try {
-      const sink = this.sink;
-      if (sink !== null) {
-        const entry = info as Record<string, unknown>;
-        const level = entry.level as LogLevel;
-        const message = String(entry.message ?? '');
-        const timestamp = String(entry.timestamp ?? new Date().toISOString());
-        sink({
-          timestamp,
-          level,
-          message,
-          context: entry.context,
-          line: formatLogLine(timestamp, level, message, entry.context),
-        });
-      }
-    } catch {
-      // A broken sink must never break logging.
-    } finally {
-      callback();
-    }
-  }
-}
-
-/**
  * Winston-backed logger writing plain-text lines to the console and
  * `<dataDir>/logs/agent.log`, with a sink used to forward entries over the
  * agent WebSocket.
  */
 export class AgentLogger {
   private readonly logger: winston.Logger;
-  private readonly forward: ForwardTransport;
   private closed = false;
+  private sink: LogSink | null = null;
 
   constructor(options: AgentLoggerOptions) {
+    protectDataDirectory(options.dataDir);
     const logDir = join(options.dataDir, 'logs');
     const logFile = join(logDir, 'agent.log');
 
@@ -80,8 +47,6 @@ export class AgentLogger {
     } catch {
       // File transport retries; console and forwarding still work.
     }
-
-    this.forward = new ForwardTransport();
 
     const transports: Transport[] = [];
     if (options.console !== false) {
@@ -93,7 +58,7 @@ export class AgentLogger {
         }),
       );
     }
-    transports.push(this.forward);
+    // Forward synchronously in write(), independently of the local log level.
 
     this.logger = winston.createLogger({
       level: options.level ?? 'info',
@@ -117,14 +82,15 @@ export class AgentLogger {
     this.logger.on('warn', () => {});
 
     try {
-      this.logger.add(new winston.transports.File({ filename: logFile, eol: '\n' }));
+      this.logger.add(new winston.transports.File({ filename: logFile, eol: '\n',
+        maxsize: 5 * 1024 * 1024, maxFiles: 3, tailable: true }));
     } catch {
       // File logging is best effort.
     }
   }
 
   setSink(sink: LogSink | null): void {
-    this.forward.setSink(sink);
+    this.sink = sink;
   }
 
   debug(message: string, context?: unknown): void {
@@ -172,7 +138,18 @@ export class AgentLogger {
 
   private write(level: LogLevel, message: string, context?: unknown): void {
     if (this.closed) return;
-    this.logger.log({ level, message, context });
+    message = sanitizeTerminalText(message);
+    // Keep the trusted job/stream label on every line of worker output. Runtime
+    // chunks may contain newlines; do not let them become unlabeled log entries.
+    const workerPrefix = message.match(/^\[server=\d+ job=[0-9a-f-]+ op=(?:install|uninstall|start|stop)\] (?:stdout|stderr): /i)?.[0];
+    if (workerPrefix) message = message.split('\n').join(`\n${workerPrefix}`);
+    const timestamp = new Date().toISOString();
+    const safeContext = context === undefined ? undefined : stringifyContext(context);
+    try {
+      this.sink?.({ timestamp, level, message, context: safeContext,
+        line: formatLogLine(timestamp, level, message, safeContext) });
+    } catch { /* A broken sink must not break local logging. */ }
+    this.logger.log({ level, message, context: safeContext, timestamp });
   }
 }
 
@@ -182,18 +159,46 @@ function formatLogLine(
   message: string,
   context?: unknown,
 ): string {
-  let line = `${timestamp} [${level.toUpperCase()}] ${message}`;
+  let line = message;
   if (context !== undefined) {
-    line += ` ${stringifyContext(context)}`;
+    // write() has already sanitized and bounded this context. Do not sanitize
+    // its serialized string again, which would halve longer Error stacks.
+    line += ` ${typeof context === 'string' ? context : stringifyContext(context)}`;
   }
-  return line;
+  const prefix = `${timestamp} [${level.toUpperCase()}] `;
+  return line.split('\n').map(part => prefix + part).join('\n');
+}
+
+/** Strip ANSI/OSC sequences and C0/C1 controls, retaining only newline and tab.
+ * This is terminal safety, not redaction of secrets printed by trusted scripts.
+ */
+function sanitizeTerminalText(text: string): string {
+  // Keep line/tab boundaries out of the escape parser: malformed CSI sequences
+  // must not consume a following newline or tab while looking for a terminator.
+  return text.split(/([\n\t])/).map(part => part === '\n' || part === '\t' ? part
+    : stripVTControlCharacters(part).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')).join('');
 }
 
 function stringifyContext(context: unknown): string {
-  if (typeof context === 'string') return context;
+  const seen = new WeakSet<object>();
+  const sanitize = (value: unknown, depth: number): unknown => {
+    if (depth > 5) return '[depth limited]';
+    if (typeof value === 'string') return sanitizeTerminalText(value).slice(0, 4000);
+    if (typeof value === 'bigint') return String(value);
+    if (typeof value !== 'object' || value === null) return value;
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    if (value instanceof Error) return { name: sanitizeTerminalText(value.name), message: sanitizeTerminalText(value.message),
+      stack: value.stack === undefined ? undefined : sanitizeTerminalText(value.stack).slice(0, 6000) };
+    if (Array.isArray(value)) return value.slice(0, 30).map(item => sanitize(item, depth + 1));
+    return Object.fromEntries(Object.entries(value).slice(0, 30).map(([key, item]) => [sanitizeTerminalText(key),
+      /token|password|secret|authorization|cookie|credential|^env$|^payload$|^body$/i.test(key)
+        ? '[redacted]' : sanitize(item, depth + 1)]));
+  };
   try {
-    return JSON.stringify(context);
+    const value = sanitize(context, 0);
+    return (typeof value === 'string' ? value : JSON.stringify(value) ?? '[undefined]').slice(0, 8000);
   } catch {
-    return String(context);
+    return '[unserializable context]';
   }
 }

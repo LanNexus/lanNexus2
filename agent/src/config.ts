@@ -1,5 +1,6 @@
 import { hostname, networkInterfaces } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { protectDataDirectory } from './core/platform';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import packageJson from '../package.json';
@@ -19,6 +20,8 @@ export interface AgentConfig {
   name: string;
   /** Bearer token supplied on the CLI or through the environment, if any. */
   token: string | null;
+  /** Permit lifecycle execution over the controller's insecure ws transport. Defaults to false. */
+  allowInsecureExecution?: boolean;
   /** LAN IP reported to the server. */
   ip: string;
   /** Heartbeat interval in milliseconds. */
@@ -42,6 +45,14 @@ export const DEFAULT_PORT = 3001;
 export const DEFAULT_INTERVAL = 15_000;
 export const DEFAULT_LOG_LEVEL: LogLevel = 'info';
 export const INFO_INTERVAL_MS = 60_000;
+
+export const CONFIG_HELP = `Usage: bun run src/index.ts -- --server <url> [options]
+
+  --allow-insecure-execution[=true|false]
+      Allow lifecycle scripts over the configured controller WebSocket when
+      --server uses HTTP. Default: false. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
+      HTTPS permits execution by default; HTTP requires this explicit opt-in.
+      The agent HTTP API never executes lifecycle scripts.`;
 
 /** Directory containing package.json, independent of the working directory. */
 export function projectRoot(): string {
@@ -107,19 +118,32 @@ function parseInteger(
   return parsed;
 }
 
+function readBoolean(args: Map<string, string>, key: string, envKey: string): boolean {
+  const fromArgs = args.get(key);
+  // parseArgs represents a bare boolean flag as an empty string.
+  if (fromArgs === '') return true;
+  const raw = fromArgs ?? process.env[envKey];
+  if (raw === undefined || raw.trim() === '') return false;
+  const value = raw.trim().toLowerCase();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`Invalid ${key}: "${raw}" (expected true or false)`);
+}
+
 /**
  * Resolve the agent configuration from CLI arguments, environment variables,
  * and defaults. CLI arguments win over environment variables.
  */
 export function resolveConfig(argv: readonly string[]): AgentConfig {
   const args = parseArgs(argv);
+  if (args.has('help')) throw new Error(CONFIG_HELP);
   const root = projectRoot();
 
   const serverRaw = readString(args, 'server', 'AGENT_SERVER');
   if (serverRaw === undefined) {
     throw new Error(
       'Missing required option --server (or AGENT_SERVER environment variable). ' +
-        'Usage: bun run src/index.ts -- --server http://localhost:3000',
+        CONFIG_HELP,
     );
   }
 
@@ -140,6 +164,7 @@ export function resolveConfig(argv: readonly string[]): AgentConfig {
     port: parseInteger(readString(args, 'port', 'AGENT_PORT'), DEFAULT_PORT, 'port', 1, 65_535),
     name: readString(args, 'name', 'AGENT_NAME') ?? hostname(),
     token: readString(args, 'token', 'AGENT_TOKEN') ?? null,
+    allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION'),
     ip: readString(args, 'ip', 'AGENT_IP') ?? detectLanIp(),
     interval: parseInteger(
       readString(args, 'interval', 'AGENT_INTERVAL'),
@@ -223,6 +248,7 @@ export function stateFilePath(dataDir: string): string {
 
 export function ensureDataDir(dataDir: string): void {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  protectDataDirectory(dataDir);
 }
 
 /** Load the persisted agent state, returning null when absent or invalid. */

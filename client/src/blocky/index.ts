@@ -1,4 +1,5 @@
 export * from './types';
+export * from './server-context';
 export * from './blocks';
 export * from './toolboxes';
 export * from './workspace';

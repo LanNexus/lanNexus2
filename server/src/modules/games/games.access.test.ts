@@ -29,11 +29,11 @@ if (process.env.GAME_ACCESS_TEST_CHILD !== '1') {
 } else {
   const { createApp } = await import('@/app');
   const { db } = await import('@/db/client');
-  const { games, users, gameKeys } = await import('@/db/schema');
+  const { games, users, gameKeys, servers } = await import('@/db/schema');
   const { createSession } = await import('@/auth/session');
   const { initWebSocketServer, broadcast } = await import('@/ws');
   const { GameResource } = await import('@/modules/games/games.resource');
-  const { ARCHIVE_UPLOAD_DIR } = await import('@/middleware/upload');
+  const { ARCHIVE_UPLOAD_DIR, imageUrlToPath, serverArchiveUrlToPath } = await import('@/middleware/upload');
   const { unlink } = await import('node:fs/promises');
   const { default: path } = await import('node:path');
   const { default: WebSocket } = await import('ws');
@@ -53,6 +53,7 @@ if (process.env.GAME_ACCESS_TEST_CHILD !== '1') {
   let playerCookie: Record<string, string>;
   let desktop: Record<string, string>;
   let desktopAdmin: Record<string, string>;
+  const extraFiles: string[] = [];
 
   beforeAll(async () => {
     await new Promise<void>((resolve, reject) => {
@@ -86,6 +87,7 @@ if (process.env.GAME_ACCESS_TEST_CHILD !== '1') {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
     await unlink(archivePath);
+    for (const file of extraFiles) await unlink(file).catch(() => {});
   });
 
   it('filters lists and pagination, even with an explicit draft filter or admin desktop session', async () => {
@@ -129,23 +131,84 @@ if (process.env.GAME_ACCESS_TEST_CHILD !== '1') {
     expect((await fetch(`${origin}/api/v1/games/published/sessions`, { method: 'POST', headers: desktop })).status).toBe(201);
   });
 
-  it('protects draft archives, including alternate static paths and range requests', async () => {
+  it('serves draft archives publicly, including alternate static paths and range requests', async () => {
     for (const headers of [{}, desktop, desktopAdmin]) {
       for (const url of [archiveUrl, `/uploads//games/archives/${archiveName}`, `/uploads/%67ames/archives/${archiveName}`]) {
         const response = await fetch(`${origin}${url}`, { headers: { ...headers, Range: 'bytes=0-3' } });
-        expect({ url, status: response.status }).toEqual({ url, status: 404 });
+        expect({ url, status: response.status }).toEqual({ url, status: 206 });
+        expect(await response.text()).toBe('test');
       }
     }
     const admin = await fetch(`${origin}${archiveUrl}`, { headers: adminCookie });
     expect(admin.status).toBe(200);
-    expect(admin.headers.get('cache-control')).toBe('no-store');
+    expect(await admin.text()).toBe('test archive contents');
     db.update(games).set({ status: 'Published' }).where(eq(games.id, 'draft')).run();
     try {
       expect((await fetch(`${origin}${archiveUrl}`, { headers: desktop })).status).toBe(200);
     } finally {
       db.update(games).set({ status: 'Draft' }).where(eq(games.id, 'draft')).run();
     }
-    expect((await fetch(`${origin}${archiveUrl}`, { method: 'HEAD', headers: desktop })).status).toBe(404);
+    const head = await fetch(`${origin}${archiveUrl}`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+  });
+
+  it('clears files only after saving and preserves cross-field and URL-alias references', async () => {
+    const filename = `${crypto.randomUUID()}.png`;
+    const url = `/uploads/games/${filename}`;
+    const file = imageUrlToPath(url)!;
+    extraFiles.push(file);
+    await Bun.write(file, 'shared artwork');
+    const id = crypto.randomUUID();
+    const otherId = crypto.randomUUID();
+    db.insert(games).values([
+      { id, name: 'Cleanup owner', type: 'FPS', icon: url, logo: url },
+      { id: otherId, name: 'Alias owner', type: 'FPS', heroImage: `https://example.test/uploads/%67ames/${filename}?v=1` },
+    ]).run();
+    const patch = (gameId: string, body: object) => fetch(`${origin}/api/v1/games/${gameId}`, {
+      method: 'PATCH', headers: { ...adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await patch(id, { name: 'Renamed' })).status).toBe(200);
+    expect(db.select().from(games).where(eq(games.id, id)).get()?.icon).toBe(url);
+    expect((await patch(id, { icon: null, type: null })).status).toBe(400);
+    expect(await Bun.file(file).exists()).toBe(true);
+    expect(db.select().from(games).where(eq(games.id, id)).get()?.icon).toBe(url);
+    const cleared = await patch(id, { icon: null });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({ icon: null, logo: url });
+    expect(await Bun.file(file).exists()).toBe(true);
+    expect((await patch(id, { logo: null })).status).toBe(200);
+    expect(await Bun.file(file).exists()).toBe(true);
+    // Remove the alias reference, then supply a canonical cleanup candidate.
+    expect((await patch(otherId, { heroImage: url })).status).toBe(200);
+    expect((await patch(otherId, { heroImage: null })).status).toBe(200);
+    expect(await Bun.file(file).exists()).toBe(false);
+    db.delete(games).where(eq(games.id, id)).run();
+    db.delete(games).where(eq(games.id, otherId)).run();
+  });
+
+  it('retains shared game/server archives until the last owner is deleted', async () => {
+    for (const base of ['/uploads/games/archives', '/uploads/servers/archives']) {
+      const filename = `${crypto.randomUUID()}.zip`;
+      const url = `${base}/${filename}`;
+      const file = base.includes('/servers/') ? serverArchiveUrlToPath(url)! : path.join(ARCHIVE_UPLOAD_DIR, filename);
+      extraFiles.push(file);
+      await Bun.write(file, 'shared archive');
+      const owner = crypto.randomUUID();
+      const survivor = crypto.randomUUID();
+      db.insert(games).values([
+        { id: owner, name: 'Archive owner', type: 'FPS', archive: url },
+        { id: survivor, name: 'Surviving game', type: 'FPS' },
+      ]).run();
+      const instance = db.insert(servers).values({ name: 'Shared server', gameId: survivor, archive: url }).returning().get()!;
+      expect((await fetch(`${origin}/api/v1/games/${owner}`, { method: 'DELETE', headers: adminCookie })).status).toBe(204);
+      expect(db.select().from(games).where(eq(games.id, owner)).get()).toBeUndefined();
+      expect(await Bun.file(file).exists()).toBe(true);
+      expect((await fetch(`${origin}/api/v1/servers/${instance.id}/archive`, { method: 'DELETE', headers: adminCookie })).status).toBe(200);
+      expect(db.select().from(servers).where(eq(servers.id, instance.id)).get()?.archive).toBeNull();
+      expect(await Bun.file(file).exists()).toBe(false);
+      db.delete(games).where(eq(games.id, survivor)).run();
+    }
   });
 
   it('hides live drafts, removes unpublished games, and restores republished games', async () => {

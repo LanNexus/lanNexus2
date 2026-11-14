@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Activity } from 'lucide-vue-next';
 import { useAgentsStore } from '../stores/agents';
@@ -20,6 +20,8 @@ const newMessage = ref('');
 const newLevel = ref('info');
 const adding = ref(false);
 const error = ref('');
+let disposed = false;
+let contextGeneration = 0;
 
 const LEVEL_OPTIONS: { value: AgentLogLevel; label: string }[] = [
   { value: 'debug', label: 'Debug' },
@@ -36,7 +38,16 @@ const LEVEL_BADGE: Record<AgentLogLevel, string> = {
 };
 
 async function loadLogs() {
-  await store.fetchLogs(props.agentId, { page: currentPage.value });
+  if (disposed) return;
+  const generation = contextGeneration;
+  error.value = '';
+  try {
+    await store.fetchLogs(props.agentId, { page: currentPage.value });
+  } catch {
+    if (!disposed && generation === contextGeneration) {
+      error.value = 'Failed to load logs. Change the filter or page to retry.';
+    }
+  }
 }
 
 function handleLevelChange() {
@@ -55,15 +66,20 @@ async function handleAdd() {
   if (!message) return;
   error.value = '';
   adding.value = true;
+  const generation = contextGeneration;
+  const agentId = props.agentId;
   try {
-    await store.addLog(props.agentId, { level: newLevel.value as AgentLogLevel, message });
+    await store.addLog(agentId, { level: newLevel.value as AgentLogLevel, message });
+    if (disposed || generation !== contextGeneration || props.agentId !== agentId) return;
     newMessage.value = '';
     currentPage.value = 1;
     await loadLogs();
   } catch (e: any) {
-    error.value = e?.response?.data?.message || 'Failed to add log';
+    if (!disposed && generation === contextGeneration && props.agentId === agentId) {
+      error.value = e?.response?.data?.message || 'Failed to add log';
+    }
   } finally {
-    adding.value = false;
+    if (!disposed && generation === contextGeneration) adding.value = false;
   }
 }
 
@@ -79,11 +95,18 @@ function formatTimestamp(dateStr: string): string {
 }
 
 onMounted(loadLogs);
+onUnmounted(() => {
+  disposed = true;
+  ++contextGeneration;
+  if (store.logsAgentId === props.agentId) store.clearLogs();
+});
 
 // The parent detail view is reused when navigating between agents.
 watch(
   () => props.agentId,
   () => {
+    ++contextGeneration;
+    adding.value = false;
     currentPage.value = 1;
     levelFilter.value = '';
     store.setLogsLevel('');
@@ -136,6 +159,7 @@ watch(
     <div class="flex flex-wrap gap-2 mb-4">
       <select
         v-model="levelFilter"
+        aria-label="Filter logs by level"
         class="select select-bordered select-sm"
         @change="handleLevelChange"
       >
@@ -164,7 +188,7 @@ watch(
                 {{ log.level }}
               </span>
             </td>
-            <td class="font-mono text-sm break-words">{{ log.message }}</td>
+            <td class="font-mono text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ log.message }}</td>
           </tr>
         </tbody>
       </table>

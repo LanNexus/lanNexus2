@@ -39,6 +39,38 @@ function makeCollector() {
 }
 
 describe('AgentLogger', () => {
+  it('strips terminal controls from message/context before forwarding and file output', async () => {
+    const dir = makeTempDir('agent-logger-terminal-');
+    const logger = new AgentLogger({ dataDir: dir, console: false });
+    const collector = makeCollector();
+    logger.setSink(collector.sink);
+    const controls = '\u001b[31mred\u001b[0m\u001b]0;evil title\u0007\u001b]8;;https://untrusted.invalid\u001b\\link\u001b]8;;\u001b\\\u0000\r\u009b';
+    logger.info(`safe ${controls}\nnext\tcolumn`, { detail: controls, error: new Error(controls) });
+    const entry = collector.entries[0]!;
+    expect(entry.message).toBe('safe redlink\nnext\tcolumn');
+    expect(entry.line).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    expect(entry.line).not.toContain('evil title');
+    expect(entry.line).not.toContain('untrusted.invalid');
+    expect(entry.line).not.toContain('\\u001b');
+    expect(entry.line.split('\n')[1]).toStartWith(`${entry.timestamp} [INFO] next\tcolumn`);
+    await logger.close();
+    const content = readFileSync(join(dir, 'logs', 'agent.log'), 'utf8');
+    expect(content).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    expect(content).toContain('safe redlink');
+  });
+
+  it('keeps worker identity and stream prefixes on every multiline output line', async () => {
+    const logger = new AgentLogger({ dataDir: makeTempDir('agent-logger-worker-prefix-'), console: false });
+    const collector = makeCollector();
+    logger.setSink(collector.sink);
+    const prefix = '[server=42 job=12345678-1234-1234-1234-123456789abc op=start] stdout: ';
+    logger.info(`${prefix}first\n\u001b[2Jsecond\nthird`);
+    const entry = collector.entries[0]!;
+    expect(entry.message.split('\n')).toEqual([`${prefix}first`, `${prefix}second`, `${prefix}third`]);
+    for (const line of entry.line.split('\n')) expect(line).toStartWith(`${entry.timestamp} [INFO] ${prefix}`);
+    await logger.close();
+  });
+
   it('forwards every entry field to the sink', async () => {
     const dir = makeTempDir('agent-logger-sink-');
     const logger = new AgentLogger({ dataDir: dir, level: 'debug', console: false });
@@ -51,7 +83,7 @@ describe('AgentLogger', () => {
     const entry = collector.entries[0]!;
     expect(entry.level).toBe('info');
     expect(entry.message).toBe('hello');
-    expect(entry.context).toEqual({ a: 1 });
+    expect(entry.context).toEqual('{"a":1}');
     expect(Number.isNaN(Date.parse(entry.timestamp))).toBe(false);
     expect(entry.line).toContain('[INFO] hello');
     expect(entry.line).toContain('"a":1');
@@ -59,20 +91,50 @@ describe('AgentLogger', () => {
     await logger.close();
   });
 
-  it('filters entries below the configured level', async () => {
+  it('forwards debug independently of the configured local level', async () => {
     const dir = makeTempDir('agent-logger-level-');
     const logger = new AgentLogger({ dataDir: dir, level: 'warn', console: false });
     const collector = makeCollector();
     logger.setSink(collector.sink);
 
-    logger.info('filtered out');
+    logger.debug('remote debug');
     logger.warn('kept');
-    await waitFor(() => collector.entries.length === 1);
+    await waitFor(() => collector.entries.length === 2);
 
-    expect(collector.entries[0]!.level).toBe('warn');
-    expect(collector.entries[0]!.message).toBe('kept');
+    expect(collector.entries[0]!.level).toBe('debug');
+    expect(collector.entries[1]!.message).toBe('kept');
 
     await logger.close();
+    const content = readFileSync(join(dir, 'logs', 'agent.log'), 'utf8');
+    expect(content).not.toContain('remote debug');
+    expect(content).toContain('kept');
+  });
+
+  it('preserves Error stacks and bounds/redacts nested context safely', async () => {
+    const logger = new AgentLogger({ dataDir: makeTempDir('agent-logger-safe-'), console: false });
+    const collector = makeCollector();
+    logger.setSink(collector.sink);
+    const context: Record<string, unknown> = { error: new Error('failure'), token: 'do-not-log', env: { SECRET: 'hidden' } };
+    context.self = context;
+    logger.error('failed', context);
+    expect(collector.entries[0]!.line).toContain('Error: failure');
+    expect(collector.entries[0]!.line).toContain('[circular]');
+    expect(collector.entries[0]!.line).not.toContain('do-not-log');
+    expect(collector.entries[0]!.line).not.toContain('hidden');
+    await logger.close();
+  });
+
+  it('does not truncate already sanitized Error stacks a second time', async () => {
+    const dir = makeTempDir('agent-logger-long-stack-');
+    const logger = new AgentLogger({ dataDir: dir, console: false });
+    const collector = makeCollector();
+    logger.setSink(collector.sink);
+    const error = new Error('long stack');
+    error.stack = `Error: long stack\n${'x'.repeat(5000)}\nSTACK_TAIL`;
+    logger.error('failed', error);
+    expect(collector.entries[0]!.line).toContain('STACK_TAIL');
+    await logger.close();
+    expect(readFileSync(join(dir, 'logs', 'agent.log'), 'utf8')).toContain('STACK_TAIL');
   });
 
   it('stringifies context in the log line', async () => {

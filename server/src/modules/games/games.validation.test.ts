@@ -82,9 +82,12 @@ describe('updateGameSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('allows removing archive by setting to empty', () => {
-    const result = updateGameSchema.safeParse({});
-    expect(result.success).toBe(true);
+  it('distinguishes explicit file clears from omitted fields', () => {
+    for (const field of ['archive', 'icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const) {
+      expect(updateGameSchema.parse({ [field]: null })[field]).toBeNull();
+      expect(updateGameSchema.parse({})).not.toHaveProperty(field);
+      expect(createGameSchema.parse({ name: 'Test', type: 'FPS', [field]: null })[field]).toBeNull();
+    }
   });
 });
 

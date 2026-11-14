@@ -2,6 +2,7 @@ import * as Blockly from 'blockly';
 import { javascriptGenerator } from 'blockly/javascript';
 import { BLOCK_TYPES, registerBlocks, registerGenerators } from './blocks.js';
 import { toolboxConfig } from './toolboxes.js';
+import { getServerToolboxContext, setWorkspaceServerContext } from './server-context';
 
 declare global {
     interface Window {
@@ -636,6 +637,9 @@ export const createWorkspace = ({
     });
 
     activeWorkspace = workspace;
+    const serverContext = toolboxDefinition && typeof toolboxDefinition === 'object'
+        ? getServerToolboxContext(toolboxDefinition) : undefined;
+    if (serverContext) setWorkspaceServerContext(workspace, serverContext);
     trackedWorkspaces.add(workspace);
     registerGlobalListeners();
     setupResizeObserver(workspace, container);

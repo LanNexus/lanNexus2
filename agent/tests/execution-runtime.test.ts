@@ -1,0 +1,225 @@
+import { afterEach, expect, test } from 'bun:test';
+import { lstat, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
+import { JobRunner } from '../src/core/job-runner';
+import { confinedPath, createFileRuntime, extractZip } from '../src/core/script-runtime';
+import { hasMeaningfulBlockly } from '../src/core/lifecycle-commands';
+import type { AgentConfig } from '../src/config';
+import type { AgentLogger } from '../src/logger';
+import type { ServerClient } from '../src/api/server-client';
+
+const roots: string[] = [];
+afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+async function temporary() { const root = await mkdtemp('/tmp/opencode/lifecycle-test-'); roots.push(root); return root; }
+const logger = { info() {}, error() {}, warn() {}, debug() {} } as unknown as AgentLogger;
+
+test('file helpers confine paths and refuse symlinks', async () => {
+  const root = await temporary();
+  const runtime = createFileRuntime(root, 'http://localhost:3000');
+  await runtime.createFile(root, 'test.txt', ['hello', 'world']);
+  expect(await Bun.file(join(root, 'test.txt')).text()).toBe('hello\nworld');
+  await expect(confinedPath(root, '../escape')).rejects.toThrow('escapes');
+  await symlink('/tmp', join(root, 'link'));
+  await expect(confinedPath(root, 'link', 'escape')).rejects.toThrow('Symbolic');
+  await expect(runtime.removeFolder(root, '')).rejects.toThrow('root');
+});
+
+function storedZip(name: string, text: string): Buffer {
+  const filename = Buffer.from(name), data = Buffer.from(text);
+  const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26);
+  const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(filename.length, 28);
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(central.length + filename.length, 12); end.writeUInt32LE(local.length + filename.length + data.length, 16);
+  return Buffer.concat([local, filename, data, central, filename, end]);
+}
+
+type ZipFixture = { name: string; data?: string | Buffer; mode?: number; deflate?: boolean };
+function fixtureZip(entries: ZipFixture[]): Buffer {
+  const locals: Buffer[] = [], centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const filename = Buffer.from(entry.name), data = Buffer.from(entry.data ?? '');
+    const payload = entry.deflate ? deflateRawSync(data) : data;
+    const local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(entry.deflate ? 8 : 0, 8);
+    local.writeUInt32LE(payload.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26);
+    central.writeUInt32LE(0x02014b50); central.writeUInt16LE(entry.deflate ? 8 : 0, 10);
+    central.writeUInt32LE(payload.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(filename.length, 28);
+    central.writeUInt32LE(((entry.mode ?? 0o100644) * 65536) >>> 0, 38); central.writeUInt32LE(offset, 42);
+    locals.push(local, filename, payload); centrals.push(central, filename);
+    offset += local.length + filename.length + payload.length;
+  }
+  const central = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(central.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, central, end]);
+}
+
+test('ZIP sibling aliases before and after targets are regular copies with target executable mode', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  await Bun.write(zip, fixtureZip([
+    { name: 'lib/before.so', data: 'real.so', mode: 0o120777 },
+    { name: 'lib/real.so', data: 'library', mode: 0o100755, deflate: true },
+    { name: 'lib/after.so', data: 'real.so', mode: 0o120600, deflate: true },
+    { name: 'lib/plain', data: 'plain', mode: 0o100644 },
+    { name: 'lib/plain-copy', data: 'plain', mode: 0o120777 },
+  ]));
+  await extractZip(root, zip, join(root, 'output'));
+  for (const name of ['before.so', 'real.so', 'after.so']) {
+    const path = join(root, 'output/lib', name), stat = await lstat(path);
+    expect(stat.isFile()).toBe(true); expect(stat.isSymbolicLink()).toBe(false);
+    expect(stat.mode & 0o111).toBe(0o100);
+    expect(await Bun.file(path).text()).toBe('library');
+  }
+  expect((await lstat(join(root, 'output/lib/plain-copy'))).mode & 0o111).toBe(0);
+});
+
+test('ZIP rejects unsafe, invalid UTF-8, missing and indirect alias targets before writes', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip'), output = join(root, 'output');
+  for (const target of ['', '.', '..', '../real', '/real', 'dir/real', 'dir\\real', 'C:real', 'real\0', Buffer.from([0xff]), 'missing', 'chain', 'directory']) {
+    await Bun.write(zip, fixtureZip([
+      { name: 'first', data: 'must not write' },
+      { name: 'real', data: 'safe' },
+      { name: 'chain', data: 'real', mode: 0o120777 },
+      { name: 'directory/', mode: 0o40755 },
+      { name: 'alias', data: target, mode: 0o120777 },
+    ]));
+    await expect(extractZip(root, zip, output)).rejects.toThrow('alias');
+    expect(await readdir(root)).toEqual(['archive.zip']);
+  }
+});
+
+test('ZIP rejects normalized collisions and file/alias ancestors in either order before writes', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  const cases: ZipFixture[][] = [
+    [{ name: 'a', data: 'x' }, { name: './a', data: 'y' }],
+    [{ name: 'a/', mode: 0o40755 }, { name: 'a', data: 'x' }],
+    [{ name: 'a', data: 'x' }, { name: 'a/b', data: 'y' }],
+    [{ name: 'a', data: 'real', mode: 0o120777 }, { name: 'a/b', data: 'y' }, { name: 'real', data: 'z' }],
+    [{ name: 'dir', mode: 0o40755 }],
+    [{ name: 'file/', mode: 0o100644 }],
+  ];
+  for (const entries of cases) for (const ordered of [entries, [...entries].reverse()]) {
+    await Bun.write(zip, fixtureZip(ordered));
+    await expect(extractZip(root, zip, join(root, 'output'))).rejects.toThrow();
+    expect(await readdir(root)).toEqual(['archive.zip']);
+  }
+});
+
+test('ZIP preflights malformed last payload and directory payload before all writes', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  for (const last of [{ name: 'last', data: 'bad' }, { name: 'last/', data: 'bad', mode: 0o40755 }, { name: 'last', data: 'first', mode: 0o120777 }]) {
+    const bytes = fixtureZip([{ name: 'first', data: 'safe' }, last]);
+    const end = bytes.length - 22, central = bytes.readUInt32LE(end + 16);
+    // Last payload claims a different expanded size, detected before even the first file is created.
+    bytes.writeUInt32LE(999, central + 46 + 'first'.length + 24);
+    await Bun.write(zip, bytes);
+    await expect(extractZip(root, zip, join(root, 'output'))).rejects.toThrow('last');
+    expect(await readdir(root)).toEqual(['archive.zip']);
+  }
+});
+
+test('ZIP expanded budget includes each alias copy', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  await Bun.write(zip, fixtureZip([
+    { name: 'real', data: Buffer.alloc(90 * 1024 * 1024), deflate: true },
+    ...Array.from({ length: 5 }, (_, i) => ({ name: `alias${i}`, data: 'real', mode: 0o120777 })),
+  ]));
+  await expect(extractZip(root, zip, join(root, 'output'))).rejects.toThrow('expanded size limit');
+  expect(await readdir(root)).toEqual(['archive.zip']);
+});
+
+test('ZIP preflights invalid deflate in the last entry before creating output', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  const bytes = fixtureZip([{ name: 'first', data: 'safe' }, { name: 'last', data: 'broken', deflate: true }]);
+  const lastHeader = 30 + 'first'.length + 'safe'.length;
+  bytes[lastHeader + 30 + 'last'.length] = 0x07; // Reserved DEFLATE block type.
+  await Bun.write(zip, bytes);
+  await expect(extractZip(root, zip, join(root, 'output'))).rejects.toThrow('last');
+  expect(await readdir(root)).toEqual(['archive.zip']);
+});
+
+test('ZIP extraction accepts stored files and rejects traversal before writes', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  await Bun.write(zip, storedZip('folder/file.txt', 'safe'));
+  await extractZip(root, zip, root);
+  expect(await Bun.file(join(root, 'folder/file.txt')).text()).toBe('safe');
+  await Bun.write(zip, storedZip('../escape', 'bad'));
+  await expect(extractZip(root, zip, root)).rejects.toThrow('Unsafe');
+});
+
+test('empty Start workspace permits defaults but meaningful saved Blockly needs JavaScript', () => {
+  expect(hasMeaningfulBlockly({ blocks: { blocks: [{ type: 'start_block' }] } })).toBe(false);
+  expect(hasMeaningfulBlockly({ blocks: { blocks: [{ type: 'start_block', next: { block: { type: 'run_block' } } }] } })).toBe(true);
+});
+
+test('install downloads checksum-bound controller ZIP and records local installed state', async () => {
+  const root = await temporary(), zip = storedZip('server.txt', 'installed');
+  const controller = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(zip) });
+  const server = `http://127.0.0.1:${controller.port}`;
+  const reports: Array<Record<string, unknown>> = [];
+  const client = { agentId: 7, token: 'secret', async reportRunStatus() {}, async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); } } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir: root, server, ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig, logger, client);
+  try {
+    const now = Date.now();
+    const command = { version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 1, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+      input: { game_server_id: 1, archive: `${server}/uploads/servers/archives/server.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex') } };
+    expect((await runner.accept(command)).accepted).toBe(true);
+    for (let i = 0; !reports.length && i < 100; i++) await Bun.sleep(25);
+    expect(reports[0]?.isInstalled).toBe(true);
+    const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+    expect(await Bun.file(join(root, 'instances', namespace, '7', '1', 'server.txt')).text()).toBe('installed');
+  } finally { await runner.close(); controller.stop(true); }
+});
+
+test('saved install script reads each command configuration snapshot in a credential-free worker', async () => {
+  const root = await temporary(), zip = storedZip('server.txt', 'installed');
+  const controller = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(zip) });
+  const server = `http://127.0.0.1:${controller.port}`;
+  const reports: Array<Record<string, unknown>> = [];
+  const token = 'controller-credential-not-for-script';
+  const client = { agentId: 7, token, async reportRunStatus() {}, async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); } } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir: root, server, ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig, logger, client);
+  const script = `
+    if (process.env.AGENT_TOKEN || Object.values(process.env).includes(${JSON.stringify(token)})) throw new Error('credential leaked');
+    await extractArchive(installPath, '.package.zip', installPath);
+    await createFile(installPath, 'config.json', [JSON.stringify({
+      port: getConfigValue('port'), enabled: getConfigValue('enabled'), nested: getConfigValue('nested')
+    })]);
+  `;
+  const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+  const instance = join(root, 'instances', namespace, '7', '1');
+  try {
+    const snapshots = [{ port: 0, enabled: false, nested: { label: 'first' } }, { port: 27015, enabled: true, nested: { label: 'second' } }];
+    for (const [index, snapshot] of snapshots.entries()) {
+      const now = Date.now();
+      expect((await runner.accept({ version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 1, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+        input: { game_server_id: 1, archive: `${server}/uploads/servers/archives/server.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex'), install_script: script, server_config: snapshot } })).accepted).toBe(true);
+      for (let i = 0; reports.length <= index && i < 100; i++) await Bun.sleep(25);
+      expect(reports[index]).toMatchObject({ isInstalled: true, installStatus: 'idle' });
+      expect(await Bun.file(join(instance, 'server.txt')).text()).toBe('installed');
+      expect(await Bun.file(join(instance, 'config.json')).json()).toEqual(snapshot);
+    }
+  } finally { await runner.close(); controller.stop(true); }
+});
+
+test('authenticated queue deduplicates before acknowledgment and manages spawned start/stop', async () => {
+  const root = await temporary();
+  const reports: Array<Record<string, unknown>> = [];
+  const client = { agentId: 7, token: 'not-passed-to-worker', async reportRunStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); }, async reportInstallStatus() {} } as unknown as ServerClient;
+  const config = { dataDir: root, server: 'http://localhost:3000', ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig;
+  const runner = new JobRunner(config, logger, client);
+  const now = Date.now();
+  const command = { version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 42, operation: 'start', issuedAt: now, expiresAt: now + 60_000,
+    input: { game_server_id: 42, play_script: 'if (process.env.AGENT_TOKEN) throw new Error("credential leaked"); await runCommand("sleep 30", installPath, {newWindow:true, detached:true});' } };
+  try {
+    expect((await runner.accept({ ...command, agentId: 8 })).accepted).toBe(false);
+    expect((await runner.accept(command)).accepted).toBe(true);
+    expect((await runner.accept(command)).code).toBe('DUPLICATE');
+    for (let i = 0; !reports.some(report => report.status === 'running') && i < 100; i++) await Bun.sleep(25);
+    expect(reports.some(report => report.status === 'running')).toBe(true);
+    expect((await runner.accept({ ...command, commandId: crypto.randomUUID(), operation: 'stop', input: { game_server_id: 42 } })).accepted).toBe(true);
+    for (let i = 0; !reports.some(report => report.status === 'stopped') && i < 100; i++) await Bun.sleep(25);
+    expect(reports.some(report => report.status === 'stopped')).toBe(true);
+  } finally { await runner.close(); }
+});

@@ -85,6 +85,20 @@
       "when": 1794355403216,
       "tag": "0010_game_run_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1794614286195,
+      "tag": "0011_complete_natasha_romanoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1794650588790,
+      "tag": "0012_sweet_hemingway",
+      "breakpoints": true
     }
   ]
 }

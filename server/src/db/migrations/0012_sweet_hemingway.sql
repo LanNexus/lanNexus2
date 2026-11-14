@@ -1,0 +1,1 @@
+ALTER TABLE `servers` ADD `server_config_fields` text;

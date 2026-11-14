@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
@@ -8,10 +8,12 @@ import { listAgents } from '../api/agents';
 import type { Game } from '../api/games';
 import type { Agent } from '../api/agents';
 import type { ServerDetail, CreateServerPayload } from '../api/servers';
-import type { ServerConfig as BlocklyServerConfig } from '../blocky';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import RunScripts from '../components/RunScripts.vue';
+import { configFingerprint, configTypeOptions, resolveConfigFields, validateConfigFields } from '../utils/server-config';
+import type { ServerConfigField } from '../api/servers';
+import { formatBytes } from '../utils/format';
 
 const router = useRouter();
 const route = useRoute();
@@ -29,7 +31,7 @@ const agents = ref<Agent[]>([]);
 // Run scripts editor — flushed before submit so pending block edits are saved.
 const runScriptsRef = ref<InstanceType<typeof RunScripts> | null>(null);
 
-const form = ref({
+const emptyForm = () => ({
   name: '',
   gameId: '',
   agentId: '' as string,
@@ -39,26 +41,92 @@ const form = ref({
   serverPort: '',
   maxPlayers: '',
   autoStart: false,
-  serverConfig: '',
+});
+const form = ref(emptyForm());
+const routeGeneration = ref(0);
+let ownedDetailReadToken: number | null = null;
+
+function releaseDetailRead() {
+  if (ownedDetailReadToken !== null) store.invalidateDetailReads(ownedDetailReadToken);
+  ownedDetailReadToken = null;
+}
+
+interface ConfigRow extends ServerConfigField {
+  id: number;
+}
+interface ConfigRowErrors {
+  key?: string;
+}
+
+let nextConfigRowId = 0;
+const configRows = ref<ConfigRow[]>([]);
+const configValidationAttempted = ref(false);
+const configBaseline = ref('');
+const configSourceBaseline = ref('');
+const configConflict = ref(false);
+const configDraft = computed(() => configFingerprint(configRows.value.map(({ key, type }) => ({ key, type }))));
+const configDirty = computed(() => configDraft.value !== configBaseline.value);
+
+function resetConfigDefinitions(server: ServerDetail) {
+  configRows.value = resolveConfigFields(server.serverConfigFields, server.serverConfig)
+    .map((field) => ({ ...field, id: nextConfigRowId++ }));
+  configBaseline.value = configDraft.value;
+  configSourceBaseline.value = configFingerprint([server.serverConfigFields ?? null, server.serverConfig]);
+  configConflict.value = false;
+  configValidationAttempted.value = false;
+}
+
+watch(() => store.current && configFingerprint([store.current.serverConfigFields ?? null, store.current.serverConfig]), (source) => {
+  if (!isEdit.value || !store.current || store.current.id !== parseServerId() || !configSourceBaseline.value || source === configSourceBaseline.value) return;
+  if (configDirty.value) configConflict.value = true;
+  else resetConfigDefinitions(store.current);
 });
 
-const scripts = ref<Record<string, string>>({
+function addConfigRow() {
+  configRows.value.push({ id: nextConfigRowId++, key: '', type: 'text' });
+}
+
+function removeConfigRow(id: number) {
+  configRows.value = configRows.value.filter((row) => row.id !== id);
+}
+
+function changeConfigType(row: ConfigRow, type: string | number) {
+  if (!configTypeOptions.some((option) => option.value === type)) return;
+  row.type = type as ServerConfigField['type'];
+}
+const configValidation = computed(() => validateConfigFields(configRows.value));
+const configErrors = computed<Record<number, ConfigRowErrors>>(() => Object.fromEntries(
+  configValidationAttempted.value ? configRows.value.map((row, index) => [row.id, { key: configValidation.value[index] }]) : [],
+));
+
+const emptyScripts = (): Record<string, string> => ({
   install: '',
   uninstall: '',
   play: '',
   stop: '',
   query: '',
 });
+const scripts = ref(emptyScripts());
 
 type BlocklyState = Record<string, unknown>;
-const blockly = ref<Record<string, BlocklyState>>({
+const emptyBlockly = (): Record<string, BlocklyState> => ({
   install: {},
   uninstall: {},
   play: {},
   stop: {},
   query: {},
 });
-const serverConfigs = ref<BlocklyServerConfig[]>([]);
+const blockly = ref(emptyBlockly());
+const configFiles = computed(() => isEdit.value && store.current?.id === parseServerId()
+  ? store.configs.filter((config) => config.serverId === parseServerId()) : []);
+const serverConfigs = computed(() => configFiles.value.map(({ name, url }) => ({ name, url })));
+const serverConfigFields = computed(() => configRows.value.map(({ key, type }) => ({ key, type })));
+const configFileName = ref('');
+const configFileDescription = ref('');
+const configFile = ref<File | null>(null);
+const configFileInput = ref<HTMLInputElement | null>(null);
+const configFileBusy = ref(false);
+const configFileError = ref('');
 
 // Archive state. In create mode the file is held until the server exists.
 const currentArchive = ref<string | null>(null);
@@ -79,6 +147,36 @@ const selectedGame = computed(() => games.value.find((game) => game.id === form.
 // were inherited from it, while leaving manual overrides alone.
 const previousGame = ref<Game | null>(null);
 const suppressGamePrefill = ref(false);
+
+function resetLocalState() {
+  suppressGamePrefill.value = true;
+  form.value = emptyForm();
+  scripts.value = emptyScripts();
+  blockly.value = emptyBlockly();
+  configFileName.value = '';
+  configFileDescription.value = '';
+  configFile.value = null;
+  configFileBusy.value = false;
+  configFileError.value = '';
+  configRows.value = [];
+  nextConfigRowId = 0;
+  configBaseline.value = configDraft.value;
+  configSourceBaseline.value = '';
+  configConflict.value = false;
+  configValidationAttempted.value = false;
+  currentArchive.value = null;
+  pendingArchive.value = null;
+  archiveUploading.value = false;
+  createdServerId.value = null;
+  previousGame.value = null;
+  formError.value = '';
+  saving.value = false;
+  loading.value = false;
+  const generation = routeGeneration.value;
+  nextTick(() => {
+    if (generation === routeGeneration.value) suppressGamePrefill.value = false;
+  });
+}
 
 function onGameChange(): void {
   const game = selectedGame.value;
@@ -128,8 +226,8 @@ function applyServer(server: ServerDetail) {
     serverPort: server.serverPort != null ? String(server.serverPort) : '',
     maxPlayers: server.maxPlayers != null ? String(server.maxPlayers) : '',
     autoStart: server.autoStart,
-    serverConfig: server.serverConfig ? JSON.stringify(server.serverConfig, null, 2) : '',
   };
+  resetConfigDefinitions(server);
   scripts.value = {
     install: server.install ?? '',
     uninstall: server.uninstall ?? '',
@@ -144,11 +242,11 @@ function applyServer(server: ServerDetail) {
     stop: (server.stopBlockly ?? {}) as BlocklyState,
     query: (server.queryBlockly ?? {}) as BlocklyState,
   };
-  serverConfigs.value = server.configs.map(({ name, url }) => ({ name, url }));
   currentArchive.value = server.archive;
   previousGame.value = games.value.find((game) => game.id === server.gameId) ?? null;
+  const generation = routeGeneration.value;
   nextTick(() => {
-    suppressGamePrefill.value = false;
+    if (generation === routeGeneration.value) suppressGamePrefill.value = false;
   });
 }
 
@@ -166,13 +264,17 @@ async function loadOptions() {
   if (agentResult.status === 'fulfilled') agents.value = agentResult.value.items;
 }
 
-async function loadServerForEdit() {
+async function loadServerForEdit(generation = routeGeneration.value) {
+  if (!isEdit.value || generation !== routeGeneration.value) return;
   const id = parseServerId();
   if (id === null) {
     formError.value = 'Invalid server id.';
     return;
   }
-  const server = await store.fetchServer(id);
+  const request = store.fetchServer(id);
+  ownedDetailReadToken = store.getDetailReadToken();
+  const server = await request;
+  if (generation !== routeGeneration.value || !isEdit.value || parseServerId() !== id) return;
   if (server) {
     applyServer(server);
   } else {
@@ -181,6 +283,7 @@ async function loadServerForEdit() {
 }
 
 async function onArchiveChange(event: Event) {
+  const generation = routeGeneration.value;
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
@@ -195,12 +298,14 @@ async function onArchiveChange(event: Event) {
     formError.value = '';
     try {
       const updated = await store.uploadArchive(id, file);
+      if (generation !== routeGeneration.value) return;
       currentArchive.value = updated.archive;
     } catch (e: any) {
+      if (generation !== routeGeneration.value) return;
       formError.value = e?.response?.data?.message || 'Failed to upload archive.';
       input.value = '';
     } finally {
-      archiveUploading.value = false;
+      if (generation === routeGeneration.value) archiveUploading.value = false;
     }
     return;
   }
@@ -212,35 +317,87 @@ function clearPendingArchive() {
   pendingArchive.value = null;
 }
 
+function selectConfigFile(event: Event) {
+  configFile.value = (event.target as HTMLInputElement).files?.[0] ?? null;
+}
+
+function configFileMessage(error: unknown, fallback: string): string {
+  const response = error as { response?: { data?: { message?: string } } };
+  return response?.response?.data?.message || fallback;
+}
+
+async function uploadConfigFile() {
+  const id = parseServerId();
+  const file = configFile.value;
+  if (!isEdit.value || id === null || store.current?.id !== id || !file || configFileBusy.value) return;
+  const generation = routeGeneration.value;
+  configFileBusy.value = true;
+  configFileError.value = '';
+  try {
+    await store.uploadConfig(id, file, configFileName.value.trim() || undefined, configFileDescription.value.trim() || undefined);
+    if (generation !== routeGeneration.value || parseServerId() !== id) return;
+    configFile.value = null;
+    configFileName.value = '';
+    configFileDescription.value = '';
+    if (configFileInput.value) configFileInput.value.value = '';
+  } catch (error: unknown) {
+    if (generation === routeGeneration.value && parseServerId() === id) {
+      configFileError.value = configFileMessage(error, 'Failed to upload config file.');
+    }
+  } finally {
+    if (generation === routeGeneration.value && parseServerId() === id) configFileBusy.value = false;
+  }
+}
+
+async function deleteConfigFile(configId: number) {
+  const id = parseServerId();
+  if (!isEdit.value || id === null || configFileBusy.value || !configFiles.value.some((file) => file.id === configId)) return;
+  if (!confirm('Delete this config file? This takes effect immediately, even if you cancel the form.')) return;
+  const generation = routeGeneration.value;
+  configFileBusy.value = true;
+  configFileError.value = '';
+  try {
+    await store.deleteConfig(id, configId);
+  } catch (error: unknown) {
+    if (generation === routeGeneration.value && parseServerId() === id) {
+      configFileError.value = configFileMessage(error, 'Failed to delete config file.');
+    }
+  } finally {
+    if (generation === routeGeneration.value && parseServerId() === id) configFileBusy.value = false;
+  }
+}
+
 async function removeArchive() {
+  const generation = routeGeneration.value;
   const id = parseServerId();
   if (id === null) return;
   formError.value = '';
   try {
     const updated = await store.removeArchive(id);
+    if (generation !== routeGeneration.value) return;
     currentArchive.value = updated.archive;
   } catch (e: any) {
+    if (generation !== routeGeneration.value) return;
     formError.value = e?.response?.data?.message || 'Failed to remove archive.';
   }
 }
 
-/** Parse the server config textarea. Returns an error string when invalid. */
-function buildServerConfig(): { config?: Record<string, unknown>; error?: string } {
-  const raw = form.value.serverConfig.trim();
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { error: 'Server config must be a JSON object.' };
-    }
-    return { config: parsed as Record<string, unknown> };
-  } catch {
-    return { error: 'Server config is not valid JSON.' };
+/** Field definitions never replace or delete saved runtime values. */
+function buildServerConfigFields(): { fields?: ServerConfigField[]; error?: string } {
+  configValidationAttempted.value = true;
+  if (Object.keys(configValidation.value).length) {
+    return { error: 'Check the highlighted server config fields.' };
   }
+  return { fields: configRows.value.map(({ key, type }) => ({ key, type })) };
 }
 
 async function save() {
+  const generation = routeGeneration.value;
   formError.value = '';
+  if (configConflict.value) {
+    formError.value = 'Reset configuration fields to latest before saving.';
+    return;
+  }
 
   // A blank name is derived from the game on the server.
   const name = form.value.name.trim();
@@ -249,14 +406,22 @@ async function save() {
     return;
   }
 
-  const { config, error } = buildServerConfig();
+  const { fields, error } = buildServerConfigFields();
   if (error) {
     formError.value = error;
     return;
   }
 
   // Flush any block edits that have not emitted a change event yet.
-  runScriptsRef.value?.flush();
+  const configSourceAtSubmit = configSourceBaseline.value;
+  await runScriptsRef.value?.flush();
+  if (generation !== routeGeneration.value) return;
+  if (isEdit.value && (configConflict.value || (store.current?.id === parseServerId()
+    && configFingerprint([store.current.serverConfigFields ?? null, store.current.serverConfig]) !== configSourceAtSubmit))) {
+    configConflict.value = true;
+    formError.value = 'Saved configuration or definitions changed. Reset configuration fields to latest before saving.';
+    return;
+  }
 
   const payload: CreateServerPayload = {
     name,
@@ -268,7 +433,7 @@ async function save() {
     serverPort: form.value.serverPort ? Number(form.value.serverPort) : undefined,
     maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : undefined,
     autoStart: form.value.autoStart,
-    serverConfig: config,
+    serverConfigFields: fields,
     // Send null (not undefined) when a script is cleared, so the partial
     // update persists NULL instead of leaving the stored script unchanged.
     install: scripts.value.install || null,
@@ -276,13 +441,12 @@ async function save() {
     play: scripts.value.play || null,
     stop: scripts.value.stop || null,
     query: scripts.value.query || null,
-    installBlockly: Object.keys(blockly.value.install).length ? blockly.value.install : undefined,
-    uninstallBlockly: Object.keys(blockly.value.uninstall).length
-      ? blockly.value.uninstall
-      : undefined,
-    playBlockly: Object.keys(blockly.value.play).length ? blockly.value.play : undefined,
-    stopBlockly: Object.keys(blockly.value.stop).length ? blockly.value.stop : undefined,
-    queryBlockly: Object.keys(blockly.value.query).length ? blockly.value.query : undefined,
+    // Empty objects explicitly clear saved workspaces on partial updates.
+    installBlockly: blockly.value.install,
+    uninstallBlockly: blockly.value.uninstall,
+    playBlockly: blockly.value.play,
+    stopBlockly: blockly.value.stop,
+    queryBlockly: blockly.value.query,
   };
 
   saving.value = true;
@@ -294,6 +458,7 @@ async function save() {
         return;
       }
       await store.updateServer(id, payload);
+      if (generation !== routeGeneration.value) return;
       router.push(`/servers/${id}`);
       return;
     }
@@ -301,18 +466,22 @@ async function save() {
     let serverId = createdServerId.value;
     if (serverId === null) {
       const server = await store.createServer(payload);
+      if (generation !== routeGeneration.value) return;
       serverId = server.id;
       createdServerId.value = serverId;
     } else {
       // A previous submit created the server but failed to upload the archive.
       // Persist any edits before retrying the upload.
       await store.updateServer(serverId, payload);
+      if (generation !== routeGeneration.value) return;
     }
 
     if (pendingArchive.value) {
       try {
         await store.uploadArchive(serverId, pendingArchive.value);
+        if (generation !== routeGeneration.value) return;
       } catch (e: any) {
+        if (generation !== routeGeneration.value) return;
         // The server exists; stay on the form so a retry does not create a duplicate.
         formError.value =
           e?.response?.data?.message || 'Server created, but the archive upload failed.';
@@ -322,9 +491,10 @@ async function save() {
 
     router.push(`/servers/${serverId}`);
   } catch (e: any) {
+    if (generation !== routeGeneration.value) return;
     formError.value = e?.response?.data?.message || 'Failed to save server. Please try again.';
   } finally {
-    saving.value = false;
+    if (generation === routeGeneration.value) saving.value = false;
   }
 }
 
@@ -334,30 +504,40 @@ onMounted(async () => {
     return;
   }
 
+  const generation = routeGeneration.value;
   loading.value = true;
   try {
     await loadOptions();
-    if (isEdit.value) await loadServerForEdit();
+    if (generation !== routeGeneration.value) return;
+    if (isEdit.value) await loadServerForEdit(generation);
   } finally {
-    loading.value = false;
+    if (generation === routeGeneration.value) loading.value = false;
   }
 });
 
-// Route reuse: navigating between server edit routes does not remount this view.
+// Create and edit share this component. Invalidate old work before resetting
+// the local editor, without remounting the application shell.
 watch(
-  () => route.params.id,
-  async (newId, oldId) => {
-    if (newId === oldId || !isEdit.value) return;
-    formError.value = '';
-    createdServerId.value = null;
+  () => `${String(route.name)}:${String(route.params.id ?? '')}`,
+  async () => {
+    const generation = ++routeGeneration.value;
+    releaseDetailRead();
+    resetLocalState();
+    if (!isEdit.value) return;
     loading.value = true;
     try {
-      await loadServerForEdit();
+      await loadServerForEdit(generation);
     } finally {
-      loading.value = false;
+      if (generation === routeGeneration.value) loading.value = false;
     }
   },
+  { flush: 'sync' },
 );
+
+onUnmounted(() => {
+  routeGeneration.value++;
+  releaseDetailRead();
+});
 </script>
 
 <template>
@@ -377,7 +557,7 @@ watch(
       {{ formError }}
     </div>
 
-    <form @submit.prevent="save" class="flex flex-col gap-6">
+    <form :key="routeGeneration" @submit.prevent="save" class="flex flex-col gap-6">
       <!-- Basic Info -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -536,27 +716,116 @@ watch(
       <!-- Server Config -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
-          <h2 class="card-title">Server Config</h2>
-          <p class="text-sm opacity-60">
-            Optional JSON key/value overrides passed to the server at runtime.
+          <h2 class="card-title">Server Configuration Fields</h2>
+          <p class="text-sm opacity-70">
+            Define field names and types here. Enter and save their runtime values on the server detail page.
           </p>
-          <FormField
-            v-model="form.serverConfig"
-            label="Config JSON"
-            id="server-config"
-            name="serverConfig"
-            variant="textarea"
-            :rows="6"
-            placeholder='{ "sv_password": "secret" }'
-          />
+          <p class="text-sm opacity-70">
+            Changing or removing definitions never deletes saved runtime values. Configuration is not secret storage.
+          </p>
+          <div v-if="configConflict" role="alert" class="alert alert-warning text-sm">
+            Saved configuration or definitions changed while you were editing.
+            <button v-if="store.current" type="button" class="btn btn-sm" @click="resetConfigDefinitions(store.current)">Reset fields to latest</button>
+          </div>
+          <p v-if="!configRows.length" class="text-sm py-4">
+            No fields defined. Add a field to make its value editable on the detail page.
+          </p>
+          <div
+            v-for="(row, index) in configRows"
+            :key="row.id"
+            class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_12rem_auto] gap-3 items-start border-b border-base-300 pb-4"
+          >
+            <FormField
+              v-model="row.key"
+              :id="`server-config-${row.id}-key`"
+              :name="`serverConfigFields[${row.id}].key`"
+              :label="`Field name ${index + 1}`"
+              placeholder="e.g. server_name"
+              :error="configErrors[row.id]?.key"
+              class="min-w-0"
+            />
+            <FormField
+              :model-value="row.type"
+              @update:model-value="changeConfigType(row, $event)"
+              :id="`server-config-${row.id}-type`"
+              :name="`serverConfigFields[${row.id}].type`"
+              :label="`Type ${index + 1}`"
+              variant="select"
+              :options="configTypeOptions"
+              class="min-w-0"
+            />
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost justify-self-start lg:mt-6"
+              :aria-label="`Remove setting ${index + 1}${row.key ? `: ${row.key}` : ''}`"
+              @click="removeConfigRow(row.id)"
+            >
+              Remove
+            </button>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline self-start" @click="addConfigRow">
+            Add field
+          </button>
         </div>
       </div>
 
+      <section class="card bg-base-100 shadow-md" aria-labelledby="config-files-title">
+        <div class="card-body">
+          <h2 id="config-files-title" class="card-title">Config Files</h2>
+          <p v-if="!isEdit" class="text-sm opacity-70">Save the server before uploading config files.</p>
+          <template v-else>
+            <p class="text-sm opacity-70">
+              Upload and delete take effect immediately, independently of Save Changes. Cancel does not undo file changes.
+              Use Download Config in scripts to copy a file to the server. Files are not secret storage.
+            </p>
+            <div v-if="configFileError" role="alert" class="alert alert-error text-sm py-2">{{ configFileError }}</div>
+            <ul v-if="configFiles.length" class="divide-y divide-base-300">
+              <li v-for="file in configFiles" :key="file.id" class="flex flex-col md:flex-row md:items-center gap-3 py-3">
+                <div class="min-w-0 flex-1">
+                  <p class="font-medium break-words">{{ file.name }}</p>
+                  <p class="text-xs opacity-70 break-words">{{ file.filename }} · {{ file.size === null ? 'Size unknown' : formatBytes(file.size) }}</p>
+                  <p v-if="file.description" class="text-sm opacity-70 break-words">{{ file.description }}</p>
+                </div>
+                <div class="flex gap-2 shrink-0">
+                  <a :href="file.url" download class="btn btn-sm btn-outline" :aria-label="`Download ${file.name}`">Download</a>
+                  <button type="button" class="btn btn-sm btn-error" :disabled="configFileBusy" :aria-label="`Delete ${file.name}`" @click="deleteConfigFile(file.id)">Delete</button>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="text-sm py-3 opacity-70">No config files uploaded.</p>
+            <fieldset class="flex flex-col gap-4 border-t border-base-300 pt-4" :disabled="configFileBusy || store.current?.id !== parseServerId()">
+              <legend class="font-medium pt-4">Upload a config file</legend>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <FormField v-model="configFileName" id="config-file-name" name="configFileName" label="Name (optional)" placeholder="Defaults to the filename" />
+                <FormField v-model="configFileDescription" id="config-file-description" name="configFileDescription" label="Description (optional)" />
+              </div>
+              <label class="form-control gap-1" for="server-config-file">
+                <span class="label-text">File</span>
+                <input id="server-config-file" ref="configFileInput" type="file" class="file-input file-input-bordered w-full" @change="selectConfigFile" />
+              </label>
+              <button type="button" class="btn btn-sm btn-outline self-start" :disabled="!configFile || configFileBusy" @click="uploadConfigFile">
+                <span v-if="configFileBusy" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                Upload file
+              </button>
+            </fieldset>
+          </template>
+        </div>
+      </section>
+
       <!-- Run Scripts -->
+      <div class="text-sm space-y-2">
+        <p>Server scripts only. Game client scripts are not inherited.</p>
+        <p class="opacity-70">
+          Empty scripts use agent defaults: Install extracts the archive; Start launches the
+          resolved executable; Stop terminates the owned process; Uninstall removes the
+          installation (stop it first).
+        </p>
+      </div>
       <RunScripts
         ref="runScriptsRef"
         editor-type="server"
         :server-configs="serverConfigs"
+        :server-config-fields="serverConfigFields"
         :custom-vars="true"
         :install="scripts.install"
         :uninstall="scripts.uninstall"

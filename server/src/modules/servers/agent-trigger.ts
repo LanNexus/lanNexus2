@@ -1,13 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
-import { agents, servers, type Agent } from '../../db/schema';
+import { servers, serverReadiness, type Agent } from '../../db/schema';
 import { env } from '../../config';
-import { safeFetch } from '../repos/importer/remote-fetch';
 import { broadcast } from '../../ws';
-import { ROLES } from '../../shared/permissions';
-import { agentBaseUrl } from './servers.service';
+import { deliverAgentCommand } from '@/ws/agent-commands';
 
 interface TriggerOptions {
+  /** A readiness timeout is already stopping; late failures must not rewrite it. */
+  preserveStateOnFailure?: boolean;
+  failureGuard?: { agentId: number | null; status: string; pid: number | null; attemptId?: string };
   serverId?: number;
   operation?: 'install' | 'uninstall' | 'start' | 'stop';
   /** State before the optimistic transition, restored on failure. */
@@ -15,31 +16,9 @@ interface TriggerOptions {
   previousIsInstalled?: boolean;
 }
 
-async function updateAgentStatus(agentId: number, status: 'online' | 'offline'): Promise<void> {
-  try {
-    const [current] = await db
-      .select({ status: agents.status })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .limit(1);
-    if (current?.status === status) return;
-
-    await db
-      .update(agents)
-      .set({ status, lastSeen: new Date() })
-      .where(eq(agents.id, agentId));
-    broadcast(
-      {
-        type: status === 'online' ? 'agent:online' : 'agent:offline',
-        payload: { id: agentId },
-      },
-      { roles: [ROLES.ADMIN] },
-    );
-  } catch { /* best effort */ }
-}
-
 /** Restore the pre-trigger state (or a sensible failure state) on failure. */
 async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
+  if (options.preserveStateOnFailure) return;
   const { serverId, operation, previousStatus, previousIsInstalled } = options;
   if (!serverId || !operation) return;
 
@@ -58,7 +37,20 @@ async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
 
     if (Object.keys(updates).length === 0) return;
 
-    await db.update(servers).set(updates).where(eq(servers.id, serverId));
+    const changed = db.transaction((tx) => {
+      const guard = options.failureGuard;
+      if (guard) {
+        const current = tx.select().from(servers).where(eq(servers.id, serverId)).get();
+        if (!current || current.status !== guard.status || current.agentId !== guard.agentId || current.pid !== guard.pid) return false;
+        if (guard.attemptId) {
+          const durable = tx.select().from(serverReadiness).where(eq(serverReadiness.serverId, serverId)).get();
+          if (durable?.attemptId !== guard.attemptId) return false;
+        }
+      }
+      tx.update(servers).set(updates).where(eq(servers.id, serverId)).run();
+      return true;
+    });
+    if (!changed) return;
     broadcast({
       type: 'server:status',
       payload: {
@@ -72,11 +64,8 @@ async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
 }
 
 /**
- * Fire-and-forget trigger to an agent's HTTP API.
- *
- * Never throws: a connection failure or 5xx marks the agent offline and
- * restores the server's pre-trigger state so get-or-start can fail over.
- * Agents live on the LAN, so private addresses are allowed here.
+ * Deliver on one authenticated socket only; never fall back to HTTP or replay.
+ * Lost acknowledgments may mean execution started, so do not roll back or mark offline.
  */
 export async function triggerAgentAction(
   agent: Agent,
@@ -85,22 +74,16 @@ export async function triggerAgentAction(
   options: TriggerOptions = {},
 ): Promise<void> {
   try {
-    const response = await safeFetch(`${agentBaseUrl(agent)}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-      timeoutMs: env.AGENT_HTTP_TIMEOUT_MS,
-    });
-
-    // Any response below 5xx proves the agent is reachable.
-    if (response.status < 500) {
-      await updateAgentStatus(agent.id, 'online');
+    const match = /^\/game-servers\/(\d+)\/(install|uninstall|start|stop)$/.exec(path);
+    const serverId = options.serverId ?? Number(match?.[1]);
+    const operation = options.operation ?? match?.[2] as TriggerOptions['operation'];
+    if (!Number.isSafeInteger(serverId) || serverId <= 0 || !operation) {
+      await resetServerOnFailure(options);
+      return;
     }
-
-    if (response.status === 400) {
-      // The agent may report that the server is already installed.
-      const text = await response.text().catch(() => '');
-      if (/already installed/i.test(text)) {
+    const result = await deliverAgentCommand(agent.id, serverId, operation, payload, env.AGENT_HTTP_TIMEOUT_MS);
+    if (result.status === 'rejected') {
+      if (result.code === 'ALREADY_INSTALLED' && operation === 'install') {
         if (options.serverId) {
           await db
             .update(servers)
@@ -115,17 +98,8 @@ export async function triggerAgentAction(
       }
     }
 
-    if (response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return;
-    }
-
-    // 4xx: the agent is reachable but rejected the request. 5xx: unhealthy.
-    if (response.status >= 500) await updateAgentStatus(agent.id, 'offline');
-    await resetServerOnFailure(options);
-    await response.body?.cancel().catch(() => {});
+    if (result.status === 'rejected' || result.status === 'unavailable') await resetServerOnFailure(options);
   } catch {
-    await updateAgentStatus(agent.id, 'offline');
     await resetServerOnFailure(options);
   }
 }

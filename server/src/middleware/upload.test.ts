@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import {
+  imageUrlToPath,
   archiveUrlToPath,
   serverArchiveUrlToPath,
   serverConfigUrlToPath,
@@ -7,6 +8,26 @@ import {
   UPLOAD_SERVER_ARCHIVE_BASE_URL,
   UPLOAD_SERVER_CONFIG_BASE_URL,
 } from './upload';
+
+describe('strict image URL resolution', () => {
+  it('accepts supported local image formats', () => {
+    for (const extension of ['jpg', 'jpeg', 'png', 'webp', 'gif', 'PNG']) {
+      expect(imageUrlToPath(`/uploads/games/test-123.${extension}`)?.endsWith(`test-123.${extension}`)).toBe(true);
+    }
+  });
+
+  it('rejects aliases, traversal, nested files, and non-images as deletion targets', () => {
+    for (const url of [
+      'https://example.test/uploads/games/test.png',
+      '//example.test/uploads/games/test.png',
+      '/uploads/games/../test.png', '/uploads/games/%2e%2e/test.png',
+      '/uploads/games/nested/test.png', '/uploads/games/test.png?x=1',
+      '/uploads/games/test.png#fragment', '/uploads//games/test.png',
+      '/uploads/games/test.svg', '/uploads/games/archives/test.zip',
+      '/uploads/games/test\\name.png', '/uploads/games/test.png\n',
+    ]) expect({ url, path: imageUrlToPath(url) }).toEqual({ url, path: null });
+  });
+});
 
 describe('archiveUrlToPath', () => {
   it('resolves a valid archive URL to a filesystem path', () => {

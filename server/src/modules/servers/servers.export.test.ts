@@ -47,6 +47,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     serverPort: null,
     maxPlayers: null,
     serverConfig: null,
+    serverConfigFields: null,
     status: 'stopped',
     installStatus: 'idle',
     isInstalled: false,

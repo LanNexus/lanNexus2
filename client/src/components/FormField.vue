@@ -43,6 +43,8 @@ function onInput(event: Event) {
       :required="required"
       :placeholder="placeholder"
       :rows="rows"
+      :aria-invalid="error ? true : undefined"
+      :aria-describedby="error && id ? `${id}-error` : undefined"
       class="textarea textarea-bordered"
       :class="{ 'textarea-error': error }"
       @input="onInput"
@@ -54,6 +56,8 @@ function onInput(event: Event) {
       :value="modelValue"
       :required="required"
       class="select select-bordered"
+      :aria-invalid="error ? true : undefined"
+      :aria-describedby="error && id ? `${id}-error` : undefined"
       :class="{ 'select-error': error }"
       @change="onInput"
     >
@@ -70,10 +74,12 @@ function onInput(event: Event) {
       :required="required"
       :placeholder="placeholder"
       :autocomplete="autocomplete"
+      :aria-invalid="error ? true : undefined"
+      :aria-describedby="error && id ? `${id}-error` : undefined"
       class="input input-bordered"
       :class="{ 'input-error': error }"
       @input="onInput"
     />
-    <span v-if="error" class="label-text-alt text-error text-sm mt-1">{{ error }}</span>
+    <span v-if="error" :id="id ? `${id}-error` : undefined" class="label-text-alt text-error text-sm mt-1">{{ error }}</span>
   </label>
 </template>

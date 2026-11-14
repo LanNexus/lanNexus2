@@ -495,7 +495,7 @@ IGDB requires a Twitch developer application. Create one at https://dev.twitch.t
 
 ## Game Servers
 
-A game server is a dedicated-server instance linking a game to an agent (a host machine). It carries its own archive, optional per-server script overrides, and downloadable config files. A game may have several servers (one per agent) forming a pool, so `get-or-start` can pick a host at launch time.
+A game server is a dedicated-server instance linking a game to an agent (a host machine). It carries its own archive, optional dedicated-server scripts, and downloadable config files. A game may have several servers (one per agent) forming a pool, so `get-or-start` can pick a host at launch time.
 
 ### Module layout (`server/src/modules/servers/`)
 
@@ -506,9 +506,10 @@ servers.validation.ts        # Zod schemas and status enums
 servers.resource.ts          # ServerResource / ServerConfigResource
 servers.service.ts           # script/gamedig/port/executable resolution, agent base URL
 servers.lifecycle.ts         # install/uninstall/start/stop triggers, agent status reporting, get-or-start
+servers.readiness.ts         # fresh endpoint verification and managed stop on readiness failure
 servers.export.ts            # export/import zip assembly and parsing
 servers.export.controller.ts # export/import HTTP handlers
-agent-trigger.ts             # fire-and-forget POST to the agent HTTP API
+agent-trigger.ts             # authenticated WebSocket command delivery; no HTTP fallback
 parse-id.ts                  # numeric route-param parsing
 ```
 
@@ -532,7 +533,7 @@ parse-id.ts                  # numeric route-param parsing
 | `is_installed` | boolean | |
 | `pid` / `current_players` | int | |
 | `auto_start` | boolean | |
-| `install` / `uninstall` / `play` / `stop` / `query` | text | Per-server script overrides |
+| `install` / `uninstall` / `play` / `stop` / `query` | text | Dedicated-server scripts; never inherit game/client scripts |
 | `install_blockly` / `uninstall_blockly` / `play_blockly` / `stop_blockly` / `query_blockly` | text JSON | Matching Blockly workspace JSON |
 | `created_at` / `updated_at` | timestamp | Standard |
 
@@ -549,7 +550,8 @@ Unique index `servers_game_agent_unique` on `(game_id, agent_id)`. SQLite treats
 | `size` | int | |
 | `created_at` | timestamp | |
 
-`agents.api_port` (int, nullable) was added by migration `0004_greedy_swordsman.sql`. When null, `AGENT_API_PORT` is used.
+`agents.api_port` (int, nullable) was added by migration `0004_greedy_swordsman.sql`.
+It describes the agent's HTTP health listener; lifecycle delivery uses WebSocket.
 
 ### Routes (`server/src/modules/servers/servers.routes.ts`)
 
@@ -587,12 +589,12 @@ Lifecycle triggers (admin initiates, agent executes; all return 202 with the opt
 | `POST` | `/api/v1/servers/:id/start` | |
 | `POST` | `/api/v1/servers/:id/stop` | |
 
-Agent-facing reporting (public — agents have no session; trusted LAN):
+Agent-facing reporting (bearer-token authentication; assigned agent only):
 
 | Method | Path | Description |
 |---|---|---|
 | `PATCH` | `/api/v1/servers/:id/install-status` | Report install result |
-| `PATCH` | `/api/v1/servers/:id/run-status` | Report run state; broadcasts `server:ready` when `running` |
+| `PATCH` | `/api/v1/servers/:id/run-status` | Report process state/PID; configured GameDig endpoints require controller verification before `running` / `server:ready` |
 | `POST` | `/api/v1/servers/:id/heartbeat` | Update player count / status |
 
 Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, registered in `games.routes.ts`).
@@ -601,9 +603,21 @@ Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, register
 
 `servers.service.ts` resolves fields at trigger time:
 
-- Scripts and Blockly: `server.<op> ?? game.<op>` for each of `install`, `uninstall`, `play`, `stop`, `query`.
+- Scripts and Blockly: server-only for each of `install`, `uninstall`, `play`, `stop`, `query` (all five JavaScript fields and five workspace fields). Game/client scripts are never inherited. Null or empty scripts use the agent's built-in operation defaults unless a meaningful server workspace lacks generated JavaScript, which is rejected.
 - `gamedigType`: `server.gamedigType ?? game.gamedigType` only — it does not fall back to `game.type`.
 - `queryPort` and `executable`: `server.<field> ?? game.<field>`.
+- Install archive: `server.archive ?? game.archive`; script isolation does not remove asset or metadata fallbacks.
+
+No migration, automatic script copying, or stored-data changes accompany script
+isolation. Administrators who relied on inheritance must review and explicitly
+save the relevant dedicated-server script/workspace in the server record; do not
+automatically copy game/client scripts. Already accepted commands retain their
+original payload snapshots; editing records does not rewrite queued commands.
+
+The agent executes saved generated JavaScript, never regenerates Blockly JSON,
+and rejects meaningful workspaces without generated code. Runtime execution targets
+native Linux and Windows with a subset of legacy helpers; native Windows
+verification is pending. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md).
 
 ### Auto-named servers
 
@@ -617,9 +631,15 @@ Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, register
 
 When a game's `gamedigType` or `queryPort` is updated, the new value propagates to servers for that game whose stored value matches the game's previous value (or is null when the previous value was null). Servers with a deliberate per-server override (a different value) are left unchanged.
 
-### Agent HTTP protocol
+### Agent command protocol
 
-The central server POSTs JSON to `http://{agent.ip}:{agent.apiPort ?? AGENT_API_PORT}/game-servers/:id/{install,uninstall,start,stop}`. Calls are fire-and-forget; a connection failure marks the agent offline and broadcasts `agent:offline`.
+The central server sends `agent:command` over one authenticated `/ws/agent`
+socket advertising `lifecycle:v1`. Commands include a UUID, target agent/server,
+operation, expiry, and the input below (plus game metadata). The agent acknowledges
+durable acceptance with `agent:command:ack`; completion arrives through authenticated
+status reports. There is no HTTP fallback or automatic replay. A lost acknowledgment
+is ambiguous: work may already have started, so it does not roll back optimistic
+state or mark the agent offline. Explicit rejection/unavailability resets state.
 
 | Operation | Payload fields |
 |---|---|
@@ -628,20 +648,67 @@ The central server POSTs JSON to `http://{agent.ip}:{agent.apiPort ?? AGENT_API_
 | `start` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `server_port`, `max_players`, `server_config`, `play_script`, `play_blockly` |
 | `stop` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `pid`, `stop_script`, `stop_blockly` |
 
-`archive` is an absolute URL built from `AGENT_ACCESS_URL`, which must be reachable from the agents. A `400` response whose body contains "already installed" refreshes `agents.last_seen`.
+`archive` is an absolute URL built from `AGENT_ACCESS_URL`, which must have the
+same origin as the agent's configured controller. Downloads send no bearer token,
+reject redirects, and require SHA-256 verification for installation archives.
 
 ### get-or-start
 
 `POST /api/v1/games/:id/get-or-start` resolves a server for a game:
 
-1. A running server on an online agent returns `200` with `{ ipAddress, serverPort, maxPlayers, gameId, serverId, connect }` and broadcasts `server:ready`.
-2. A server in `starting` returns `202` while it is younger than `SERVER_STARTING_TIMEOUT_MS`; older ones are reset to `stopped`.
+1. A running server on an online agent returns `200` with `{ ipAddress, serverPort, maxPlayers, gameId, serverId, connect }` and broadcasts `server:ready` only after a fresh GameDig query when a GameDig type is configured. Pending verification returns `202`; revalidation deferred by backoff/capacity without pending work returns `503` with `Retry-After: 1`. Without GameDig, running means process-alive only; endpoint health is unverified.
+2. A server in `starting`, `stopping`, or otherwise uncertain execution returns `202`; it is not reused or failed over merely because its agent is offline or startup is old. A readiness timeout requests managed stop and retains the PID until agent confirmation.
 3. An installed, stopped server on an online agent is triggered to start and returns `202`.
 4. An installing server has `autoStart` forced on and returns `202`.
 5. Otherwise an online agent is chosen, a server row is created when needed, and an install is triggered; returns `202`.
 6. If no agent can host, broadcasts `server:unavailable` and returns `503`.
 
 The client waits for the `server:ready` WebSocket event after a `202`.
+For deferred-revalidation `503`, retry after one second instead of waiting for an
+unscheduled ready event. Manual starts and get-or-start starts use atomic startup
+claims; get-or-start install claims likewise prevent competing requests from
+dispatching duplicate work.
+
+### Endpoint readiness
+
+With a resolved GameDig type, process liveness alone never certifies readiness.
+The controller keeps `starting` plus the reported PID until a fresh query succeeds.
+Queries target only the assigned agent's stored IP and resolved query port/type;
+no request host override or remote connect address can change that target.
+Readiness bypasses positive query cache entries without changing ordinary
+diagnostic caching. Query success verifies an endpoint, not PID ownership, and
+does not establish continuous health monitoring.
+
+The coordinator admits 64 pending attempts across all admission transitions,
+retains at most 256 in-memory verified entries, probes at most four endpoints
+concurrently, and keeps one physical query in flight per server. It scans every
+500 ms and enforces one-second post-query backoff even across PID/configuration
+generation changes or cancellation. Each probe uses one GameDig attempt
+with a one-second socket timeout and at most 2.5 seconds of attempt time (bounded
+by the remaining startup budget).
+
+The private `server_readiness` table (`schema/server-readiness.ts`, migration
+`0011_complete_natasha_romanoff.sql`) stores one server-keyed attempt UUID and
+absolute `deadlineMs` budget. Authorized startup claims persist this budget
+atomically. API restarts, PID/configuration changes, heartbeats, and polling never
+renew it. Successful promotion atomically deletes only the matching attempt.
+Restart rechecks running endpoints; legacy `starting` rows without a durable
+attempt fail closed into managed stop rather than receiving a fresh window.
+Timeout or startup-admission capacity exhaustion requests managed stop, retaining
+the durable row and `stopping`/PID even when delivery fails until authenticated
+agent termination confirmation. Client-driven revalidation capacity exhaustion
+does not stop an otherwise healthy running server.
+
+`GAMEDIG_SSRF_DENY_PRIVATE` defaults to `true` and applies to readiness as well as
+diagnostics. Trusted-LAN administrators must explicitly choose
+`GAMEDIG_SSRF_DENY_PRIVATE=false` in `server/.env` and restart; there is no automatic
+private-address bypass. This is an installation policy choice, not a changed
+global default. Readiness does not repair incorrect launch arguments or query
+ports. For OpenTTD, use foreground dedicated mode
+`await run(executable, { "-D": "" });`, not an argument-free GUI launch or `-f`
+daemon mode; never automatically rewrite saved scripts. An `XDG_RUNTIME_DIR`
+warning alone is not process-death evidence or a reason to forward desktop env
+into the worker. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md#endpoint-readiness).
 
 ### Export / import
 
@@ -655,19 +722,20 @@ The client waits for the `server:ready` WebSocket event after a `202`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `AGENT_API_PORT` | 3001 | Fallback port for agents without `api_port` |
-| `AGENT_ACCESS_URL` | `http://localhost:3000` | Base URL agents use to download archives; must be reachable from agents |
-| `AGENT_HTTP_TIMEOUT_MS` | 5000 | Timeout for outbound lifecycle triggers |
-| `SERVER_STARTING_TIMEOUT_MS` | 120000 | A server stuck in `starting` longer than this is reset by get-or-start |
+| `AGENT_API_PORT` | 3001 | Legacy agent-port fallback; lifecycle execution uses WebSocket |
+| `AGENT_ACCESS_URL` | `http://localhost:3000` | Archive URL base; must match the agent's configured controller origin |
+| `AGENT_HTTP_TIMEOUT_MS` | 5000 | Timeout awaiting lifecycle command acknowledgment (legacy variable name) |
+| `SERVER_STARTING_TIMEOUT_MS` | 120000 | Startup readiness budget; expiry requests managed stop, not an unconfirmed stopped reset |
+| `GAMEDIG_SSRF_DENY_PRIVATE` | true | Reject private/reserved GameDig targets, including readiness; explicitly disable only for administrator-approved trusted LAN use |
 
 ### Gotchas
 
 1. **Server archives and configs have their own directories** — archives live under `/uploads/servers/archives`, configs under `/uploads/servers/configs`; game archives stay under `/uploads/games/archives`.
 2. **Uploads are forced downloads** — both server upload trees are served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. The generic `/uploads` mount also covers encoded-path bypasses (e.g. `/uploads//servers/configs/x.html`) with the same headers.
-3. **Agent endpoints are public** — agents have no session; these routes are trusted-LAN only.
+3. **Agent reporting requires bearer auth** — agents may only report for assigned servers; the agent's own HTTP API is health-only.
 4. **Imports always create a new server** — there is no dedup or update-in-place path.
 5. **`DELETE /servers/:id/archive` returns 200 with the row** — it overrides the router's 204 default so the client can update without a refetch.
-6. **`agents.api_port` is nullable** — the trigger falls back to `AGENT_API_PORT`.
+6. **`agents.api_port` is nullable** — it describes HTTP health, not the lifecycle command transport.
 7. **A blank server name is derived from the game** — it follows game renames when `name_auto` is set; manually named servers never change.
 8. **Game gamedig type / query port updates propagate to servers** — only servers that inherited the old value are updated; deliberate per-server overrides are left alone.
 
@@ -680,7 +748,21 @@ The client waits for the `server:ready` WebSocket event after a `202`.
 
 ## Agent Service
 
-The agent is a Bun process that runs on a host machine, registers itself with the central server, streams logs and host info over a WebSocket, and serves the HTTP API the central server calls for game-server lifecycle triggers. This first phase is connectivity only: lifecycle jobs are accepted and stored locally, not executed.
+The agent is a Bun process that registers a host, streams logs/info, and executes
+authenticated install/start/stop/uninstall commands over `/ws/agent`. Execution
+requires HTTPS/WSS by default; HTTP/WS requires explicit
+`--allow-insecure-execution` or `AGENT_ALLOW_INSECURE_EXECUTION=true`. This opt-in
+is trusted-LAN only: tokens, scripts, downloads, and logs are exposed to network
+interception/modification. Administrator scripts are trusted code, not sandboxed;
+run as a dedicated unprivileged account. See [agent/README.md](agent/README.md)
+and [agent/LIFECYCLE.md](agent/LIFECYCLE.md) for the runtime contract.
+
+Native Linux uses POSIX process groups; native Windows uses a Job Object
+supervisor. Windows verification is pending on a native host; Linux checks do
+not establish Windows runtime correctness. Windows source builds require MSVC
+and the Windows SDK, but ordinary runtime use does not require a compiler.
+Protect the Windows agent installation and data with ACLs; POSIX file modes are
+not equivalent. There is no UAC elevation or Windows service installer.
 
 ### Module layout (`agent/`)
 
@@ -692,20 +774,33 @@ agent/
     logger.ts           # console + file + WebSocket log forwarding
     api/
       server-client.ts  # registration, agent WebSocket, status reporting helpers
-      http-server.ts    # Bun.serve lifecycle API + /health
+      http-server.ts    # health-only HTTP; legacy lifecycle paths return 410
     core/
       agent.ts          # lifecycle orchestration, timers, signals
-      jobs.ts           # JSONL job queue + installed flags
+      job-runner.ts     # durable authenticated queue, worker ownership, status reports
+      script-worker.ts  # trusted JS execution in a separate credential-free environment
+      script-runtime.ts # filesystem helpers, confined paths, downloads and ZIP extraction
+      log-outbox.ts     # bounded durable log delivery with server acknowledgment
+      jobs.ts           # legacy storage; never used to execute historical jobs
 ```
 
 ### Running the agent
 
 ```bash
 cd agent && bun install
-bun run dev -- --server http://<server-ip>:3000 --name "Living Room PC"
+bun run start -- --server https://<controller-host> --name "Living Room PC"
+# Trusted LAN only: unencrypted tokens/commands; explicit execution opt-in
+bun run start -- --server http://<server-ip>:3000 --allow-insecure-execution
 ```
 
-`--server` accepts a bare IP (port 3000 is assumed) or a full URL. The agent registers with `POST /api/v1/agents/register`, stores the issued token in `data/agent.json` (mode 0600), opens the WebSocket, and starts its HTTP API on port 3001. Re-running with a saved token re-registers idempotently; a `409` means the name is taken and the token must be supplied.
+`--server` accepts a bare IP (HTTP, port 3000) or a full URL. The agent registers
+with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600),
+opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
+for the same controller. A `409` means the name is taken; reuse the original
+token/data directory or choose another name. One writer per data directory.
+The `0600` mode describes POSIX permissions; restrict Windows state with ACLs.
+See [native Windows setup](agent/README.md#native-windows-setup) for the required
+supervisor build before running on Windows.
 
 ### Agent identity and authentication
 
@@ -722,31 +817,77 @@ Agent to server messages (`{ type, payload }`):
 
 | Type | Payload | Effect |
 |---|---|---|
-| `agent:hello` / `agent:info` | `{ name?, os?, hostname?, version?, ip?, apiPort? }` | Update provided fields; broadcast `agent:updated` |
-| `agent:log` | `{ level, message, timestamp? }` | Insert into `agent_logs` (100/10s rate limit, 10000-char clamp); broadcast `agent:log` |
+| `agent:hello` / `agent:info` | `{ name?, os?, hostname?, version?, ip?, apiPort?, capabilities? }` | Update fields and socket capabilities; broadcast `agent:updated` |
+| `agent:log` | `{ eventId?, level, message, timestamp? }` | Insert into `agent_logs` (100/10s rate limit, 10000-char clamp); acknowledge persisted event IDs and broadcast `agent:log` |
+| `agent:command:ack` | `{ version, commandId, agentId, accepted, code?, message? }` | Resolve delivery on the originating socket only |
 | `agent:heartbeat` | `{}` | Update `lastSeen` only |
 
-Server to agent: `{ type: 'agent:hello', payload: { agentId } }`.
+Server to agent: `agent:hello` (`{ agentId }`), `agent:command` (versioned lifecycle
+envelope), and `agent:log:ack` (`{ eventId }`). The agent accepts commands only
+after a matching hello on the current authenticated socket, with execution enabled.
+
+Commands are durably deduplicated before acknowledgment in a separate SQLite
+journal (64 normal queued/active commands plus 32 stop/uninstall reserve slots,
+two scripts at once, serialized per server, eight managed/in-flight starts).
+Expiry gates admission only; accepted queued work does not expire again.
+Journal admission caps command history at 1,024 records with cleanup reserves,
+compacts terminal script payloads, and applies a 64 MiB database-page ceiling
+(not a combined DB/WAL disk quota). Latest-per-server recovery records remain.
+Status reports use a durable per-server FIFO outbox with retries capped at
+30-second backoff, independent of script execution. HTTP 401 retries; HTTP
+403/404, explicit reassignment, and retired identities archive undeliverable
+reports as metadata (latest 256). Recovery downgrades retained run reports to
+stopped and reconciles only the latest command per controller/agent/server.
+Interrupted work fails closed on restart and is not replayed. Historical
+`jobs.jsonl` and `installed.json` never authorize execution. Saved generated JS is
+authoritative; registry helpers, `getOrStartServer`, and recursive `copyFolder`
+are unsupported. Managed processes must remain in the foreground. `run` launches
+executables directly, without implicit batch-file handling; `runCommand` uses
+`/bin/sh -c` on Linux and `cmd.exe /d /s /c` on Windows. Saved Linux scripts,
+paths, and archives are never automatically converted for Windows.
+
+Remote logs include debug independently of the local log level, rendered context,
+and bounded Error stacks. The durable controller-scoped outbox retains at most
+10,000 events / 16 MiB JSON, truncates events to 9,000 JSON bytes, evicts oldest
+entries, and warns locally on drops/persistence failures. Delivery is four events
+per second, including retries, until acknowledgment. Server deduplication is
+bounded/in-memory, so restart or eviction can create duplicates. Logging is not
+lossless. Local files rotate at approximately 5 MiB, retaining up to three files.
+The controller retains at most 2,000 log rows per agent and 20,000 globally,
+keeping newest receipt IDs rather than client event times. Shared WebSocket/REST
+ingestion accepts at most 100 new logs per rolling second (in addition to the
+WebSocket per-agent 100/10s limit). Throttled WebSocket events are not acknowledged;
+REST appends return 503 for retry. Retention runs on each insert and at startup /
+every 60 seconds to trim historical/inactive agents. The 10,000-character message
+limit remains; row budgets do not cap SQLite/WAL bytes or shrink existing files.
+Agent logging strips terminal ANSI/OSC and C0/C1 controls except newline/tab before
+all sinks, repeats multiline timestamps/levels and worker labels, but does not
+redact arbitrary secrets printed by trusted scripts.
+Worker stdout/stderr is prefixed by server/job/operation/stream and capped at
+1 MiB per worker; excess output is drained but omitted with a warning.
 
 Agent events are broadcast to admin clients only, matching the admin-only REST endpoints. Connecting marks the agent online and broadcasts `agent:online`; the last socket closing marks it offline and broadcasts `agent:offline`. Invalid tokens are rejected with close code `4001`, which makes the agent clear its saved token and re-register.
 
 ### Agent HTTP API
 
-Unauthenticated, trusted LAN only. The central server calls it at `http://{agent.ip}:{agent.apiPort ?? AGENT_API_PORT}`.
+Unauthenticated health listener on `0.0.0.0:3001` (configurable); restrict access
+with the host firewall. Lifecycle execution never enters through this listener.
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | `{ status, name, version, agentId, uptime }` |
-| `POST` | `/game-servers/:id/install` | Accept an install job; `400` containing `already installed` when the agent has it recorded |
-| `POST` | `/game-servers/:id/uninstall` | Accept an uninstall job |
-| `POST` | `/game-servers/:id/start` | Accept a start job |
-| `POST` | `/game-servers/:id/stop` | Accept a stop job |
+| any | `/game-servers/:id/{install,uninstall,start,stop}` | `410 GONE`; nothing queued or executed |
 
-Jobs are appended to `data/jobs.jsonl` with status `pending`; execution is a later phase.
+Other paths return `404 NOT_FOUND`. The insecure-execution flag does not change
+HTTP behavior; it only enables commands on the configured controller WebSocket.
 
 ### Data files (`agent/data/`)
 
-`agent.json` (registration state, 0600), `jobs.jsonl`, `installed.json`, `logs/agent.log`. Deleting `data/` forces a fresh registration.
+`agent.json` (registration token, 0600), `authenticated-lifecycle.sqlite` (command
+journal and installed state), controller-scoped `log-outbox-*.sqlite`,
+`instances/` (controller/agent/server-scoped install trees), and rotating
+`logs/agent.log`. Legacy `jobs.jsonl`/`installed.json` are not executed or imported.
+Deleting `data/` also deletes installations and retained logs, not just identity.
 
 ### Client
 
@@ -759,7 +900,7 @@ Jobs are appended to `data/jobs.jsonl` with status `pending`; execution is a lat
 2. **Agent tokens are hashed at rest** — `agents.token` stores `SHA-256(token)`, matching the session-token pattern. A DB leak does not expose usable tokens.
 3. **Agent events are admin-only** — `broadcast(event, { roles: [ROLES.ADMIN] })` keeps agent status and logs consistent with the admin-only REST endpoints.
 4. **Registration is public but throttled** — self-registration is a deliberate LAN workflow; the endpoint is rate-limited per address and validates the reported IP. Treat the LAN as trusted.
-5. **The agent's HTTP API is unauthenticated** — trusted LAN only, matching the server's agent-facing routes. Request bodies are capped at 1 MB. Add a shared secret before enabling job execution.
+5. **HTTP never executes jobs** — health is public; all legacy lifecycle paths return 410. Execution requires the authenticated controller socket, HTTPS or explicit insecure opt-in, and durable command acceptance. Helpers provide safety guards, not a sandbox for malicious administrator JS.
 6. **`--server 192.168.1.10` assumes port 3000** — pass a full URL for any other port. `https://` URLs keep their default port.
 
 ## Permission System
@@ -902,6 +1043,13 @@ import { uploadImage, UPLOAD_BASE_URL } from '@/middleware/upload';
 - `UPLOAD_BASE_URL = '/uploads/games'`
 - Upload and static paths resolve against `APP_ROOT` (exported from `@/config`), not `process.cwd()`
 
+### Game file visibility and removal
+
+- By explicit product choice, archives at known upload URLs are public, including archives for Draft games. Draft status does not protect uploaded files; game metadata visibility rules remain unchanged.
+- `PATCH /api/v1/games/:id` accepts `null` to clear `archive`, `icon`, `logo`, `headerImage`, `imageCard`, or `heroImage`. Omitted fields remain unchanged. For example, `{ "archive": null, "icon": null }` clears only those two fields.
+- **Remove** in the game form takes effect when **Save** succeeds, not immediately.
+- Replaced or removed local files are cleaned up only when no game, server archive, or server config still references them.
+
 ## Client (Vue 3 + Pinia)
 
 ### Blockly editor
@@ -978,7 +1126,7 @@ The project runs as plain processes — no containers.
 | `app` | `server/` | 3000 | Express API — hot-reloads via `bun --hot run src/server.ts`, auto-migrates on start |
 | `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to `http://localhost:3000` |
 | `repo` | `repo/` | 4000 | Standalone game and game-server repo service (Bun + Hono + SQLite) — JSON API only |
-| `agent` | `agent/` | 3001 | Host agent (Bun) — registers with the API, streams logs/info over `/ws/agent`, serves the lifecycle HTTP API |
+| `agent` | `agent/` | 3001 | Host agent (Bun) — authenticated lifecycle/logging over `/ws/agent`; HTTP health only |
 
 ### How it works
 
@@ -1027,8 +1175,8 @@ cd client && npm install && npm run dev
 # Terminal 3 — game repo (optional)
 cd repo && bun install && bun run dev
 
-# Terminal 4 — host agent (optional, run on each game host)
-cd agent && bun install && bun run dev -- --server http://localhost:3000
+# Terminal 4 — host agent (optional, trusted LAN only: unencrypted execution)
+cd agent && bun install && bun run start -- --server http://localhost:3000 --allow-insecure-execution
 ```
 
 Open `http://localhost:5173`.

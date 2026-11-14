@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import AdmZip from 'adm-zip';
 import { z } from 'zod';
+import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { agents, games, serverConfigs, servers, type Game, type Server, type ServerConfig } from '../../db/schema';
@@ -94,7 +95,8 @@ export const serverManifestSchema = z
     queryPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
     serverPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
     maxPlayers: z.coerce.number().int().positive().nullable().optional(),
-    serverConfig: z.record(z.unknown()).nullable().optional(),
+    serverConfig: serverConfigSchema.nullable().optional(),
+    serverConfigFields: serverConfigFieldsSchema.nullable().optional(),
     autoStart: z.boolean().optional(),
     install: z.string().max(100_000).nullable().optional(),
     uninstall: z.string().max(100_000).nullable().optional(),
@@ -275,6 +277,7 @@ export async function importServerFromPath(
         serverPort: data.serverPort ?? null,
         maxPlayers: data.maxPlayers ?? null,
         serverConfig: data.serverConfig ?? null,
+        serverConfigFields: data.serverConfigFields ?? null,
         autoStart: data.autoStart ?? false,
         install: data.install ?? null,
         uninstall: data.uninstall ?? null,

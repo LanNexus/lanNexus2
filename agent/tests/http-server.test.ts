@@ -23,6 +23,7 @@ async function getFreePort(): Promise<number> {
   });
   const { port } = probe;
   probe.stop(true);
+  if (port === undefined) throw new Error('Ephemeral listener did not expose a port');
   return port;
 }
 
@@ -44,8 +45,9 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${port}`;
 });
 
-afterAll(() => {
+afterAll(async () => {
   handle.stop();
+  await logger.close();
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -69,35 +71,16 @@ describe('agent HTTP API', () => {
     expect(typeof body.uptime).toBe('number');
   });
 
-  it('accepts an install job and appends a pending job', async () => {
-    const response = await post(
-      '/game-servers/42/install',
-      JSON.stringify({ archive: 'http://localhost:3000/uploads/archive.zip' }),
-    );
-    expect(response.status).toBe(202);
-
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(body.accepted).toBe(true);
-    expect(typeof body.jobId).toBe('string');
-
-    const jobs = loadJobs(dataDir);
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0]!.id).toBe(body.jobId);
-    expect(jobs[0]!.gameServerId).toBe('42');
-    expect(jobs[0]!.operation).toBe('install');
-    expect(jobs[0]!.status).toBe('pending');
-  });
-
-  it('accepts a start job', async () => {
-    const response = await post('/game-servers/43/start', JSON.stringify({}));
-    expect(response.status).toBe(202);
-
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(body.accepted).toBe(true);
-
-    const jobs = loadJobs(dataDir);
-    expect(jobs.some((job) => job.id === body.jobId && job.operation === 'start')).toBe(true);
-  });
+  for (const operation of ['install', 'uninstall', 'start', 'stop']) {
+    it(`rejects retired HTTP ${operation} triggers without queuing work`, async () => {
+      const response = await post(`/game-servers/42/${operation}`, JSON.stringify({}));
+      expect(response.status).toBe(410);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body.accepted).not.toBe(true);
+      expect(body.jobId).toBeUndefined();
+      expect(loadJobs(dataDir)).toEqual([]);
+    });
+  }
 
   it('returns 404 for an unknown operation', async () => {
     const response = await post('/game-servers/44/bogus', JSON.stringify({}));
@@ -109,32 +92,26 @@ describe('agent HTTP API', () => {
     expect(response.status).toBe(404);
   });
 
-  it('returns 400 for a malformed JSON body', async () => {
+  it('does not parse or queue malformed bodies on retired lifecycle routes', async () => {
     const response = await post('/game-servers/45/install', 'this is not json');
-    expect(response.status).toBe(400);
-
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(body.code).toBe('BAD_REQUEST');
+    expect(response.status).toBe(410);
+    expect(loadJobs(dataDir)).toEqual([]);
   });
 
-  it('returns 400 when the game server is already installed', async () => {
+  it('rejects retired install routes even when the server is already installed', async () => {
     markInstalled(dataDir, '46', true);
 
     const response = await post('/game-servers/46/install', JSON.stringify({}));
-    expect(response.status).toBe(400);
-
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(String(body.message)).toContain('already installed');
+    expect(response.status).toBe(410);
+    expect(loadJobs(dataDir)).toEqual([]);
   });
 
-  it('returns 400 when the body exceeds 1 MB', async () => {
+  it('does not accept oversized bodies as lifecycle work', async () => {
     const response = await post(
       '/game-servers/47/install',
       JSON.stringify({ padding: 'x'.repeat(1_000_001) }),
     );
-    expect(response.status).toBe(400);
-
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(body.code).toBe('BAD_REQUEST');
+    expect(response.status).toBe(410);
+    expect(loadJobs(dataDir)).toEqual([]);
   });
 });

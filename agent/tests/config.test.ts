@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,8 @@ import {
   detectLanIp,
   loadState,
   parseArgs,
+  resolveConfig,
+  CONFIG_HELP,
   saveState,
   serverBaseUrl,
   wsUrlFromBase,
@@ -82,6 +84,60 @@ describe('parseArgs', () => {
     const args = parseArgs(['positional', '--server', 'http://localhost:3000']);
     expect(args.has('positional')).toBe(false);
     expect(args.get('server')).toBe('http://localhost:3000');
+  });
+});
+
+describe('execution transport config', () => {
+  let previous: string | undefined;
+  beforeEach(() => {
+    previous = process.env.AGENT_ALLOW_INSECURE_EXECUTION;
+    delete process.env.AGENT_ALLOW_INSECURE_EXECUTION;
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env.AGENT_ALLOW_INSECURE_EXECUTION;
+    else process.env.AGENT_ALLOW_INSECURE_EXECUTION = previous;
+  });
+
+  const config = (...flags: string[]) => resolveConfig(['--server', 'http://localhost:3000', ...flags]);
+
+  it('defaults the insecure opt-in to false for both transports', () => {
+    expect(config().allowInsecureExecution).toBe(false);
+    expect(resolveConfig(['--server', 'https://controller.example']).allowInsecureExecution).toBe(false);
+  });
+
+  it('accepts bare, equals, and separated CLI boolean flags', () => {
+    expect(config('--allow-insecure-execution').allowInsecureExecution).toBe(true);
+    expect(config('--allow-insecure-execution=true').allowInsecureExecution).toBe(true);
+    expect(config('--allow-insecure-execution', 'false').allowInsecureExecution).toBe(false);
+    expect(config('--allow-insecure-execution', '--name', 'Agent').allowInsecureExecution).toBe(true);
+  });
+
+  it('reads explicit environment true and false', () => {
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = 'true';
+    expect(config().allowInsecureExecution).toBe(true);
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = 'false';
+    expect(config().allowInsecureExecution).toBe(false);
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = '';
+    expect(config().allowInsecureExecution).toBe(false);
+  });
+
+  it('gives CLI precedence over environment values', () => {
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = 'true';
+    expect(config('--allow-insecure-execution=false').allowInsecureExecution).toBe(false);
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = 'false';
+    expect(config('--allow-insecure-execution').allowInsecureExecution).toBe(true);
+  });
+
+  it('rejects unrecognized booleans rather than enabling execution', () => {
+    expect(() => config('--allow-insecure-execution=perhaps')).toThrow('expected true or false');
+    process.env.AGENT_ALLOW_INSECURE_EXECUTION = '1';
+    expect(() => config()).toThrow('expected true or false');
+  });
+
+  it('exposes transport security help without requiring a server', () => {
+    expect(() => resolveConfig(['--help'])).toThrow(CONFIG_HELP);
+    expect(CONFIG_HELP).toContain('HTTPS permits execution by default');
+    expect(CONFIG_HELP).toContain('HTTP API never executes');
   });
 });
 

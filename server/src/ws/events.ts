@@ -1,3 +1,5 @@
+import type { ServerConfigField } from '@/modules/servers/servers.config';
+
 /**
  * All WebSocket event types broadcast to clients.
  * Events are categorized by domain: game CRUD, activity CRUD, event CRUD, and key operations.
@@ -57,6 +59,7 @@ export interface SerializedServer {
   serverPort: number | null;
   maxPlayers: number | null;
   serverConfig: Record<string, unknown> | null;
+  serverConfigFields: ServerConfigField[] | null;
   status: string;
   installStatus: string;
   isInstalled: boolean;

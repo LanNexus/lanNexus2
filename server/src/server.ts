@@ -8,6 +8,7 @@ import { startUdpDiscovery } from '@/discovery/udp';
 import { logger } from '@/shared/utils/logger';
 import { version } from '../package.json';
 import { getSignInBranding } from '@/modules/admin/branding';
+import { startReadinessCoordinator, stopReadinessCoordinator } from '@/modules/servers/servers.readiness';
 
 const app = createApp();
 const server = createServer(app);
@@ -33,6 +34,8 @@ process.on('uncaughtException', (err) => {
 });
 
 server.listen(env.PORT, async () => {
+  startReadinessCoordinator();
+  server.once('close', stopReadinessCoordinator);
   console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}`);
 
   if (env.UDP_DISCOVERY_ENABLED) {

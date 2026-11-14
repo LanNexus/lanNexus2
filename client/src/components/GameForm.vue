@@ -174,7 +174,7 @@ function onSubmit() {
     igdbId: form.value.igdbId || undefined,
     gamedigType: form.value.gamedigType || undefined,
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
-    archive: archiveUrl.value || undefined,
+    archive: archiveUrl.value || (props.game?.archive ? null : undefined),
     // Send null (not undefined) when a script is cleared, so the partial
     // update persists NULL instead of leaving the stored script unchanged.
     install: scripts.value.install || null,
@@ -192,6 +192,9 @@ function onSubmit() {
   for (const field of IMAGE_FIELDS) {
     if (imageUrls.value[field]) {
       payload[field] = imageUrls.value[field];
+    } else if (props.game?.[field]) {
+      // Clear saved artwork, but omit initially empty fields so finder defaults still apply.
+      payload[field] = null;
     }
   }
 

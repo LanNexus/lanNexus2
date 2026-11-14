@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, onScopeDispose } from 'vue';
 import * as agentsApi from '../api/agents';
 import type {
   Agent,
@@ -32,6 +32,33 @@ export const useAgentsStore = defineStore('agents', () => {
   const logsLoading = ref(false);
   const logsLevel = ref<AgentLogLevel | ''>('');
   const logsAgentId = ref<number | null>(null);
+  let logsRequest = 0;
+  let pendingLogs = new Map<number, AgentLog>();
+  const seenLogIds = new Set<number>();
+  let unsubscribeConnection: (() => void) | null = null;
+
+  function sortLogs(entries: AgentLog[]) {
+    return entries.sort((a, b) =>
+      Date.parse(b.timestamp) - Date.parse(a.timestamp) || b.id - a.id);
+  }
+
+  function applyLog(log: AgentLog) {
+    if (logsAgentId.value !== log.agentId) return;
+    if (logsLevel.value && logsLevel.value !== log.level) return;
+    if (seenLogIds.has(log.id)) return;
+    seenLogIds.add(log.id);
+    // Bound duplicate tracking as well as the displayed page.
+    if (seenLogIds.size > 1000) seenLogIds.delete(seenLogIds.values().next().value!);
+    if (logsLoading.value) pendingLogs.set(log.id, log);
+    if (logsMeta.value.page === 1) {
+      logs.value = sortLogs([...logs.value, log]).slice(0, logsMeta.value.perPage);
+    }
+    const total = logsMeta.value.total + 1;
+    logsMeta.value = {
+      ...logsMeta.value, total,
+      totalPages: Math.ceil(total / logsMeta.value.perPage),
+    };
+  }
 
   // Getters
   const hasAgents = computed(() => agents.value.length > 0);
@@ -75,19 +102,7 @@ export const useAgentsStore = defineStore('agents', () => {
       if (current.value?.id === updated.id) current.value = updated;
     };
     const handleLog = (payload: unknown) => {
-      const log = payload as AgentLogPayload;
-      if (logsAgentId.value !== log.agentId) return;
-      if (logs.value.some((entry) => entry.id === log.id)) return;
-      // Keep the live buffer bounded on long-lived detail views.
-      if (logs.value.length >= 200) logs.value.pop();
-      logs.value.unshift(log);
-      const total = logsMeta.value.total + 1;
-      logsMeta.value = {
-        ...logsMeta.value,
-        total,
-        totalPages:
-          logsMeta.value.perPage > 0 ? Math.ceil(total / logsMeta.value.perPage) : 0,
-      };
+      applyLog(payload as AgentLogPayload);
     };
 
     agentEventHandlers = [
@@ -97,14 +112,29 @@ export const useAgentsStore = defineStore('agents', () => {
       { event: 'agent:log', handler: handleLog },
     ];
     agentEventHandlers.forEach(({ event, handler }) => wsOn(event, handler));
+    unsubscribeConnection = wsService.onState((connected) => {
+      if (connected && logsAgentId.value !== null) {
+        // Re-read the selected page to recover events missed while offline.
+        void fetchLogs(logsAgentId.value, {
+          page: logsMeta.value.page, perPage: logsMeta.value.perPage,
+        }).catch(() => { /* Keep the last readable page on a transient failure. */ });
+      }
+    });
 
     return () => unsubscribeFromAgentEvents();
   }
 
   function unsubscribeFromAgentEvents() {
+    unsubscribeConnection?.();
+    unsubscribeConnection = null;
     agentEventHandlers.forEach(({ event, handler }) => wsOff(event, handler));
     agentEventHandlers = [];
   }
+
+  onScopeDispose(() => {
+    unsubscribeFromAgentEvents();
+    clearLogs();
+  });
 
   // Actions
   async function fetchAgents(params?: ListAgentsParams) {
@@ -172,23 +202,54 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   async function fetchLogs(agentId: number, params?: ListAgentLogsParams) {
+    const request = ++logsRequest;
+    const page = params?.page ?? 1;
+    const perPage = params?.perPage ?? logsMeta.value.perPage;
+    const level = params?.level ?? logsLevel.value;
+    const contextChanged = agentId !== logsAgentId.value || level !== logsLevel.value;
+    const changed = contextChanged ||
+      page !== logsMeta.value.page || perPage !== logsMeta.value.perPage;
+    if (changed) {
+      logs.value = [];
+      seenLogIds.clear();
+    }
+    const initialTotal = contextChanged ? 0 : logsMeta.value.total;
+    pendingLogs = new Map();
+    const received = pendingLogs;
     logsAgentId.value = agentId;
+    logsLevel.value = level;
+    logsMeta.value = { ...logsMeta.value, page, perPage, total: initialTotal,
+      totalPages: Math.ceil(initialTotal / perPage) };
     logsLoading.value = true;
     try {
       const result = await agentsApi.getAgentLogs(agentId, {
-        level: logsLevel.value || undefined,
-        ...params,
+        page, perPage, level: level || undefined,
       });
-      logs.value = result.items;
-      logsMeta.value = result.meta;
+      if (request !== logsRequest) return;
+      const byId = new Map(result.items.map((log) => [log.id, log]));
+      if (page === 1) received.forEach((log) => byId.set(log.id, log));
+      logs.value = sortLogs([...byId.values()]).slice(0, result.meta.perPage);
+      result.items.forEach((log) => seenLogIds.add(log.id));
+      // The watermark covers the entire filtered snapshot, not just this page:
+      // backdated logs can have higher IDs while appearing on historical pages.
+      const newerEvents = [...received.values()]
+        .filter((log) => log.id > result.snapshotWatermark).length;
+      const total = result.meta.total + newerEvents;
+      logsMeta.value = { ...result.meta, total,
+        totalPages: Math.ceil(total / result.meta.perPage) };
+    } catch (error) {
+      if (request === logsRequest) throw error;
     } finally {
-      logsLoading.value = false;
+      if (request === logsRequest) {
+        logsLoading.value = false;
+        pendingLogs.clear();
+      }
     }
   }
 
   async function addLog(agentId: number, payload: CreateAgentLogPayload) {
     const log = await agentsApi.createAgentLog(agentId, payload);
-    logs.value.unshift(log);
+    applyLog(log);
     return log;
   }
 
@@ -201,6 +262,7 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   function setLogsLevel(level: AgentLogLevel | '') {
+    if (logsLevel.value !== level) clearLogs();
     logsLevel.value = level;
   }
 
@@ -209,6 +271,10 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   function clearLogs() {
+    ++logsRequest;
+    pendingLogs.clear();
+    seenLogIds.clear();
+    logsLoading.value = false;
     logs.value = [];
     logsMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
     logsAgentId.value = null;

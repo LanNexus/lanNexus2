@@ -126,7 +126,10 @@ function validateType(type: string): void {
  * Query a game server via GameDig. Results are cached for a short TTL
  * to avoid hammering servers from polling clients.
  */
-export async function queryGameServer(options: QueryOptions): Promise<NormalizedStatus> {
+export async function queryGameServer(
+  options: QueryOptions,
+  internal: { fresh?: boolean } = {},
+): Promise<NormalizedStatus> {
   ensureSweep();
 
   validateType(options.type);
@@ -137,7 +140,7 @@ export async function queryGameServer(options: QueryOptions): Promise<Normalized
 
   const key = cacheKey(options.type, options.host, options.port);
   const cached = cache.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (!internal.fresh && cached && cached.expiresAt > Date.now()) {
     return { ...cached.value, cached: true };
   }
 

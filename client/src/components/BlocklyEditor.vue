@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import * as Blockly from 'blockly';
 import {
   createWorkspace,
@@ -9,6 +9,7 @@ import {
   resizeWorkspace,
   createToolboxConfig,
   createBlocklyTheme,
+  setWorkspaceServerContext,
 } from '../blocky';
 import type { EditorType, ServerConfig } from '../blocky';
 
@@ -19,9 +20,11 @@ const props = withDefaults(
     modelValue?: Record<string, unknown>;
     code?: string;
     disabled?: boolean;
+    fullscreen?: boolean;
     editorType?: EditorType;
     includeGameKey?: boolean;
     serverConfigs?: ServerConfig[];
+    serverConfigFields?: { key: string }[];
     customVars?: boolean;
   }>(),
   {
@@ -29,6 +32,7 @@ const props = withDefaults(
     editorType: 'both',
     includeGameKey: false,
     serverConfigs: () => [],
+    serverConfigFields: () => [],
     customVars: true,
   },
 );
@@ -36,17 +40,16 @@ const props = withDefaults(
 const emit = defineEmits<{
   change: [code: string, state: Record<string, unknown>];
   'load-failed': [];
+  'toggle-fullscreen': [];
 }>();
 
 const workspaceDiv = ref<HTMLDivElement | null>(null);
-const isFullscreen = ref(false);
 const loadFailed = ref(false);
 let workspace: Blockly.WorkspaceSvg | null = null;
 let themeObserver: MutationObserver | undefined;
 let savedState = '';
 let lastEmittedState = '';
 let edited = false;
-let previousOverflow = '';
 let disposed = false;
 
 function getState(): Record<string, unknown> {
@@ -92,31 +95,20 @@ function onChange(event: Blockly.Events.Abstract) {
   emit('change', result.code, result.state);
 }
 
-function restoreBody() {
-  document.body.style.overflow = previousOverflow;
-  document.body.classList.remove('blockly-fullscreen-active');
-}
-
-async function toggleFullscreen() {
+watch(() => props.fullscreen, async () => {
   Blockly.hideChaff();
-  if (!isFullscreen.value) {
-    previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.body.classList.add('blockly-fullscreen-active');
-  } else {
-    restoreBody();
-  }
-  isFullscreen.value = !isFullscreen.value;
   await nextTick();
   if (workspace && !disposed) resizeWorkspace(workspace);
-}
+});
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && isFullscreen.value) {
-    event.preventDefault();
-    toggleFullscreen();
+watch(() => [props.serverConfigs, props.serverConfigFields], () => {
+  if (workspace && !disposed) {
+    setWorkspaceServerContext(workspace, {
+      serverConfigs: props.serverConfigs,
+      serverConfigFields: props.serverConfigFields,
+    });
   }
-}
+}, { deep: true });
 
 onMounted(async () => {
   await nextTick();
@@ -130,6 +122,7 @@ onMounted(async () => {
         editorType: props.editorType,
         includeGameKey: props.includeGameKey,
         serverConfigs: props.serverConfigs,
+        serverConfigFields: props.serverConfigFields,
         customVars: props.customVars,
       }),
       themeFactory: createBlocklyTheme,
@@ -154,14 +147,11 @@ onMounted(async () => {
     attributes: true,
     attributeFilter: ['data-theme', 'class'],
   });
-  document.addEventListener('keydown', onKeydown);
 });
 
 onBeforeUnmount(() => {
   disposed = true;
   themeObserver?.disconnect();
-  document.removeEventListener('keydown', onKeydown);
-  if (isFullscreen.value) restoreBody();
   if (workspace) {
     destroyWorkspace(workspace);
     workspace.dispose();
@@ -173,12 +163,11 @@ defineExpose({ getState, flush });
 </script>
 
 <template>
-  <Teleport to="body" :disabled="!isFullscreen">
     <div
-      class="blockly-editor w-full"
-      :class="isFullscreen ? 'blockly-editor-fullscreen bg-base-100 p-4' : 'relative'"
+      class="blockly-editor relative w-full"
+      :class="{ 'flex min-h-0 flex-1 flex-col': fullscreen }"
     >
-      <div class="flex items-center justify-between pb-2">
+      <div class="flex shrink-0 items-center justify-between pb-2">
         <span v-if="loadFailed" class="text-error text-sm" role="alert">
           The saved workspace could not be loaded. The original script has been preserved.
         </span>
@@ -186,31 +175,21 @@ defineExpose({ getState, flush });
         <button
           type="button"
           class="btn btn-outline btn-sm"
-          :aria-pressed="isFullscreen"
-          @click="toggleFullscreen"
+          :aria-pressed="fullscreen"
+          @click="emit('toggle-fullscreen')"
         >
-          {{ isFullscreen ? 'Exit Fullscreen' : 'Fullscreen' }}
+          {{ fullscreen ? 'Exit Fullscreen' : 'Fullscreen' }}
         </button>
       </div>
       <div
         ref="workspaceDiv"
         class="blockly-workspace w-full"
-        :class="{ 'opacity-50 pointer-events-none': disabled }"
-        :style="{ height: isFullscreen ? 'calc(100dvh - 6rem)' : '320px' }"
+        :class="[fullscreen ? 'min-h-0 flex-1' : 'h-[320px]', { 'opacity-50 pointer-events-none': disabled }]"
       />
     </div>
-  </Teleport>
 </template>
 
 <style>
-.blockly-editor-fullscreen {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: flex;
-  flex-direction: column;
-}
-
 .blockly-fullscreen-active .blocklyWidgetDiv,
 .blockly-fullscreen-active .blocklyDropDownDiv,
 .blockly-fullscreen-active .blocklyTooltipDiv {

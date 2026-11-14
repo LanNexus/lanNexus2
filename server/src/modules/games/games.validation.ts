@@ -14,11 +14,11 @@ const archiveUrlSchema = z.string().regex(/^\/uploads\/games\/archives\/[a-zA-Z0
 export const createGameSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(5000).optional(),
-  icon: imageUrlSchema.optional(),
-  logo: imageUrlSchema.optional(),
-  headerImage: imageUrlSchema.optional(),
-  imageCard: imageUrlSchema.optional(),
-  heroImage: imageUrlSchema.optional(),
+  icon: imageUrlSchema.nullable().optional(),
+  logo: imageUrlSchema.nullable().optional(),
+  headerImage: imageUrlSchema.nullable().optional(),
+  imageCard: imageUrlSchema.nullable().optional(),
+  heroImage: imageUrlSchema.nullable().optional(),
   type: z.string().min(1).max(50),
   status: z.string().min(1).max(50).optional(),
   needsKey: z.boolean().optional(),
@@ -46,7 +46,7 @@ export const createGameSchema = z.object({
   stopBlockly: z.record(z.unknown()).optional(),
   queryBlockly: z.record(z.unknown()).optional(),
   // Archive (zip file path, e.g. /uploads/games/archives/abc.zip)
-  archive: archiveUrlSchema.optional(),
+  archive: archiveUrlSchema.nullable().optional(),
 });
 
 export const updateGameSchema = createGameSchema.partial();

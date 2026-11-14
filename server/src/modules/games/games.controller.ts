@@ -6,7 +6,7 @@ import { like } from '../../shared/utils/like';
 import crypto from 'node:crypto';
 import { NotFoundError, ConflictError, BadRequestError } from '../../shared/errors';
 import fs from 'node:fs';
-import { archiveUrlToPath, serverArchiveUrlToPath, serverConfigUrlToPath } from '../../middleware/upload';
+import { cleanupUnusedUploads, GAME_FILE_FIELDS } from '@/shared/utils/upload-cleanup';
 import { GameResource } from './games.resource';
 import { assertGameVisible, gameVisibilityCondition } from '@/modules/games/games.access';
 import { parsePagination } from '../../shared/utils/pagination';
@@ -199,15 +199,6 @@ export async function updateGame(req: Request) {
   const [existing] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Game not found');
 
-  // Clean up old archive file if it is being replaced or removed. An omitted
-  // archive field must not delete the file the row still points at.
-  if (existing.archive && input.archive !== undefined && existing.archive !== input.archive) {
-    const filePath = archiveUrlToPath(existing.archive);
-    if (filePath) {
-      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
-    }
-  }
-
   const { name: inputName, ...rest } = input;
   const updates: Partial<typeof games.$inferInsert> = { ...rest };
   if (inputName !== undefined) updates.name = inputName;
@@ -247,6 +238,10 @@ export async function updateGame(req: Request) {
       ));
   }
 
+  cleanupUnusedUploads(GAME_FILE_FIELDS
+    .filter((field) => input[field] !== undefined && input[field] !== existing[field])
+    .map((field) => existing[field]));
+
   // Push the propagated server changes to connected clients.
   if (
     (updates.name && updates.name !== existing.name) ||
@@ -281,26 +276,11 @@ export async function deleteGame(req: Request) {
   await db.delete(games).where(eq(games.id, id));
   broadcast({ type: 'game:deleted', payload: { id } });
 
-  // Clean up files from disk after the rows are gone.
-  if (existing.archive) {
-    const filePath = archiveUrlToPath(existing.archive);
-    if (filePath) {
-      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
-    }
-  }
-  for (const server of gameServers) {
-    if (!server.archive) continue;
-    const filePath = serverArchiveUrlToPath(server.archive);
-    if (filePath) {
-      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
-    }
-  }
-  for (const config of configRows) {
-    const filePath = serverConfigUrlToPath(config.url);
-    if (filePath) {
-      try { fs.unlinkSync(filePath); } catch { /* ignore ENOENT */ }
-    }
-  }
+  cleanupUnusedUploads([
+    ...GAME_FILE_FIELDS.map((field) => existing[field]),
+    ...gameServers.map((server) => server.archive),
+    ...configRows.map((config) => config.url),
+  ]);
 }
 
 // ── Game finder integration ────────────────────────────────────────────────

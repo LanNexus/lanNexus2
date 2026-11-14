@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, uniqueIndex, index } from 'drizzle-orm/sqlite-core';
 import { games } from './games';
 import { agents } from './agents';
+import type { ServerConfigField } from '@/modules/servers/servers.config';
 
 /**
  * A game server instance: a game linked to an agent (a host machine) plus the
@@ -27,6 +28,7 @@ export const servers = sqliteTable('servers', {
   serverPort: integer('server_port'),
   maxPlayers: integer('max_players'),
   serverConfig: text('server_config', { mode: 'json' }).$type<Record<string, unknown>>(),
+  serverConfigFields: text('server_config_fields', { mode: 'json' }).$type<ServerConfigField[]>(),
   status: text('status').notNull().default('stopped'),
   installStatus: text('install_status').notNull().default('idle'),
   isInstalled: integer('is_installed', { mode: 'boolean' }).notNull().default(false),

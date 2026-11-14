@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'bun:test';
+import type { ServerConfigField } from './servers.config';
 import {
   createServerSchema,
   updateServerSchema,
@@ -12,6 +13,40 @@ import {
 } from './servers.validation';
 
 const minimalServer = { name: 'Test Server', gameId: 'game-1' };
+
+describe('server configuration payloads', () => {
+  it('accepts definitions-only changes without inventing or clearing runtime values', () => {
+    const definitions: (ServerConfigField[] | null)[] = [null, [], [{ key: 'port', type: 'number' }]];
+    for (const serverConfigFields of definitions) {
+      const result = updateServerSchema.parse({ serverConfigFields });
+      expect(result.serverConfigFields).toEqual(serverConfigFields);
+      expect(Object.hasOwn(result, 'serverConfig')).toBe(false);
+      const created = createServerSchema.parse({ ...minimalServer, serverConfigFields });
+      expect(created.serverConfigFields).toEqual(serverConfigFields);
+      expect(Object.hasOwn(created, 'serverConfig')).toBe(false);
+    }
+  });
+
+  it('retains exact prototype-like runtime keys through request validation', () => {
+    const serverConfig = JSON.parse('{"__proto__":null,"constructor":false,"toString":0,"empty":""}');
+    const parsed = updateServerSchema.parse({ serverConfig });
+    expect(parsed.serverConfig).toEqual(serverConfig);
+    expect(Object.hasOwn(parsed.serverConfig!, '__proto__')).toBe(true);
+  });
+
+  it('rejects invalid definitions and non-JSON runtime values for both create and update', () => {
+    for (const input of [
+      { serverConfigFields: [{ key: '', type: 'text' }] },
+      { serverConfigFields: [{ key: 'a', type: 'text' }, { key: 'a', type: 'json' }] },
+      { serverConfigFields: [{ key: 'a', type: 'invalid' }] },
+      { serverConfig: { nested: [Infinity] } },
+      { serverConfig: { missing: undefined } },
+    ]) {
+      expect(createServerSchema.safeParse({ ...minimalServer, ...input }).success).toBe(false);
+      expect(updateServerSchema.safeParse(input).success).toBe(false);
+    }
+  });
+});
 
 describe('createServerSchema', () => {
   it('accepts a minimal payload with only name and gameId', () => {

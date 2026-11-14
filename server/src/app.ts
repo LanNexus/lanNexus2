@@ -6,7 +6,6 @@ import path from 'node:path';
 import { APP_ROOT, env } from './config';
 import { requestLogger } from './middleware/request-logger';
 import { errorHandler } from './middleware/error';
-import { gameArchiveAccess } from '@/middleware/game-archive-access';
 import { authRouter } from './modules/auth/auth.routes';
 import { desktopAuthRouter } from '@/modules/auth/desktop.routes';
 import { keysRouter } from './modules/keys/keys.routes';
@@ -64,8 +63,6 @@ export function createApp() {
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
   });
-
-  app.use('/uploads', gameArchiveAccess);
 
   // Static file serving for uploads. The archive-specific mount must come
   // first: Express uses the first matching handler, so mounting the generic

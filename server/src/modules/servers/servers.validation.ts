@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { hostSchema, queryTuning } from '../query/query.validation';
 
 export const SERVER_STATUSES = ['stopped', 'starting', 'running', 'stopping'] as const;
@@ -34,7 +35,8 @@ export const createServerSchema = z.object({
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
   serverPort: z.coerce.number().int().min(1).max(65535).optional(),
   maxPlayers: z.coerce.number().int().positive().optional(),
-  serverConfig: z.record(z.unknown()).optional(),
+  serverConfig: serverConfigSchema.nullable().optional(),
+  serverConfigFields: serverConfigFieldsSchema.nullable().optional(),
   status: z.enum(SERVER_STATUSES).optional(),
   installStatus: z.enum(SERVER_INSTALL_STATUSES).optional(),
   isInstalled: z.boolean().optional(),

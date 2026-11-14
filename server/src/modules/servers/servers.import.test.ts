@@ -17,6 +17,7 @@ import {
   serverConfigUrlToPath,
 } from '../../middleware/upload';
 import { BadRequestError } from '../../shared/errors';
+import type { ServerConfigField } from './servers.config';
 
 // importServerFromPath writes rows through the db singleton. Swap it for an
 // isolated in-memory database (real schema, real migrations) so the import can
@@ -28,7 +29,7 @@ migrate(db, { migrationsFolder: path.join(import.meta.dir, '../../db/migrations'
 
 mock.module('../../db/client', () => ({ db }));
 
-const { importServer, importServerFromPath } = await import('./servers.export');
+const { exportServer, importServer, importServerFromPath } = await import('./servers.export');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-import-test-'));
 const GAME_ID = '95426a01-2fae-42ae-b76a-98c40f81fa67';
@@ -90,6 +91,47 @@ describe('importServerFromPath', () => {
   afterAll(() => {
     sqlite.close();
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+  });
+
+  it.each<{ fields: ServerConfigField[] | null }>([
+    { fields: null }, { fields: [] }, { fields: [{ key: 'port', type: 'number' }] },
+  ])(
+    'round trips definitions %p independently of legacy runtime values through export and import', async ({ fields }) => {
+      const values = JSON.parse('{"port":"legacy mismatch","enabled":false,"zero":0,"empty":"","nil":null,"__proto__":{"own":true}}');
+      const [original] = await db.insert(servers).values({
+        name: 'Config round trip', gameId: GAME_ID, serverConfig: values, serverConfigFields: fields,
+      }).returning();
+      const { buffer } = exportServer(original!, { id: GAME_ID, name: 'Test Game' }, []);
+      const manifest = JSON.parse(new AdmZip(buffer).getEntry('game-server.json')!.getData().toString());
+      expect(manifest.serverConfigFields).toEqual(fields);
+      expect(manifest.serverConfig).toEqual(values);
+      const zipPath = path.join(TMP_ROOT, 'config-round-trip.zip');
+      await Bun.write(zipPath, buffer);
+      const imported = await importServerFromPath(zipPath);
+      expect(imported.id).not.toBe(original!.id);
+      expect(imported.serverConfigFields).toEqual(fields);
+      expect(imported.serverConfig).toEqual(values);
+      expect(Object.hasOwn(imported.serverConfig!, '__proto__')).toBe(true);
+    },
+  );
+
+  it('imports legacy manifests without definitions as null rather than explicit empty definitions', async () => {
+    const zipPath = writeZip('legacy-config.zip', {
+      'game-server.json': JSON.stringify({ name: 'Legacy config', gameId: GAME_ID, serverConfig: { port: 42 } }),
+    });
+    const imported = await importServerFromPath(zipPath);
+    expect(imported.serverConfigFields).toBeNull();
+    expect(imported.serverConfig).toEqual({ port: 42 });
+  });
+
+  it('rejects invalid definitions before creating any server rows', async () => {
+    const zipPath = writeZip('invalid-fields.zip', {
+      'game-server.json': JSON.stringify({ name: 'Invalid config', gameId: GAME_ID, serverConfigFields: [
+        { key: 'port', type: 'number' }, { key: 'port', type: 'text' },
+      ] }),
+    });
+    await expect(importServerFromPath(zipPath)).rejects.toBeInstanceOf(BadRequestError);
+    expect(await db.select().from(servers)).toHaveLength(0);
   });
 
   it('records provenance and imports unassigned with agentIdMode ignore', async () => {

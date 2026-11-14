@@ -27,6 +27,7 @@ export class ServerResource extends Resource<ServerWithRelations> {
       serverPort: this.data.serverPort,
       maxPlayers: this.data.maxPlayers,
       serverConfig: this.data.serverConfig,
+      serverConfigFields: this.data.serverConfigFields ?? null,
       status: this.data.status,
       installStatus: this.data.installStatus,
       isInstalled: this.data.isInstalled,

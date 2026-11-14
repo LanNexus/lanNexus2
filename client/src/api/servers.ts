@@ -3,6 +3,11 @@ import type { PaginationMeta } from './games';
 
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
 export type ServerInstallStatus = 'idle' | 'installing' | 'failed';
+export type ServerConfigValueType = 'text' | 'number' | 'boolean' | 'json';
+export interface ServerConfigField {
+  key: string;
+  type: ServerConfigValueType;
+}
 
 export interface Server {
   id: number;
@@ -22,6 +27,7 @@ export interface Server {
   serverPort: number | null;
   maxPlayers: number | null;
   serverConfig: Record<string, unknown> | null;
+  serverConfigFields: ServerConfigField[] | null;
   status: ServerStatus;
   installStatus: ServerInstallStatus;
   isInstalled: boolean;
@@ -104,6 +110,7 @@ export interface CreateServerPayload {
   serverPort?: number;
   maxPlayers?: number;
   serverConfig?: Record<string, unknown>;
+  serverConfigFields?: ServerConfigField[] | null;
   status?: ServerStatus;
   installStatus?: ServerInstallStatus;
   isInstalled?: boolean;

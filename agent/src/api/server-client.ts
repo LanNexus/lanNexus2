@@ -11,7 +11,9 @@ import {
   type AgentState,
   type LogLevel,
 } from '../config';
-import type { AgentLogger } from '../logger';
+import type { AgentLogger, LogEntry } from '../logger';
+import { LogOutbox } from '../core/log-outbox';
+import { LIFECYCLE_CAPABILITY, MAX_COMMAND_BYTES, lifecycleCommandSchema, type LifecycleCommandHandler, type LifecycleAckResult } from './lifecycle-protocol';
 
 const MAX_OUTBOUND_QUEUE = 500;
 const RECONNECT_BASE_MS = 1_000;
@@ -64,6 +66,7 @@ export interface AgentInfo {
   version: string;
   ip: string;
   apiPort: number;
+  capabilities: string[];
 }
 
 export interface RegistrationResult {
@@ -86,16 +89,36 @@ export class ServerClient {
   private reconnectAttempts = 0;
   private closedByUser = false;
   private readonly outboundQueue: string[] = [];
+  private readonly logOutbox: LogOutbox;
+  private logTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly logSentAt = new Map<string, number>();
+  private lifecycleHandler: LifecycleCommandHandler | null = null;
+  private helloSocket: WebSocket | null = null;
+  private activeCommands = 0;
 
   constructor(config: AgentConfig, logger: AgentLogger, state: AgentState) {
     this.config = config;
     this.logger = logger;
     this.state = state;
     this.wsUrl = wsUrlFromBase(config.server);
+    this.logOutbox = new LogOutbox(config.dataDir, config.server);
+    this.logTimer = setInterval(() => this.pumpLogs(), 250);
+    this.logTimer.unref();
   }
 
   get agentId(): number | null {
     return this.state.agentId;
+  }
+
+  /** Handler must durably persist and enqueue before acknowledging acceptance. */
+  setLifecycleCommandHandler(handler: LifecycleCommandHandler | null): void {
+    this.lifecycleHandler = handler;
+    if (this.socket?.readyState === WebSocket.OPEN) this.sendInfo();
+  }
+
+  private lifecycleEnabled(): boolean {
+    return backendReady() && this.lifecycleHandler !== null &&
+      (new URL(this.config.server).protocol === 'https:' || this.config.allowInsecureExecution === true);
   }
 
   get token(): string | null {
@@ -179,8 +202,10 @@ export class ServerClient {
 
     const socket = new WebSocket(this.wsUrl, {
       headers: { authorization: `Bearer ${this.state.token}` },
+      maxPayload: MAX_COMMAND_BYTES,
     });
     this.socket = socket;
+    this.helloSocket = null;
 
     socket.on('open', () => {
       if (this.socket !== socket) return;
@@ -191,7 +216,7 @@ export class ServerClient {
     });
 
     socket.on('message', (data) => {
-      this.handleMessage(data);
+      if (this.socket === socket && !this.closedByUser) this.handleMessage(data, socket);
     });
 
     socket.on('close', (code) => {
@@ -233,8 +258,39 @@ export class ServerClient {
     this.send('agent:hello', this.collectInfo());
   }
 
-  log(level: LogLevel, message: string): void {
-    this.send('agent:log', { level, message, timestamp: new Date().toISOString() });
+  log(level: LogLevel, message: string, timestamp = new Date().toISOString()): void {
+    if (this.closedByUser) return;
+    this.logOutbox.append(level, message, timestamp);
+  }
+
+  /** Forward the rendered context (including Error stacks) and original time. */
+  logEntry(entry: LogEntry): void {
+    const prefix = `${entry.timestamp} [${entry.level.toUpperCase()}] `;
+    this.log(entry.level, entry.line.startsWith(prefix) ? entry.line.slice(prefix.length) : entry.line, entry.timestamp);
+  }
+
+  /** Best effort delivery before close(); timeout leaves unacked events on disk. */
+  async drainLogs(timeoutMs = 5_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!this.closedByUser && this.logOutbox.count > 0 && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    return !this.closedByUser && this.logOutbox.count === 0;
+  }
+
+  private pumpLogs(): void {
+    const socket = this.socket;
+    if (this.closedByUser || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 64 * 1024) return;
+    try {
+      const pending = this.logOutbox.peek(100);
+      const retained = new Set(pending.map(event => event.eventId));
+      for (const id of this.logSentAt.keys()) if (!retained.has(id)) this.logSentAt.delete(id);
+      const event = pending.find(item => Date.now() - (this.logSentAt.get(item.eventId) ?? 0) >= 15_000);
+      if (!event) return;
+      // Four events/second including retries stays below the server's 100/10s.
+      socket.send(JSON.stringify({ type: 'agent:log', payload: event }));
+      this.logSentAt.set(event.eventId, Date.now());
+    } catch { /* Keep unacknowledged events for a later tick/restart. */ }
   }
 
   async reportInstallStatus(serverId: number, payload: Record<string, unknown>): Promise<void> {
@@ -251,7 +307,11 @@ export class ServerClient {
 
   /** Clear timers and close the socket. Safe to call more than once. */
   close(): void {
+    if (this.closedByUser) return;
     this.closedByUser = true;
+    if (this.logTimer !== null) clearInterval(this.logTimer);
+    this.logTimer = null;
+    this.logOutbox.close();
 
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
@@ -279,12 +339,13 @@ export class ServerClient {
       version: VERSION,
       ip: this.config.ip,
       apiPort: this.config.port,
+      capabilities: this.lifecycleEnabled() ? [LIFECYCLE_CAPABILITY] : [],
     };
   }
 
-  private handleMessage(data: unknown): void {
+  private handleMessage(data: unknown, socket: WebSocket): void {
     const text = rawDataToString(data);
-    if (text === null) {
+    if (text === null || Buffer.byteLength(text) > MAX_COMMAND_BYTES) {
       this.logger.warn('Received an unsupported WebSocket message');
       return;
     }
@@ -304,19 +365,67 @@ export class ServerClient {
     }
 
     const { type, payload } = message.data;
+    if (type === 'agent:command') {
+      if (this.helloSocket === socket) void this.handleLifecycleCommand(socket, payload);
+      return;
+    }
+    if (type === 'agent:log:ack') {
+      const ack = z.object({ eventId: z.string().uuid() }).safeParse(payload);
+      if (ack.success && !this.closedByUser) {
+        try {
+          this.logOutbox.acknowledge(ack.data.eventId);
+          this.logSentAt.delete(ack.data.eventId);
+        } catch { /* Retry if local acknowledgment could not be persisted. */ }
+      }
+      return;
+    }
     if (type === 'agent:hello') {
       const hello = agentHelloPayloadSchema.safeParse(payload);
-      if (!hello.success) {
+      if (!hello.success || hello.data.agentId <= 0 || hello.data.agentId !== this.state.agentId) {
         this.logger.warn('Received an invalid agent:hello message');
         return;
       }
       this.state.agentId = hello.data.agentId;
+      this.helloSocket = socket;
       saveState(this.config.dataDir, this.state);
       this.logger.info(`Server acknowledged agent ${hello.data.agentId}`);
       return;
     }
 
     this.logger.debug(`Received WebSocket message: ${type}`);
+  }
+
+  private async handleLifecycleCommand(socket: WebSocket, payload: unknown): Promise<void> {
+    const parsed = lifecycleCommandSchema.safeParse(payload);
+    if (!parsed.success) return;
+    const command = parsed.data;
+    if (command.agentId !== this.state.agentId || this.socket !== socket || this.helloSocket !== socket) return;
+    let result: LifecycleAckResult;
+    if (!this.lifecycleEnabled() || !this.lifecycleHandler) {
+      result = { accepted: false, code: 'EXECUTION_DISABLED' };
+    } else if (command.expiresAt <= Date.now() || command.issuedAt > Date.now() + 5000) {
+      result = { accepted: false, code: 'COMMAND_EXPIRED' };
+    } else if (this.activeCommands >= 32) {
+      result = { accepted: false, code: 'BUSY' };
+    } else {
+      this.activeCommands++;
+      try {
+        result = await this.lifecycleHandler(command);
+      } catch {
+        // Persistence may have succeeded before a handler failure: no false rejection.
+        return;
+      } finally { this.activeCommands--; }
+    }
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN || this.closedByUser) return;
+    // Never enqueue an acknowledgment onto a replacement connection or log outbox.
+    try {
+      socket.send(JSON.stringify({ type: 'agent:command:ack', payload: {
+        version: 1, commandId: command.commandId, agentId: command.agentId,
+        accepted: result.accepted === true,
+        ...(result.code === undefined ? {} : { code: result.code.slice(0, 100) }),
+        ...(result.message === undefined ? {} : { message: result.message.slice(0, 1000) }),
+      } }));
+    } catch { /* A lost acknowledgment is deliberately ambiguous. */ }
   }
 
   private enqueue(message: string): void {
@@ -420,3 +529,4 @@ function rawDataToString(data: unknown): string | null {
   }
   return null;
 }
+import { backendReady } from '../core/platform';

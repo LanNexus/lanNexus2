@@ -107,6 +107,35 @@ bun run dev -- --server http://localhost:3000 --name "Living Room PC"
 
 The agent registers itself with the API, streams logs and host info over a WebSocket, and serves the lifecycle HTTP API the central server calls for game-server installs and start/stop triggers. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. See `agent/README.md` for details.
 
+## Server configuration
+
+Each game server's **Edit** page defines setting names and types: **Text**,
+**Number**, **Boolean**, or **JSON**. Enter and save their values on that server's
+**View/detail** page. JSON supports nested objects, arrays, and `null`.
+
+The API stores definitions in optional, nullable `serverConfigFields`, an array
+of `{ key, type }` objects with type `text`, `number`, `boolean`, or `json`.
+`null` uses legacy inference from existing values; `[]` defines no fields.
+Runtime values remain in the `serverConfig` object. Editing definitions never
+deletes existing values: removed or renamed fields retain their old values,
+and saving values preserves undeclared settings.
+
+Use **Config Files** on the server's **Edit** page to upload, list, or delete
+downloadable files. Create a new server first, then edit it to upload files.
+Uploads and deletions take effect immediately, independently of **Save Changes**;
+canceling the form does not undo them. Uploaded files are available in the
+Blockly **Download Config** block. Files are separate from setting definitions
+on Edit and setting values on the detail page.
+
+The Blockly **get [key]** expression (`get_config_value`) reads a saved setting
+through `getConfigValue(key)` at runtime, without embedding its value in generated
+JavaScript. Newly dispatched commands use the latest saved `serverConfig`;
+already accepted commands retain their snapshot. **Deploy the updated agent
+before using scripts with this block.** See [runtime behavior](agent/LIFECYCLE.md#configuration-values).
+
+Neither settings nor config files are secret storage: values are exposed by the
+existing public server API, and uploaded files are public at their upload URLs.
+
 ## Database
 
 The API uses SQLite through Bun's built-in `bun:sqlite` driver — a single file, no server to run. It defaults to `server/data/lannexus2.db`; set `DATABASE_PATH` in `server/.env` to change it (relative paths resolve against `server/`; `:memory:` is supported).

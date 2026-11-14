@@ -9,6 +9,7 @@ import type { ServerDetail, ServerConfig } from '../api/servers';
 import { formatBytes } from '../utils/format';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
+import ServerConfiguration from '../components/ServerConfiguration.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -297,6 +298,29 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <!-- The linked game summary omits GameDig configuration, so null is unknown, not disabled. -->
+        <p v-if="server.status === 'starting'" class="text-sm opacity-70 mb-4" role="status">
+          <template v-if="server.gamedigType">
+            Waiting for a game-server query response. A startup timeout requests a stop.
+          </template>
+          <template v-else>
+            For GameDig-enabled servers, Starting waits for a game-server query response;
+            a startup timeout requests a stop.
+          </template>
+        </p>
+        <p v-else-if="server.status === 'running'" class="text-sm opacity-70 mb-4" role="status">
+          <template v-if="server.gamedigType">
+            Running was confirmed by a game-server query response.
+          </template>
+          <template v-else>
+            For GameDig-enabled servers, Running follows a successful query response.
+            Without GameDig, Running only means the process is alive; readiness is unverified.
+          </template>
+        </p>
+        <p v-else-if="server.status === 'stopping'" class="text-sm opacity-70 mb-4" role="status">
+          Stop requested. Waiting for the agent to confirm the process has stopped.
+        </p>
+
         <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2">
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">Game</dt>
@@ -417,6 +441,8 @@ onUnmounted(() => {
           The agent reports status back over the agent API.
         </span>
       </div>
+
+      <ServerConfiguration v-if="auth.user?.role === 'admin'" :key="server.id" :server="server" />
 
       <!-- Archive -->
       <div class="card bg-base-100 shadow-md mb-6">
@@ -558,8 +584,8 @@ onUnmounted(() => {
         <div class="card-body">
           <h2 class="card-title">Run Scripts</h2>
           <p class="text-sm opacity-60">
-            Lifecycle scripts executed by the agent. Scripts left unset fall back to the game
-            defaults.
+            Server scripts only; game client scripts are not inherited. Unset scripts use the
+            agent's built-in operation defaults.
           </p>
 
           <div class="space-y-3 mt-2">
@@ -573,7 +599,7 @@ onUnmounted(() => {
               >
                 <span class="text-sm font-medium">{{ tab.label }}</span>
                 <span v-if="server[tab.key]" class="text-xs opacity-50">{{ tab.key }}.js</span>
-                <span v-else class="text-xs opacity-50">Uses game default</span>
+                <span v-else class="text-xs opacity-50">Uses built-in agent default</span>
               </div>
               <pre
                 v-if="server[tab.key]"

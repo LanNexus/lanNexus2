@@ -18,22 +18,21 @@ export interface ResolvedServerScripts {
 }
 
 /**
- * Resolve the scripts for a server: a per-server override wins, otherwise the
- * linked game's script is used. This mirrors the AgentGame accessors in the
- * Laravel reference (instance script -> game default -> null).
+ * Dedicated-server scripts and workspaces never inherit game/client scripts.
+ * Missing values remain null so the agent can use its operation defaults.
  */
-export function resolveScripts(server: Server, game: Game | undefined): ResolvedServerScripts {
+export function resolveScripts(server: Server): ResolvedServerScripts {
   return {
-    install: server.install ?? game?.install ?? null,
-    uninstall: server.uninstall ?? game?.uninstall ?? null,
-    play: server.play ?? game?.play ?? null,
-    stop: server.stop ?? game?.stop ?? null,
-    query: server.query ?? game?.query ?? null,
-    installBlockly: server.installBlockly ?? game?.installBlockly ?? null,
-    uninstallBlockly: server.uninstallBlockly ?? game?.uninstallBlockly ?? null,
-    playBlockly: server.playBlockly ?? game?.playBlockly ?? null,
-    stopBlockly: server.stopBlockly ?? game?.stopBlockly ?? null,
-    queryBlockly: server.queryBlockly ?? game?.queryBlockly ?? null,
+    install: server.install ?? null,
+    uninstall: server.uninstall ?? null,
+    play: server.play ?? null,
+    stop: server.stop ?? null,
+    query: server.query ?? null,
+    installBlockly: server.installBlockly ?? null,
+    uninstallBlockly: server.uninstallBlockly ?? null,
+    playBlockly: server.playBlockly ?? null,
+    stopBlockly: server.stopBlockly ?? null,
+    queryBlockly: server.queryBlockly ?? null,
   };
 }
 

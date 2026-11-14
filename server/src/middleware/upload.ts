@@ -171,11 +171,19 @@ export const UPLOAD_SERVER_ARCHIVE_BASE_URL = '/uploads/servers/archives';
 /** The public URL path for an uploaded server config file. */
 export const UPLOAD_SERVER_CONFIG_BASE_URL = '/uploads/servers/configs';
 
+/** Resolve only a bare local image URL with an allowed filename and extension. */
+export function imageUrlToPath(url: string): string | null {
+  if (!url.startsWith(UPLOAD_BASE_URL + '/')) return null;
+  const filename = url.slice(UPLOAD_BASE_URL.length + 1);
+  if (!/^[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp|gif)(?![\s\S])/i.test(filename)) return null;
+  return path.join(UPLOAD_DIR, filename);
+}
+
 /** Resolve filesystem path from a stored game archive URL. */
 export function archiveUrlToPath(url: string): string | null {
   if (!url.startsWith(UPLOAD_ARCHIVE_BASE_URL + '/')) return null;
   const filename = url.slice(UPLOAD_ARCHIVE_BASE_URL.length + 1);
-  if (!/^[a-zA-Z0-9_-]+\.zip$/.test(filename)) return null;
+  if (!/^[a-zA-Z0-9_-]+\.zip(?![\s\S])/.test(filename)) return null;
   return path.join(ARCHIVE_UPLOAD_DIR, filename);
 }
 
@@ -183,7 +191,7 @@ export function archiveUrlToPath(url: string): string | null {
 export function serverArchiveUrlToPath(url: string): string | null {
   if (!url.startsWith(UPLOAD_SERVER_ARCHIVE_BASE_URL + '/')) return null;
   const filename = url.slice(UPLOAD_SERVER_ARCHIVE_BASE_URL.length + 1);
-  if (!/^[a-zA-Z0-9_-]+\.zip$/.test(filename)) return null;
+  if (!/^[a-zA-Z0-9_-]+\.zip(?![\s\S])/.test(filename)) return null;
   return path.join(SERVER_ARCHIVE_UPLOAD_DIR, filename);
 }
 
@@ -192,6 +200,6 @@ export function serverConfigUrlToPath(url: string): string | null {
   if (!url.startsWith(UPLOAD_SERVER_CONFIG_BASE_URL + '/')) return null;
   const filename = url.slice(UPLOAD_SERVER_CONFIG_BASE_URL.length + 1);
   // Reject dot segments and anything that is not a UUID-ish name + extension.
-  if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9]+)?$/.test(filename)) return null;
+  if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9]+)?(?![\s\S])/.test(filename)) return null;
   return path.join(SERVER_CONFIG_UPLOAD_DIR, filename);
 }

@@ -9,9 +9,9 @@ import { BadRequestError, ConflictError, NotFoundError } from '../../shared/erro
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { like } from '../../shared/utils/like';
 import { broadcast } from '../../ws';
+import { cleanupUnusedUploads } from '@/shared/utils/upload-cleanup';
+import { resolveServerConfigFields, validateServerConfigValues } from '@/modules/servers/servers.config';
 import {
-  serverArchiveUrlToPath,
-  serverConfigUrlToPath,
   UPLOAD_SERVER_ARCHIVE_BASE_URL,
   UPLOAD_SERVER_CONFIG_BASE_URL,
 } from '../../middleware/upload';
@@ -54,7 +54,11 @@ function assertZipFile(path: string): void {
 /** Remove a file, ignoring a missing path. */
 function unlinkQuiet(path: string | null): void {
   if (!path) return;
-  try { fs.unlinkSync(path); } catch { /* ignore ENOENT */ }
+  try { fs.unlinkSync(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn(`Failed to remove upload: ${path}`, error);
+    }
+  }
 }
 
 
@@ -132,6 +136,7 @@ export async function getServer(req: Request) {
 
 export async function createServer(req: Request) {
   const input = req.body as CreateServerInput;
+  validateServerConfigValues(input.serverConfig, resolveServerConfigFields(input.serverConfigFields, input.serverConfig));
 
   const [game] = await db.select().from(games).where(eq(games.id, input.gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
@@ -168,6 +173,7 @@ export async function createServer(req: Request) {
         serverPort: input.serverPort ?? null,
         maxPlayers: input.maxPlayers ?? null,
         serverConfig: input.serverConfig ?? null,
+        serverConfigFields: input.serverConfigFields ?? null,
         status: input.status ?? 'stopped',
         installStatus: input.installStatus ?? 'idle',
         isInstalled: input.isInstalled ?? false,
@@ -206,6 +212,14 @@ export async function updateServer(req: Request) {
   if (!existing) throw new NotFoundError('Server not found');
 
   const nextGameId = input.gameId ?? existing.gameId;
+  if (input.serverConfig !== undefined) {
+    const fields = input.serverConfigFields !== undefined ? input.serverConfigFields : existing.serverConfigFields;
+    validateServerConfigValues(
+      input.serverConfig,
+      resolveServerConfigFields(fields, existing.serverConfig),
+      existing.serverConfig,
+    );
+  }
   const nextAgentId = input.agentId !== undefined ? input.agentId : existing.agentId;
 
   const [game] = await db.select().from(games).where(eq(games.id, nextGameId)).limit(1);
@@ -258,7 +272,7 @@ export async function updateServer(req: Request) {
 
   // Clean up the old archive only after the row no longer references it.
   if (input.archive !== undefined && existing.archive && existing.archive !== input.archive) {
-    unlinkQuiet(serverArchiveUrlToPath(existing.archive));
+    cleanupUnusedUploads([existing.archive]);
   }
 
   const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
@@ -279,10 +293,7 @@ export async function deleteServer(req: Request) {
   await db.delete(servers).where(eq(servers.id, id));
   broadcast({ type: 'server:deleted', payload: { id } });
 
-  if (archive) unlinkQuiet(serverArchiveUrlToPath(archive));
-  for (const config of configs) {
-    unlinkQuiet(serverConfigUrlToPath(config.url));
-  }
+  cleanupUnusedUploads([archive, ...configs.map((config) => config.url)]);
 }
 
 export async function uploadServerArchive(req: Request, res: Response) {
@@ -316,7 +327,7 @@ export async function uploadServerArchive(req: Request, res: Response) {
 
   // Now the row points at the new file; drop the previous one.
   if (existing.archive && existing.archive !== url) {
-    unlinkQuiet(serverArchiveUrlToPath(existing.archive));
+    cleanupUnusedUploads([existing.archive]);
   }
 
   const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
@@ -334,7 +345,7 @@ export async function removeServerArchive(req: Request, res: Response) {
   await db.update(servers).set({ archive: null, archiveChecksum: null }).where(eq(servers.id, id));
 
   if (existing.archive) {
-    unlinkQuiet(serverArchiveUrlToPath(existing.archive));
+    cleanupUnusedUploads([existing.archive]);
   }
 
   const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
@@ -403,8 +414,8 @@ export async function deleteServerConfig(req: Request) {
     .limit(1);
   if (!config) throw new NotFoundError('Config not found');
 
-  unlinkQuiet(serverConfigUrlToPath(config.url));
   await db.delete(serverConfigs).where(eq(serverConfigs.id, configId));
+  cleanupUnusedUploads([config.url]);
 }
 
 export async function getServerLiveStatus(req: Request) {

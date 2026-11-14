@@ -27,6 +27,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     serverPort: null,
     maxPlayers: null,
     serverConfig: null,
+    serverConfigFields: null,
     status: 'stopped',
     installStatus: 'idle',
     isInstalled: false,
@@ -89,21 +90,8 @@ function makeGame(overrides: Partial<Game> = {}): Game {
   };
 }
 
-const gameScriptDefaults = {
-  install: 'game-install',
-  uninstall: 'game-uninstall',
-  play: 'game-play',
-  stop: 'game-stop',
-  query: 'game-query',
-  installBlockly: { source: 'game' },
-  uninstallBlockly: { source: 'game' },
-  playBlockly: { source: 'game' },
-  stopBlockly: { source: 'game' },
-  queryBlockly: { source: 'game' },
-} as const;
-
 describe('resolveScripts', () => {
-  it('prefers the server override over the game default for every script field', () => {
+  it('preserves the dedicated server script and workspace for every operation', () => {
     const server = makeServer({
       install: 'server-install',
       uninstall: 'server-uninstall',
@@ -116,9 +104,7 @@ describe('resolveScripts', () => {
       stopBlockly: { source: 'server' },
       queryBlockly: { source: 'server' },
     });
-    const game = makeGame(gameScriptDefaults);
-
-    const resolved = resolveScripts(server, game);
+    const resolved = resolveScripts(server);
 
     expect(resolved.install).toBe('server-install');
     expect(resolved.uninstall).toBe('server-uninstall');
@@ -132,23 +118,8 @@ describe('resolveScripts', () => {
     expect(resolved.queryBlockly).toEqual({ source: 'server' });
   });
 
-  it('falls back to the game value when the server field is null', () => {
-    const resolved = resolveScripts(makeServer(), makeGame(gameScriptDefaults));
-
-    expect(resolved.install).toBe('game-install');
-    expect(resolved.uninstall).toBe('game-uninstall');
-    expect(resolved.play).toBe('game-play');
-    expect(resolved.stop).toBe('game-stop');
-    expect(resolved.query).toBe('game-query');
-    expect(resolved.installBlockly).toEqual({ source: 'game' });
-    expect(resolved.uninstallBlockly).toEqual({ source: 'game' });
-    expect(resolved.playBlockly).toEqual({ source: 'game' });
-    expect(resolved.stopBlockly).toEqual({ source: 'game' });
-    expect(resolved.queryBlockly).toEqual({ source: 'game' });
-  });
-
-  it('returns null for every field when both server and game are unset', () => {
-    expect(resolveScripts(makeServer(), undefined)).toEqual({
+  it('returns null for all ten unset server fields, permitting agent defaults', () => {
+    expect(resolveScripts(makeServer())).toEqual({
       install: null,
       uninstall: null,
       play: null,
@@ -162,19 +133,24 @@ describe('resolveScripts', () => {
     });
   });
 
-  it('returns null for every field when the game has no scripts either', () => {
-    const resolved = resolveScripts(makeServer(), makeGame());
+  it('preserves blank scripts rather than replacing them with another operation', () => {
+    const blank = { install: '', uninstall: ' ', play: '\n', stop: '', query: '\t' };
+    expect(resolveScripts(makeServer(blank))).toMatchObject(blank);
+  });
 
-    expect(resolved.install).toBeNull();
-    expect(resolved.uninstall).toBeNull();
-    expect(resolved.play).toBeNull();
-    expect(resolved.stop).toBeNull();
-    expect(resolved.query).toBeNull();
-    expect(resolved.installBlockly).toBeNull();
-    expect(resolved.uninstallBlockly).toBeNull();
-    expect(resolved.playBlockly).toBeNull();
-    expect(resolved.stopBlockly).toBeNull();
-    expect(resolved.queryBlockly).toBeNull();
+  it('does not pair missing generated code with another script or workspace', () => {
+    const server = makeServer({
+      install: 'server-install', installBlockly: null,
+      play: null, playBlockly: { blocks: { blocks: [{ type: 'start' }] } },
+      query: 'server-query', queryBlockly: { source: 'server-query' },
+    });
+    expect(resolveScripts(server)).toEqual({
+      install: 'server-install', installBlockly: null,
+      uninstall: null, uninstallBlockly: null,
+      play: null, playBlockly: server.playBlockly,
+      stop: null, stopBlockly: null,
+      query: 'server-query', queryBlockly: { source: 'server-query' },
+    });
   });
 });
 

@@ -9,6 +9,7 @@ import {
 import type { AgentLogger } from '../logger';
 import { ServerClient } from '../api/server-client';
 import { startHttpServer, type HttpServerHandle } from '../api/http-server';
+import { JobRunner } from './job-runner';
 
 /**
  * The agent process: registers with the central server, serves the lifecycle
@@ -22,6 +23,7 @@ export class Agent {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private infoTimer: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
+  private readonly runner: JobRunner;
 
   constructor(config: AgentConfig, logger: AgentLogger) {
     this.config = config;
@@ -38,6 +40,8 @@ export class Agent {
       name: config.name,
     };
     this.client = new ServerClient(config, logger, state);
+    this.runner = new JobRunner(config, logger, this.client);
+    this.client.setLifecycleCommandHandler(command => this.runner.accept(command));
     this.wireLogSink();
   }
 
@@ -57,6 +61,7 @@ export class Agent {
     }
 
     this.client.connect();
+    void this.runner.recover().catch(error => this.logger.error('Lifecycle restart reconciliation failed', error));
     this.startTimers();
 
     process.on('SIGINT', this.handleShutdownSignal);
@@ -86,11 +91,16 @@ export class Agent {
       this.infoTimer = null;
     }
 
-    this.client.close();
+    this.client.setLifecycleCommandHandler(null);
+    await this.runner.close();
     this.httpServer?.stop();
     this.httpServer = null;
-    this.logger.setSink(null);
+    // Sink delivery is synchronous; close flushes local transports before the
+    // bounded remote drain, and unsent records remain in the durable outbox.
     await this.logger.close();
+    await this.client.drainLogs(5_000);
+    this.logger.setSink(null);
+    this.client.close();
   }
 
   private startTimers(): void {
@@ -105,7 +115,7 @@ export class Agent {
 
   private wireLogSink(): void {
     this.logger.setSink((entry) => {
-      this.client.log(entry.level, entry.message);
+      this.client.logEntry(entry);
     });
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import BlocklyEditor from './BlocklyEditor.vue';
 import type { EditorType, ServerConfig } from '../blocky';
 
@@ -26,6 +26,8 @@ const props = defineProps<{
   includeGameKey?: boolean;
   /** Downloadable server configs */
   serverConfigs?: ServerConfig[];
+  /** Current server field definitions; never runtime values. */
+  serverConfigFields?: { key: string }[];
   /** Show the Custom Vars category */
   customVars?: boolean;
 }>();
@@ -52,6 +54,38 @@ const TABS: ScriptTab[] = [
 ];
 
 const activeTab = ref('install');
+// Keep fullscreen outside the keyed editor so lifecycle tab switches retain it.
+const isFullscreen = ref(false);
+let previousOverflow = '';
+
+function restoreBody() {
+  document.body.style.overflow = previousOverflow;
+  document.body.classList.remove('blockly-fullscreen-active');
+}
+
+function toggleFullscreen() {
+  if (isFullscreen.value) {
+    restoreBody();
+  } else {
+    previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('blockly-fullscreen-active');
+  }
+  isFullscreen.value = !isFullscreen.value;
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isFullscreen.value) {
+    event.preventDefault();
+    toggleFullscreen();
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown));
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown);
+  if (isFullscreen.value) restoreBody();
+});
 
 // Reactive map of all script values, initialized from props
 const scripts = ref<Record<string, string>>({
@@ -130,47 +164,54 @@ defineExpose({ flush: flushActiveTab });
         Arrange blocks to build each lifecycle script. The generated JavaScript is executed by the Agent on the server.
       </p>
 
-      <!-- Tab navigation -->
-      <div class="tabs tabs-boxed mt-4 flex-wrap">
-        <button
-          v-for="tab in TABS"
-          :key="tab.key"
-          type="button"
-          class="tab"
-          :class="{ 'tab-active': activeTab === tab.key }"
-          @click="handleTabSelect(tab.key)"
-        >
-          {{ tab.label }}
-          <span
-            v-if="scripts[tab.key]"
-            class="badge badge-xs badge-success ml-1"
-          />
-        </button>
-      </div>
+      <Teleport to="body" :disabled="!isFullscreen">
+        <div :class="isFullscreen ? 'fixed inset-0 z-[90] flex min-h-0 flex-col bg-base-100 p-4' : ''">
+          <!-- Tab navigation -->
+          <div class="tabs tabs-boxed shrink-0 flex-wrap" :class="{ 'mt-4': !isFullscreen }">
+            <button
+              v-for="tab in TABS"
+              :key="tab.key"
+              type="button"
+              class="tab"
+              :class="{ 'tab-active': activeTab === tab.key }"
+              @click="handleTabSelect(tab.key)"
+            >
+              {{ tab.label }}
+              <span
+                v-if="scripts[tab.key]"
+                class="badge badge-xs badge-success ml-1"
+              />
+            </button>
+          </div>
 
-      <!-- Active tab description -->
-      <p class="text-xs opacity-50 mt-3">{{ activeTabMeta.description }}</p>
+          <!-- Active tab description -->
+          <p class="text-xs opacity-50 mt-3 shrink-0 flex-none">{{ activeTabMeta.description }}</p>
 
-      <!-- Code-only scripts have no blocks to edit; warn before replacing. -->
-      <div v-if="showCodeOnlyWarning" class="alert alert-warning text-sm py-2 mt-3">
-        This script was saved as code and has no visual blocks. Adding blocks will replace it.
-      </div>
+          <!-- Code-only scripts have no blocks to edit; warn before replacing. -->
+          <div v-if="showCodeOnlyWarning" class="alert alert-warning text-sm py-2 mt-3 shrink-0">
+            This script was saved as code and has no visual blocks. Adding blocks will replace it.
+          </div>
 
-      <!-- Blockly visual editor. Keyed by tab so each script gets its own workspace. -->
-      <div class="mt-2">
-        <BlocklyEditor
-          ref="editorRef"
-          :key="activeTab"
-          :model-value="blocklyState[activeTab] || undefined"
-          :code="scripts[activeTab]"
-          :editor-type="editorType"
-          :include-game-key="includeGameKey"
-          :server-configs="serverConfigs"
-          :custom-vars="customVars"
-          @change="onBlocklyChange"
-          @load-failed="onLoadFailed"
-        />
-      </div>
+          <!-- Blockly visual editor. Keyed by tab so each script gets its own workspace. -->
+          <div class="mt-2" :class="{ 'flex min-h-0 flex-1 flex-col': isFullscreen }">
+            <BlocklyEditor
+              ref="editorRef"
+              :key="activeTab"
+              :model-value="blocklyState[activeTab] || undefined"
+              :code="scripts[activeTab]"
+              :editor-type="editorType"
+              :include-game-key="includeGameKey"
+              :server-configs="serverConfigs"
+              :server-config-fields="serverConfigFields"
+              :custom-vars="customVars"
+              :fullscreen="isFullscreen"
+              @toggle-fullscreen="toggleFullscreen"
+              @change="onBlocklyChange"
+              @load-failed="onLoadFailed"
+            />
+          </div>
+        </div>
+      </Teleport>
     </div>
   </div>
 </template>

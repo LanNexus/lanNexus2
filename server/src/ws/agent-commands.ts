@@ -1,0 +1,107 @@
+import { eq } from 'drizzle-orm';
+import { WebSocket } from 'ws';
+import { z } from 'zod';
+import { db } from '@/db/client';
+import { agents } from '@/db/schema';
+
+const CAPABILITY = 'lifecycle:v1';
+const MAX_COMMAND_BYTES = 512 * 1024;
+const inputSchema = z.record(z.unknown()).superRefine((input, ctx) => {
+  const issue = (): void => ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid lifecycle input' });
+  for (const [key, value] of Object.entries(input)) {
+    if (value === null || value === undefined) continue;
+    if (['game_server_id', 'pid', 'query_port', 'server_port', 'max_players'].includes(key)) {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < (key === 'max_players' ? 0 : 1)) issue();
+      if (['query_port', 'server_port'].includes(key) && Number(value) > 65535) issue();
+    } else if (['game_id', 'game_name', 'game_type'].includes(key)) {
+      if (typeof value !== 'string' || value.length > 255) issue();
+    } else if (key.endsWith('_script') || ['gamedig_type', 'executable', 'archive', 'archive_checksum'].includes(key)) {
+      if (typeof value !== 'string' || value.length > 128 * 1024) issue();
+    } else if (!key.endsWith('_blockly') && key !== 'server_config') issue();
+  }
+});
+interface CommandSocket {
+  socket: WebSocket;
+  agentId: number;
+  tokenHash: string;
+  capable: boolean;
+}
+const connections = new Map<WebSocket, CommandSocket>();
+const pending = new Map<string, {
+  connection: CommandSocket;
+  finish: (result: CommandDeliveryResult) => void;
+}>();
+export type CommandDeliveryResult =
+  | { status: 'accepted' }
+  | { status: 'rejected'; code?: string; message?: string }
+  | { status: 'unavailable' | 'ambiguous' };
+
+export function registerCommandSocket(socket: WebSocket, agentId: number, tokenHash: string): void {
+  connections.set(socket, { socket, agentId, tokenHash, capable: false });
+}
+
+export function setCommandCapabilities(socket: WebSocket, payload: unknown): void {
+  const connection = connections.get(socket);
+  if (!connection) return;
+  const capabilities = z.object({ capabilities: z.array(z.string().max(100)).max(20) }).safeParse(payload);
+  connection.capable = capabilities.success && capabilities.data.capabilities.includes(CAPABILITY);
+}
+
+export function unregisterCommandSocket(socket: WebSocket): void {
+  connections.delete(socket);
+  for (const entry of pending.values()) {
+    if (entry.connection.socket === socket) entry.finish({ status: 'ambiguous' });
+  }
+}
+
+export function handleCommandAck(socket: WebSocket, payload: unknown): void {
+  const ack = z.object({
+    version: z.literal(1), commandId: z.string().uuid(), agentId: z.number().int().positive(),
+    accepted: z.boolean(), code: z.string().max(100).optional(), message: z.string().max(1000).optional(),
+  }).strict().safeParse(payload);
+  if (!ack.success) return;
+  const entry = pending.get(ack.data.commandId);
+  if (!entry || entry.connection.socket !== socket || entry.connection.agentId !== ack.data.agentId) return;
+  entry.finish(ack.data.accepted ? { status: 'accepted' } : {
+    status: 'rejected', code: ack.data.code, message: ack.data.message,
+  });
+}
+
+/** One attempt only. A lost acknowledgment is ambiguous and is never replayed. */
+export async function deliverAgentCommand(
+  agentId: number, serverId: number, operation: 'install' | 'uninstall' | 'start' | 'stop',
+  input: Record<string, unknown>, timeoutMs = 15_000,
+): Promise<CommandDeliveryResult> {
+  if (!Number.isSafeInteger(agentId) || agentId <= 0 || !Number.isSafeInteger(serverId) || serverId <= 0 ||
+      !['install', 'uninstall', 'start', 'stop'].includes(operation) ||
+      input.game_server_id !== serverId || !inputSchema.safeParse(input).success) {
+    return { status: 'rejected', code: 'INVALID_INPUT' };
+  }
+  const [agent] = await db.select({ token: agents.token }).from(agents).where(eq(agents.id, agentId)).limit(1);
+  if (!agent?.token) return { status: 'unavailable' };
+  const connection = [...connections.values()].reverse().find(entry =>
+    entry.agentId === agentId && entry.tokenHash === agent.token && entry.capable && entry.socket.readyState === WebSocket.OPEN);
+  if (!connection || pending.size >= 1000) return { status: 'unavailable' };
+  const commandId = crypto.randomUUID();
+  const issuedAt = Date.now();
+  const ttl = Math.max(1000, Math.min(timeoutMs, 60_000));
+  let message: string;
+  try {
+    message = JSON.stringify({ type: 'agent:command', payload: {
+      version: 1, commandId, agentId, serverId, operation, issuedAt, expiresAt: issuedAt + ttl, input,
+    } });
+  } catch { return { status: 'rejected', code: 'INVALID_INPUT' }; }
+  if (Buffer.byteLength(message) > MAX_COMMAND_BYTES) return { status: 'rejected', code: 'COMMAND_TOO_LARGE' };
+  return new Promise(resolve => {
+    const timer = setTimeout(() => finish({ status: 'ambiguous' }), ttl);
+    const finish = (result: CommandDeliveryResult): void => {
+      clearTimeout(timer);
+      pending.delete(commandId);
+      resolve(result);
+    };
+    pending.set(commandId, { connection, finish });
+    try {
+      connection.socket.send(message, error => { if (error) finish({ status: 'ambiguous' }); });
+    } catch { finish({ status: 'ambiguous' }); }
+  });
+}

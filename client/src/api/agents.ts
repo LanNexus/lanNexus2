@@ -46,6 +46,8 @@ export interface PaginatedAgents {
 export interface PaginatedAgentLogs {
   items: AgentLog[];
   meta: PaginationMeta;
+  /** Greatest matching insertion ID in the same snapshot as items and total. */
+  snapshotWatermark: number;
 }
 
 export interface ListAgentsParams {
