@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { extractZip } from '../src/core/script-runtime';
 
 type Entry = { name: string; data?: string | Buffer; mode?: number; brokenLocalHeader?: boolean };
@@ -57,7 +58,7 @@ function alias(name: string, data: string | Buffer): Entry {
 }
 
 async function fixture(entries: Entry[]) {
-  const root = await mkdtemp('/tmp/opencode/zip-aliases-');
+  const root = await mkdtemp(join(tmpdir(), 'zip-aliases-'));
   roots.push(root);
   const source = join(root, 'archive.zip'), destination = join(root, 'install');
   await Bun.write(source, zip(entries));

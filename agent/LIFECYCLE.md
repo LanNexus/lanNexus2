@@ -40,16 +40,22 @@ is never regenerated. A meaningful workspace without generated code is rejected.
 
 ## Supported helpers
 
-- `run(executable, string | Record<string,string>)`: starts an executable under
+- `run(executable, string | Record<string,string>, options?)`: starts an executable under
   the install root. Object entries preserve argument boundaries and order; raw
   strings support single/double quoted arguments and escaped whitespace, without
   shell expansion. Start operations must spawn exactly one tracked process.
+  Windows managed starts automatically open a real console; Linux keeps its
+  existing process-group launch. No controller, client or saved-script update
+  is required. An explicit third argument `{ consoleWindow: false }` selects
+  redirected output instead on Windows.
 - `runCommand(command, cwd, options)`: runs `/bin/sh -c` on Linux or
   `cmd.exe /d /s /c` on Windows in a confined working
   directory. It waits for successful exit by default, including during start.
   During start, explicit `{ detached: true }` tracks the command as the server
-  launch instead. The generated options argument is accepted, but no
-  GUI terminal is opened, and commands remain owned by the agent.
+  launch instead, using a real console automatically on Windows. Non-managed
+  commands retain redirected output; `{ consoleWindow: true }` explicitly opens
+  a Windows console for them without implying `detached: true`. Legacy `newWindow`
+  remains ignored; the default follows the agent OS. Commands remain owned by the agent.
 - `runInstaller(path, name, args)`: awaits an executable, with ordered mixed
   string/object arguments. This does not implement Windows MSI elevation.
 - `createFolder`, `createFile`, `appendFile`, `removeFolder`, `removeFile`,
@@ -74,6 +80,11 @@ Linux process ownership uses the worker's POSIX process group. Windows uses a
 native Job Object supervisor; a Windows process-tree implementation is required,
 not PID-only termination or a `taskkill` fallback. Loss of the ownership channel
 must terminate owned work rather than leave an unmanaged server running.
+Each Windows worker receives a unique cleanup-receipt path outside its install
+tree. The supervisor exits successfully only after confirming its Job Object is
+empty and writing the receipt; the agent then removes the receipt. Exit code 125
+means supervisor setup or cleanup could not be confirmed, not an installer exit
+code.
 
 `run` and `runInstaller` launch executables directly, without implicit shell
 expansion or automatic `.bat`/`.cmd` handling. Use `runCommand` explicitly for
@@ -82,6 +93,32 @@ command-shell syntax on Windows, not PowerShell. Prefer object arguments for
 `run` to preserve argument boundaries, especially for paths containing spaces.
 Windows installers run with the agent account's existing privileges; there is
 no UAC prompt, elevation, registry support, or Windows service installer.
+
+Windows managed starts require a rebuilt supervisor with console support. They remain inside
+the existing Job Object, report the actual executable PID (the shell PID for
+`runCommand`), and are terminated by Stop, agent shutdown, or ownership-channel loss.
+Their executable stdout/stderr go to the console, not the agent log stream;
+script and launcher diagnostics still reach agent logs. Closing the console
+terminates its attached applications. `consoleWindow: true` fails explicitly on Linux.
+The console backend needs no additional options in an existing BF2 Play script:
+
+```javascript
+await run(executable, {
+  '+config': '@HOME@/ServerConfigs/_serverSettings.con',
+  '+mapList': '@HOME@/ServerConfigs/_maplist.con',
+  '+modPath': 'mods/bf2',
+  '+ignoreAsserts': '1',
+});
+```
+
+This changes console handling only. BF2's profile/config lookup still uses the
+worker environment, whose `HOME` and `USERPROFILE` point to the instance.
+Verify custom config paths separately; saved scripts and files are not rewritten.
+
+This default applies to future Windows managed starts only. Install/uninstall
+helpers retain redirected output. Restart the local agent after updating; the
+remote controller need not change. Existing command authentication still gates
+execution, and already-running processes are not retroactively changed.
 
 Paths use the host platform's rules and must stay within the server install
 root. Do not reuse Linux absolute paths on Windows. Keep the installation and
@@ -161,9 +198,28 @@ await run('./server', { '--port': String(port) });
 Only same-origin configured-controller `/uploads/games/` or `/uploads/servers/`
 URLs are accepted. Downloads send no agent token and never follow redirects.
 Installs require a matching SHA-256 checksum. ZIP is the only supported archive
-format; encrypted, ZIP64, multi-disk, special-file, duplicate-path, and
-traversal entries are rejected. Limits: 256 MiB archive/download, 1,000 entries,
-128 MiB per expanded entry, 512 MiB total expanded bytes, including alias copies.
+format, including single-disk ZIP64; encrypted, multi-disk, special-file,
+duplicate-path, and traversal entries are rejected. Limits: 15 GiB archive/download,
+15 GiB per expanded entry, 30 GiB total expanded bytes, including alias copies.
+There is no fixed entry-count limit; central-directory metadata is capped at
+16 MiB to bound the in-memory manifest. Alias target payloads are capped at 64 KiB.
+Downloads stream to a temporary file with incremental SHA-256 verification and
+are renamed into place only after success. Failed downloads remove the temporary
+file and preserve an existing package. Downloads use validated 16 MiB HTTP Range
+responses so Bun on Windows never retains one multi-gigabyte HTTP response.
+The controller's standard static upload service supports ranges; proxies must
+preserve them. Servers that ignore ranges remain supported up to the previous
+256 MiB limit; larger responses fail explicitly instead of risking memory
+exhaustion. Range offsets, lengths, total size, and available file validators are
+checked, and the complete install still requires a matching SHA-256 checksum.
+ZIP payloads stream in bounded chunks,
+first validating every payload without destination writes, then extracting.
+This two-pass preflight adds disk I/O but keeps malformed later entries from
+partially overwriting an installation. Keep enough disk space for both the
+downloaded archive and extracted files; streaming does not remove disk budgets.
+Forced worker termination or a process crash can leave a partial `.download`
+file; it is never used as an installation or resumed automatically. Remove
+confirmed stale partial files only while the agent is stopped.
 Unix symlink entries are accepted only as file aliases: their payload must be a
 strict UTF-8 basename naming a direct regular-file entry in the same archive
 directory. Aliases become independent regular-file copies; no filesystem symlinks
@@ -174,12 +230,19 @@ checks are safety guards, not protection against malicious administrator JS or
 concurrent hostile filesystem mutation.
 
 Extraction is built in (stored/deflated ZIP entries); no system `unzip` is needed.
-Download requests time out after two minutes. Upload URLs must have the same
+Download requests time out after 30 minutes. Upload URLs must have the same
 origin as the configured controller, so configure the controller's
 `AGENT_ACCESS_URL` accordingly; another hostname or port is rejected even if it
 points to the same machine.
+Download rejection logs identify origin mismatches (showing the received and
+expected origins), invalid upload paths, and forbidden URL components without
+printing credentials, query strings, or fragments. Saved Download Config block
+URLs must also match the controller origin; changing `AGENT_ACCESS_URL` does not
+rewrite saved scripts.
 
-Scripts have a ten-minute deadline. Worker output is drained continuously,
+Install commands have a 60-minute deadline, including download, extraction, and
+saved scripts. Other lifecycle scripts retain their ten-minute deadline.
+Worker output is drained continuously,
 logged in chunks of at most 4,000 characters with server/job/operation/stream
 context, and capped at 1 MiB per worker. Successful script completion and a live
 managed process after a brief startup-failure check establish process liveness,

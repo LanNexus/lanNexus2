@@ -1,18 +1,51 @@
 import { afterEach, expect, test } from 'bun:test';
 import { lstat, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
 import { JobRunner } from '../src/core/job-runner';
-import { confinedPath, createFileRuntime, extractZip } from '../src/core/script-runtime';
+import { confinedPath, createFileRuntime, downloadUpload, extractZip } from '../src/core/script-runtime';
 import { hasMeaningfulBlockly } from '../src/core/lifecycle-commands';
 import type { AgentConfig } from '../src/config';
 import type { AgentLogger } from '../src/logger';
 import type { ServerClient } from '../src/api/server-client';
 
 const roots: string[] = [];
-afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-async function temporary() { const root = await mkdtemp('/tmp/opencode/lifecycle-test-'); roots.push(root); return root; }
+afterEach(async () => {
+  if (process.platform === 'win32') Bun.gc(true);
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+async function temporary() { const root = await mkdtemp(join(tmpdir(), 'lifecycle-test-')); roots.push(root); return root; }
 const logger = { info() {}, error() {}, warn() {}, debug() {} } as unknown as AgentLogger;
+
+test('download rejection identifies mismatched origins without exposing URL secrets', async () => {
+  const controller = 'http://controller.invalid:3000';
+  let message = '';
+  try {
+    await downloadUpload(controller, 'http://user:private-password@other.invalid:3000/uploads/servers/archive.zip?token=private-query#private-fragment', 'unused');
+    throw new Error('Expected download rejection');
+  } catch (error) {
+    expect(error).toBeInstanceOf(Error);
+    message = error instanceof Error ? error.message : String(error);
+  }
+  expect(message).toContain('download origin http://other.invalid:3000 does not match controller origin http://controller.invalid:3000');
+  expect(message).toContain('AGENT_ACCESS_URL');
+  expect(message).toContain('URL credentials are not allowed');
+  expect(message).toContain('URL query strings and fragments are not allowed');
+  for (const secret of ['user:', 'private-password', 'private-query', 'private-fragment']) {
+    expect(message).not.toContain(secret);
+  }
+});
+
+test('download rejection distinguishes invalid upload paths from origin mismatches', async () => {
+  const controller = 'http://controller.invalid:3000';
+  await expect(downloadUpload(controller, '/archives/server.zip', 'unused')).rejects.toThrow(
+    'Downloads must be controller upload URLs: path must start with /uploads/games/ or /uploads/servers/',
+  );
+  await expect(downloadUpload(controller, '/uploads/servers/%61rchive.zip', 'unused')).rejects.toThrow(
+    'Downloads must be controller upload URLs: encoded paths and backslashes are not allowed',
+  );
+});
 
 test('file helpers confine paths and refuse symlinks', async () => {
   const root = await temporary();
@@ -68,10 +101,10 @@ test('ZIP sibling aliases before and after targets are regular copies with targe
   for (const name of ['before.so', 'real.so', 'after.so']) {
     const path = join(root, 'output/lib', name), stat = await lstat(path);
     expect(stat.isFile()).toBe(true); expect(stat.isSymbolicLink()).toBe(false);
-    expect(stat.mode & 0o111).toBe(0o100);
+    if (process.platform !== 'win32') expect(stat.mode & 0o111).toBe(0o100);
     expect(await Bun.file(path).text()).toBe('library');
   }
-  expect((await lstat(join(root, 'output/lib/plain-copy'))).mode & 0o111).toBe(0);
+  if (process.platform !== 'win32') expect((await lstat(join(root, 'output/lib/plain-copy'))).mode & 0o111).toBe(0);
 });
 
 test('ZIP rejects unsafe, invalid UTF-8, missing and indirect alias targets before writes', async () => {
@@ -121,10 +154,20 @@ test('ZIP preflights malformed last payload and directory payload before all wri
 
 test('ZIP expanded budget includes each alias copy', async () => {
   const root = await temporary(), zip = join(root, 'archive.zip');
-  await Bun.write(zip, fixtureZip([
-    { name: 'real', data: Buffer.alloc(90 * 1024 * 1024), deflate: true },
+  const bytes = fixtureZip([
+    { name: 'real', data: 'x', deflate: true },
     ...Array.from({ length: 5 }, (_, i) => ({ name: `alias${i}`, data: 'real', mode: 0o120777 })),
-  ]));
+  ]);
+  // Use ZIP64 metadata to reject the aggregate budget before reading large data.
+  const end = bytes.length - 22, central = bytes.readUInt32LE(end + 16);
+  bytes.writeUInt32LE(0xffffffff, central + 24);
+  const extra = Buffer.alloc(12);
+  extra.writeUInt16LE(1, 0); extra.writeUInt16LE(8, 2); extra.writeBigUInt64LE(6n * 1024n ** 3n, 4);
+  bytes.writeUInt16LE(extra.length, central + 30);
+  const extraStart = central + 46 + 'real'.length;
+  const withExtra = Buffer.concat([bytes.subarray(0, extraStart), extra, bytes.subarray(extraStart)]);
+  withExtra.writeUInt32LE(bytes.readUInt32LE(end + 12) + extra.length, end + extra.length + 12);
+  await Bun.write(zip, withExtra);
   await expect(extractZip(root, zip, join(root, 'output'))).rejects.toThrow('expanded size limit');
   expect(await readdir(root)).toEqual(['archive.zip']);
 });
@@ -146,6 +189,16 @@ test('ZIP extraction accepts stored files and rejects traversal before writes', 
   expect(await Bun.file(join(root, 'folder/file.txt')).text()).toBe('safe');
   await Bun.write(zip, storedZip('../escape', 'bad'));
   await expect(extractZip(root, zip, root)).rejects.toThrow('Unsafe');
+});
+
+test('ZIP preflight rejects overwriting its source, including Windows case aliases', async () => {
+  const root = await temporary(), zip = join(root, 'archive.zip');
+  for (const name of ['archive.zip', ...(process.platform === 'win32' ? ['ARCHIVE.ZIP'] : [])]) {
+    const bytes = fixtureZip([{ name, data: 'must not replace archive' }]);
+    await Bun.write(zip, bytes);
+    await expect(extractZip(root, zip, root)).rejects.toThrow('source archive');
+    expect([...new Uint8Array(await Bun.file(zip).arrayBuffer())]).toEqual([...bytes]);
+  }
 });
 
 test('empty Start workspace permits defaults but meaningful saved Blockly needs JavaScript', () => {

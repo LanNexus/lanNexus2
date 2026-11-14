@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ServerWebSocket } from 'bun';
 import { Agent } from '../src/core/agent';
@@ -31,7 +34,7 @@ async function eventually(predicate: () => boolean, description: string): Promis
 
 /** Real HTTP/WebSocket transport with only the external central service replaced. */
 async function startFixture(beforeStart?: (dataDir: string) => void) {
-  const dataDir = mkdtempSync('/tmp/opencode/agent-lifecycle-');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agent-lifecycle-'));
   const messages: Message[] = [];
   const reports: Array<{ path: string; body: Record<string, unknown>; authorization: string | null }> = [];
   let socket: ServerWebSocket<undefined> | undefined;
@@ -78,7 +81,8 @@ async function startFixture(beforeStart?: (dataDir: string) => void) {
   cleanups.push(async () => {
     try { await agent.stop(); } finally {
       central.stop(true);
-      rmSync(dataDir, { recursive: true, force: true });
+      if (process.platform === 'win32') Bun.gc(true);
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
   beforeStart?.(dataDir);
@@ -181,7 +185,7 @@ describe('agent lifecycle integration', () => {
 
 describe('lifecycle worker execution through authenticated reports', () => {
   function runnerFixture() {
-    const dataDir = mkdtempSync('/tmp/opencode/agent-worker-test-');
+    const dataDir = mkdtempSync(join(tmpdir(), 'agent-worker-test-'));
     const logs: LogEntry[] = [];
     const reports: Array<{ path: string; body: Record<string, unknown> }> = [];
     const archive = new Uint8Array(22);
@@ -208,7 +212,8 @@ describe('lifecycle worker execution through authenticated reports', () => {
         client.close();
         await logger.close();
         central.stop(true);
-        rmSync(dataDir, { recursive: true, force: true });
+        if (process.platform === 'win32') Bun.gc(true);
+        await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     });
     function command(operation: LifecycleCommand['operation'], input: Record<string, unknown> = {}): LifecycleCommand {
@@ -218,10 +223,23 @@ describe('lifecycle worker execution through authenticated reports', () => {
     }
     const finished = (id: string) => logs.some(entry => entry.message.includes(`job=${id}`) &&
       (entry.message.endsWith(' completed') || entry.message.endsWith(' failed')));
-    return { runner, command, logs, reports, finished,
+    return { dataDir, runner, command, logs, reports, finished,
       archiveUrl: `${config.server}/uploads/servers/archives/test.zip`,
       archiveChecksum: new Bun.CryptoHasher('sha256').update(archive).digest('hex') };
   }
+
+  it.skipIf(process.platform !== 'win32')('cleans Windows supervisor receipts after repeated worker execution', async () => {
+    const fixture = runnerFixture();
+    for (let i = 0; i < 2; i++) {
+      const stop = fixture.command('stop', { stop_script: `console.log('windows-worker-ran');` });
+      expect((await fixture.runner.accept(stop)).accepted).toBe(true);
+      await eventually(() => fixture.finished(stop.commandId), 'Windows worker completion');
+      expect(fixture.logs.some(entry => entry.message.includes(`job=${stop.commandId}`) &&
+        entry.message.endsWith(' completed'))).toBe(true);
+      expect(readdirSync(fixture.dataDir).filter(name => name.endsWith('.receipt'))).toEqual([]);
+    }
+    expect(fixture.logs.some(entry => entry.level === 'error')).toBe(false);
+  }, 15_000);
 
   it('reports successful install and uninstall with the correct installed flags', async () => {
     const fixture = runnerFixture();
@@ -288,7 +306,8 @@ describe('lifecycle worker execution through authenticated reports', () => {
 
   it('reports a managed process running, then stopped after an explicit stop', async () => {
     const fixture = runnerFixture();
-    const start = fixture.command('start', { play_script: `await runCommand('exec sleep 60', installPath, { detached: true });` });
+    const launch = process.platform === 'win32' ? 'ping -n 60 127.0.0.1 >nul' : 'exec sleep 60';
+    const start = fixture.command('start', { play_script: `await runCommand(${JSON.stringify(launch)}, installPath, { detached: true });` });
     await fixture.runner.accept(start);
     await eventually(() => fixture.reports.some(report => report.body.status === 'running'), 'running report');
     const running = fixture.reports.find(report => report.body.status === 'running')!;
@@ -299,7 +318,66 @@ describe('lifecycle worker execution through authenticated reports', () => {
     await eventually(() => fixture.reports.some(report => report.path.endsWith('/run-status') &&
       report.body.status === 'stopped' && report.body.pid === null), 'explicit stop report delivery');
     expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null });
+    if (process.platform === 'win32') {
+      expect(readdirSync(fixture.dataDir).filter(name => name.endsWith('.receipt'))).toEqual([]);
+      expect(fixture.logs.some(entry => entry.message.includes('termination unconfirmed'))).toBe(false);
+    }
   }, 15_000);
+
+  for (const mode of ['default', 'explicit-console', 'headless'] as const) {
+  it.skipIf(process.platform !== 'win32')(`launches with exact argv, reports the executable PID and stops its owned descendants (${mode})`, async () => {
+    const fixture = runnerFixture();
+    const setup = fixture.command('stop', { stop_script: `await createFile(installPath, 'setup', []);` });
+    await fixture.runner.accept(setup);
+    await eventually(() => fixture.finished(setup.commandId), 'console fixture setup');
+    const instance = join(fixture.dataDir, 'instances', new Bun.CryptoHasher('sha256').update(
+      new URL(fixture.archiveUrl).origin).digest('hex'), '7', '42');
+    const executable = join(instance, 'console probe.exe');
+    const source = join(import.meta.dir, 'fixtures', 'console-probe.cs');
+    const compiled = spawnSync(join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command',
+        `Add-Type -Path '${source.replaceAll("'", "''")}' -OutputAssembly '${executable.replaceAll("'", "''")}' -OutputType ConsoleApplication -ErrorAction Stop`],
+      { windowsHide: true, encoding: 'utf8' });
+    expect(compiled.status, compiled.stderr).toBe(0);
+    const output = join(instance, 'console result.txt');
+    const params = { [output]: '', 'two words': 'C:\\folder\\', 'literal "quote"': 'Unicode \u96ea' };
+    const start = fixture.command('start', { play_script:
+      `await run('console probe.exe', ${JSON.stringify(params)}${mode === 'default' ? '' : `, { consoleWindow: ${mode === 'explicit-console'} }`});` });
+    await fixture.runner.accept(start);
+    await eventually(() => fixture.finished(start.commandId), 'console launch completion');
+    await eventually(() => fixture.reports.some(report => report.body.status === 'running'), 'console running report');
+    await eventually(() => existsSync(output), 'real-console probe output');
+    const result = (await Bun.file(output).text()).trimEnd().split(/\r?\n/);
+    const consoleExpected = mode === 'headless' ? 'False' : 'True';
+    expect(result.slice(2)).toEqual([consoleExpected, consoleExpected, 'True', 'two words', 'C:\\folder\\', 'literal "quote"', 'Unicode \u96ea']);
+    expect(fixture.reports.find(report => report.body.status === 'running')?.body.pid).toBe(Number(result[0]));
+    const stop = fixture.command('stop');
+    await fixture.runner.accept(stop);
+    await eventually(() => fixture.finished(stop.commandId), 'console stop completion');
+    for (const pid of result.slice(0, 2).map(Number)) {
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+    expect(readdirSync(fixture.dataDir).filter(name => name.endsWith('.receipt'))).toEqual([]);
+    const failed = fixture.command('stop', { stop_script:
+      `await run('console probe.exe', '--exit 7', { consoleWindow: true });` });
+    await fixture.runner.accept(failed);
+    await eventually(() => fixture.finished(failed.commandId), 'console nonzero exit');
+    expect(fixture.logs.some(entry => entry.message.includes(`job=${failed.commandId}`) &&
+      entry.line.includes('code 7'))).toBe(true);
+    expect(fixture.logs.some(entry => entry.message.includes('termination unconfirmed'))).toBe(false);
+    const shell = fixture.command('stop', { stop_script:
+      `await runCommand('echo console-shell-marker > "console shell.txt"', installPath, { consoleWindow: true });` });
+    await fixture.runner.accept(shell);
+    await eventually(() => fixture.finished(shell.commandId), 'console shell completion');
+    expect((await Bun.file(join(instance, 'console shell.txt')).text()).trim()).toBe('console-shell-marker');
+    const legacy = fixture.command('stop', { stop_script:
+      `await runCommand('echo legacy-headless-marker', installPath, { newWindow: true });` });
+    await fixture.runner.accept(legacy);
+    await eventually(() => fixture.finished(legacy.commandId), 'legacy headless command completion');
+    expect(fixture.logs.some(entry => entry.message.includes(`job=${legacy.commandId}`) &&
+      entry.message.includes('stdout: legacy-headless-marker'))).toBe(true);
+  }, 30_000);
+  }
 
   it('bounds output chunks and total output without blocking a noisy child', async () => {
     const fixture = runnerFixture();

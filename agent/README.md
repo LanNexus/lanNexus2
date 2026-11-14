@@ -193,6 +193,19 @@ reconnection fix.
 - **Script failure:** inspect the server/job/operation-prefixed logs. Missing
   generated JavaScript requires saving the script again; unsupported helpers,
   checksum mismatches, download restrictions, and nonzero process exits fail work.
+- **Windows console-size assertion (for example BF2):** older headless launches
+  lacked real console output handles. The updated agent automatically uses the
+  native console backend for Windows managed starts. Rebuild the local supervisor
+  and restart the agent; no remote controller/client or saved-script update is
+  needed. Stop still owns the full process tree. Executable output appears in its
+  console instead of agent logs; install/uninstall helper output remains logged.
+  See [console launch behavior](LIFECYCLE.md#platform-behavior).
+- **Large archives:** downloads and ZIP/ZIP64 extraction stream instead of buffering
+  entire archives. Limits are 15 GiB compressed, 15 GiB per extracted file, and
+  30 GiB total extracted (including alias copies). There is no fixed entry-count
+  cap, but ZIP metadata is limited to 16 MiB. Allow enough free disk for the package
+  and installation. Downloads have a 30-minute budget; installs have 60 minutes.
+  See [archive safety](LIFECYCLE.md#downloads-and-bounds).
 - **OpenTTD launches a GUI instead of a dedicated server (server 20):** review
   the server's saved play script. `await run(executable, {});` supplies no
   dedicated-server argument. Save `await run(executable, { "-D": "" });` for

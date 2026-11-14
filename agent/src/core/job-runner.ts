@@ -30,6 +30,7 @@ export class JobRunner {
   private readonly reports = new Set<Promise<void>>();
   private readonly reporting = new Set<number>();
   private readonly terminations = new Map<ChildProcess, Promise<boolean>>();
+  private readonly workerReceipts = new WeakMap<ChildProcess, string>();
   private readonly exitCleanups = new Set<Promise<void>>();
   private readonly reportTimer: ReturnType<typeof setInterval>;
   private closed = false;
@@ -307,7 +308,18 @@ export class JobRunner {
       const deadline = Date.now() + (process.platform === 'win32' ? 7000 : 2000);
       while (Date.now() < deadline) {
         if (process.platform === 'win32') {
-          if (worker.exitCode === 0) return true;
+          if (worker.exitCode === 0) {
+            const receipt = this.workerReceipts.get(worker);
+            if (receipt) {
+              try {
+                await rm(receipt, { force: true });
+                this.workerReceipts.delete(worker);
+              } catch (error) {
+                this.logger.warn('Cannot remove Windows worker cleanup receipt', error);
+              }
+            }
+            return true;
+          }
           if (worker.exitCode !== null || worker.signalCode !== null) break;
           await Bun.sleep(20); continue;
         }
@@ -352,9 +364,15 @@ export class JobRunner {
       this.status(command, 'running');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const env = workerEnvironment(root);
-      worker = process.platform === 'win32' ? await spawnWindowsWorker(resolve(import.meta.dir, 'script-worker.ts'), root, env) : spawn(process.execPath, ['--no-env-file', resolve(import.meta.dir, 'script-worker.ts')], {
-        cwd: root, detached: true, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-      });
+      if (process.platform === 'win32') {
+        const receipt = resolve(this.config.dataDir, `.worker-${command.commandId}.receipt`);
+        worker = await spawnWindowsWorker(resolve(import.meta.dir, 'script-worker.ts'), root, env, receipt);
+        this.workerReceipts.set(worker, receipt);
+      } else {
+        worker = spawn(process.execPath, ['--no-env-file', resolve(import.meta.dir, 'script-worker.ts')], {
+          cwd: root, detached: true, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+        });
+      }
       this.workers.add(worker);
       const current = worker;
       let logBytes = 0;
@@ -372,7 +390,8 @@ export class JobRunner {
       }
       await new Promise<void>((resolveJob, reject) => {
         let settled = false;
-        const timer = setTimeout(() => reject(new Error('Lifecycle script timed out after 10 minutes')), 600_000);
+        const timeoutMinutes = command.operation === 'install' ? 60 : 10;
+        const timer = setTimeout(() => finish(new Error(`Lifecycle script timed out after ${timeoutMinutes} minutes`)), timeoutMinutes * 60_000);
         const finish = (error?: Error) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolveJob(); };
         current.on('error', error => finish(error));
         current.on('exit', (code) => {

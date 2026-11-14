@@ -4,6 +4,7 @@ import { hasMeaningfulBlockly, type ExecutionCommand } from './lifecycle-command
 import { createConfigValueGetter } from './script-config';
 import { connect } from 'node:net';
 import { join } from 'node:path';
+import { windowsHelper } from './platform';
 
 interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string }
 const input = JSON.parse(await Bun.stdin.text()) as WorkerInput;
@@ -18,6 +19,7 @@ if (events) {
 const send = (value: unknown) => events ? events.write(JSON.stringify(value) + '\n') : process.send?.(value);
 const children = new Set<ChildProcess>();
 let managed: ChildProcess | null = null;
+let managedPid: number | undefined;
 let ready = false;
 let managedExited = false;
 // A detached worker must not leave unmanaged game processes behind if its
@@ -44,16 +46,55 @@ function splitArgs(text: string): string[] {
   return result;
 }
 
-async function launch(executable: string, args: string[], cwd: string, manage: boolean, shell = false): Promise<void> {
+function consolePid(child: ChildProcess): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    const cleanup = () => {
+      child.stdout?.off('data', data);
+      child.stdout?.off('end', ended);
+      child.stdout?.off('error', failed);
+      child.off('error', failed);
+      child.off('close', exited);
+    };
+    const failed = (error: Error) => { cleanup(); reject(error); };
+    const exited = (code: number | null) => failed(new Error(`Windows console launcher exited before reporting its PID (code ${code}); rebuild the native helper if outdated`));
+    const ended = () => exited(child.exitCode);
+    const data = (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+      if (text.length > 32 || (text.includes('\n') && !/^[1-9]\d*\r?\n$/.test(text))) {
+        failed(new Error('Invalid Windows console launcher PID report'));
+      } else if (text.endsWith('\n')) {
+        const pid = Number(text.trim());
+        if (!Number.isSafeInteger(pid) || pid > 0xffffffff) { failed(new Error('Invalid Windows console launcher PID')); return; }
+        cleanup(); resolve(pid);
+      }
+    };
+    child.stdout?.on('data', data);
+    child.stdout?.once('end', ended);
+    child.stdout?.once('error', failed);
+    child.once('error', failed);
+    child.once('close', exited);
+  });
+}
+
+async function launch(executable: string, args: string[], cwd: string, manage: boolean, shell = false, consoleWindow?: boolean): Promise<void> {
+  if (consoleWindow !== undefined && typeof consoleWindow !== 'boolean') throw new Error('consoleWindow must be a boolean');
+  consoleWindow = consoleWindow ?? (process.platform === 'win32' && manage);
+  if (consoleWindow && process.platform !== 'win32') throw new Error('consoleWindow requires a Windows agent');
   if (process.platform === 'win32' && !/\.exe$/i.test(executable)) throw new Error('Direct Windows launch requires an .exe; use runCommand for shell scripts');
   if (manage && managed) throw new Error('Only one managed server process is supported');
-  const child = spawn(executable, args, { cwd, env: process.env, windowsVerbatimArguments: process.platform === 'win32' && shell, stdio: ['ignore', 'inherit', 'inherit'] });
+  if (consoleWindow) console.log('Windows console launch enabled; executable output goes to the console, not agent logs');
+  const consoleArgs = shell ? ['--console-shell', executable, args[args.length - 1]!] : ['--console', executable, ...args];
+  const child = spawn(consoleWindow ? windowsHelper : executable, consoleWindow ? consoleArgs : args,
+    { cwd, env: process.env, windowsVerbatimArguments: process.platform === 'win32' && shell && !consoleWindow,
+      windowsHide: consoleWindow, stdio: ['ignore', consoleWindow ? 'pipe' : 'inherit', 'inherit'] });
   children.add(child);
   const spawned = new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
   const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => { children.delete(child); resolve(code); }));
-  await spawned;
+  const pid = consoleWindow ? (await Promise.all([spawned, consolePid(child)]))[1] : (await spawned, child.pid);
   if (manage) {
     managed = child;
+    managedPid = pid;
     void exited.then(code => {
       managedExited = true;
       if (ready) { send({ type: 'process-exit', code }); process.exit(code === 0 ? 0 : 1); }
@@ -70,13 +111,13 @@ try {
   const runtime = {
     ...createFileRuntime(root, controller),
     getConfigValue: createConfigValueGetter(fields.server_config),
-    run: async (exe: string, params: string | Record<string, string> = {}) => {
+    run: async (exe: string, params: string | Record<string, string> = {}, options?: { consoleWindow?: boolean }) => {
       const args = typeof params === 'string' ? splitArgs(params) : Object.entries(params).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)]);
-      await launch(await confinedPath(root, exe), args, root, command.operation === 'start');
+      await launch(await confinedPath(root, exe), args, root, command.operation === 'start', false, options?.consoleWindow);
     },
-    runCommand: async (text: string, cwd = '', options?: { detached?: boolean; newWindow?: boolean }) => {
+    runCommand: async (text: string, cwd = '', options?: { detached?: boolean; newWindow?: boolean; consoleWindow?: boolean }) => {
       const shell = process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'cmd.exe') : '/bin/sh';
-      await launch(shell, process.platform === 'win32' ? ['/d', '/s', '/c', `"${text}"`] : ['-c', text], await confinedPath(root, cwd), command.operation === 'start' && options?.detached === true, true);
+      await launch(shell, process.platform === 'win32' ? ['/d', '/s', '/c', `"${text}"`] : ['-c', text], await confinedPath(root, cwd), command.operation === 'start' && options?.detached === true, true, options?.consoleWindow);
     },
     runInstaller: async (p: string, n: string, args: Array<string | Record<string, string>>) => launch(await confinedPath(root, p, n), args.flatMap(arg => typeof arg === 'string' ? [arg] : Object.entries(arg).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)])), root, false),
     updateRegistry: unsupported('updateRegistry'), editRegistry: unsupported('editRegistry'), deleteRegistry: unsupported('deleteRegistry'),
@@ -119,7 +160,7 @@ try {
     if (managedExited || !children.has(managed)) throw new Error('Managed process exited before script completed');
     ready = true;
   }
-  send({ type: 'complete', pid: (managed as ChildProcess | null)?.pid });
+  send({ type: 'complete', pid: managedPid });
   if (!managed) { if (events) events.end(() => process.exit(0)); else process.exit(0); }
 } catch (error) {
   console.error(error instanceof Error ? error.stack : String(error));

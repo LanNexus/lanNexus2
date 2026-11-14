@@ -68,6 +68,66 @@ static int quote(wchar_t *out, size_t cap, const wchar_t *arg) {
   }
   out[n++] = L'"'; out[n++] = L' '; out[n] = 0; return 1;
 }
+static int consoleFailure(const char *operation) {
+  fprintf(stderr, "Windows console %s failed (error %lu)\n", operation, GetLastError());
+  return 125;
+}
+static int launchConsole(int argc, wchar_t **argv, int shell) {
+  STARTUPINFOW si;
+  PROCESS_INFORMATION pi;
+  wchar_t command[32768] = L"";
+  BOOL owned = FALSE;
+  DWORD code;
+  int i;
+  if (!IsProcessInJob(GetCurrentProcess(), NULL, &owned)) return consoleFailure("ownership check");
+  if (!owned || argc < 3 || (shell && argc != 4) || !safePath(argv[2])) {
+    fprintf(stderr, "Windows console launch requires an owned process and an absolute executable path\n");
+    return 125;
+  }
+  for (i = 2; i < (shell ? 3 : argc); i++) if (!quote(command, 32768, argv[i])) {
+    fprintf(stderr, "Windows console command exceeds the Windows command-line limit\n");
+    return 125;
+  }
+  if (shell) {
+    /* cmd.exe parses /c text itself, not with the executable argv quoting rules. */
+    if (wcslen(command) + wcslen(argv[3]) + 11 >= 32768) {
+      fprintf(stderr, "Windows console command exceeds the Windows command-line limit\n");
+      return 125;
+    }
+    wcscat_s(command, 32768, L"/d /s /c ");
+    wcscat_s(command, 32768, argv[3]);
+  }
+  ZeroMemory(&si, sizeof(si)); ZeroMemory(&pi, sizeof(pi)); si.cb = sizeof(si);
+  /* No inherited pipe handles: the executable gets its own real console handles.
+     Job membership is inherited independently of handle inheritance. */
+  if (!CreateProcessW(argv[2], command, NULL, NULL, FALSE,
+      CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+      NULL, NULL, &si, &pi)) return consoleFailure("creation");
+  if (!IsProcessInJob(pi.hProcess, NULL, &owned) || !owned) {
+    TerminateProcess(pi.hProcess, 125); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    fprintf(stderr, "Windows console child ownership could not be confirmed\n");
+    return 125;
+  }
+  if (ResumeThread(pi.hThread) == (DWORD)-1) {
+    int result = consoleFailure("resume");
+    TerminateProcess(pi.hProcess, 125); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return result;
+  }
+  CloseHandle(pi.hThread);
+  if (printf("%lu\n", pi.dwProcessId) < 0 || fflush(stdout) != 0) {
+    TerminateProcess(pi.hProcess, 125); CloseHandle(pi.hProcess);
+    fprintf(stderr, "Windows console PID delivery failed\n");
+    return 125;
+  }
+  if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0 ||
+      !GetExitCodeProcess(pi.hProcess, &code)) {
+    int result = consoleFailure("exit observation");
+    TerminateProcess(pi.hProcess, 125); CloseHandle(pi.hProcess);
+    return result;
+  }
+  CloseHandle(pi.hProcess);
+  return (int)code;
+}
 int wmain(int argc, wchar_t **argv) {
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
@@ -76,6 +136,8 @@ int wmain(int argc, wchar_t **argv) {
   HANDLE inputRead = NULL, inputWrite = NULL, handles[3], thread;
   SIZE_T bytes = 0; wchar_t command[32768] = L"";
   char byte = 0; DWORD got = 0, written, start; int i;
+  if (argc >= 2 && !wcscmp(argv[1], L"--console")) return launchConsole(argc, argv, 0);
+  if (argc >= 2 && !wcscmp(argv[1], L"--console-shell")) return launchConsole(argc, argv, 1);
   if (argc == 3 && !wcscmp(argv[1], L"--protect")) return protect(argv[2]);
   if (argc == 3 && !wcscmp(argv[1], L"--check-path")) return safePath(argv[2]) ? 0 : 1;
   job = CreateJobObjectW(NULL, NULL);
