@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from 'bun:test';
-import { lstat, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
 import { JobRunner } from '../src/core/job-runner';
 import { confinedPath, createFileRuntime, downloadUpload, extractZip } from '../src/core/script-runtime';
 import { hasMeaningfulBlockly } from '../src/core/lifecycle-commands';
+import { workerEnvironment } from '../src/core/platform';
 import type { AgentConfig } from '../src/config';
 import type { AgentLogger } from '../src/logger';
 import type { ServerClient } from '../src/api/server-client';
@@ -65,6 +66,20 @@ function storedZip(name: string, text: string): Buffer {
   const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(central.length + filename.length, 12); end.writeUInt32LE(local.length + filename.length + data.length, 16);
   return Buffer.concat([local, filename, data, central, filename, end]);
 }
+
+test.skipIf(process.platform !== 'win32')('extractArchive supports profile source and destination paths', async () => {
+  const root = await temporary();
+  const profile = join(root, 'profile');
+  const install = join(root, 'install');
+  await Bun.write(join(profile, 'archive.zip'), storedZip('server.txt', 'installed'));
+  await Bun.write(join(install, 'marker'), '');
+  const runtime = createFileRuntime(install, 'http://localhost:3000', profile);
+
+  await runtime.extractArchive('%USERPROFILE%', 'archive.zip', '%USERPROFILE%/output');
+  expect(await Bun.file(join(profile, 'output', 'server.txt')).text()).toBe('installed');
+  await expect(runtime.extractArchive('%USERPROFILE%', 'archive.zip', '%USERPROFILE%/../outside'))
+    .rejects.toThrow();
+});
 
 type ZipFixture = { name: string; data?: string | Buffer; mode?: number; deflate?: boolean };
 function fixtureZip(entries: ZipFixture[]): Buffer {
@@ -254,6 +269,72 @@ test('saved install script reads each command configuration snapshot in a creden
       expect(await Bun.file(join(instance, 'config.json')).json()).toEqual(snapshot);
     }
   } finally { await runner.close(); controller.stop(true); }
+});
+
+test('Windows worker rejects unavailable or relative account profiles', () => {
+  const originalProfile = process.env.USERPROFILE;
+  const originalSystemRoot = process.env.SystemRoot;
+  try {
+    process.env.SystemRoot = 'C:\\Windows';
+    for (const profile of [undefined, '', 'relative\\profile', 'C:profile']) {
+      if (profile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = profile;
+      expect(() => workerEnvironment('C:\\instance', 'win32')).toThrow('Windows USERPROFILE must be an absolute local path');
+    }
+  } finally {
+    if (originalProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = originalProfile;
+    if (originalSystemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = originalSystemRoot;
+  }
+});
+
+test.skipIf(process.platform !== 'win32')('worker and launched executable share the account profile used by file helpers', async () => {
+  const root = await temporary(), profile = join(root, 'profile'), data = join(root, 'data');
+  await mkdir(profile);
+  const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+  if (!systemRoot) throw new Error('SystemRoot is required');
+  await copyFile(join(systemRoot, 'System32', 'cmd.exe'), join(profile, 'cmd.exe'));
+  const originalProfile = process.env.USERPROFILE;
+  process.env.USERPROFILE = profile;
+  const zip = storedZip('server.txt', 'installed');
+  const config = 'sv.serverName "Profile Config"';
+  const controller = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: request =>
+    new Response(new URL(request.url).pathname.endsWith('.con') ? config : zip) });
+  const server = `http://127.0.0.1:${controller.port}`;
+  const reports: Array<Record<string, unknown>> = [];
+  const client = { agentId: 7, token: 'test-token', async reportRunStatus() {}, async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); } } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir: data, server, ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig, logger, client);
+  try {
+    const now = Date.now();
+    const installScript = `
+      if (process.env.USERPROFILE !== ${JSON.stringify(profile)} || process.env.HOME !== ${JSON.stringify(profile)}) throw new Error('worker profile mismatch');
+      if (process.env.TEMP !== installPath || process.env.TMP !== installPath) throw new Error('temporary path mismatch');
+      if (Object.values(process.env).includes('test-token')) throw new Error('credential leaked');
+      await run('%USERPROFILE%/cmd.exe', { '/c': 'exit 0' });
+      await runInstaller('%USERPROFILE%', 'cmd.exe', ['/c', 'exit 0']);
+      await runCommand('echo profile > cwd.txt', '%USERPROFILE%');
+      await runCommand('echo %USERPROFILE%> profile.txt & echo %HOME%> home.txt', '%USERPROFILE%');
+      await downloadServerConfig('_serverSettings.con', '%USERPROFILE%/Documents/Battlefield 2/ServerConfigs',
+        '_serverSettings.con', '/uploads/servers/configs/settings.con');
+      await runCommand('type "%USERPROFILE%\\\\Documents\\\\Battlefield 2\\\\ServerConfigs\\\\_serverSettings.con" > loaded-config.txt');
+    `;
+    const command = { version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 1, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+      input: { game_server_id: 1, archive: `${server}/uploads/servers/archives/server.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex'), install_script: installScript } };
+    expect((await runner.accept(command)).accepted).toBe(true);
+    for (let i = 0; !reports.length && i < 200; i++) await Bun.sleep(25);
+    expect(reports[0]).toMatchObject({ isInstalled: true, installStatus: 'idle' });
+    expect((await Bun.file(join(profile, 'cwd.txt')).text()).trim()).toBe('profile');
+    expect((await Bun.file(join(profile, 'profile.txt')).text()).trim()).toBe(profile);
+    expect((await Bun.file(join(profile, 'home.txt')).text()).trim()).toBe(profile);
+    const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+    expect(await Bun.file(join(data, 'instances', namespace, '7', '1', 'loaded-config.txt')).text()).toBe(config);
+  } finally {
+    await runner.close();
+    controller.stop(true);
+    if (originalProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = originalProfile;
+  }
 });
 
 test('authenticated queue deduplicates before acknowledgment and manages spawned start/stop', async () => {

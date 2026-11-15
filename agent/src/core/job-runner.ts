@@ -2,14 +2,13 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { mkdir, rm, readdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import type { AgentConfig } from '../config';
 import type { AgentLogger } from '../logger';
 import type { ServerClient } from '../api/server-client';
 import { executionCommandSchema, commandExpired, type ExecutionCommand, type CommandAcceptance } from './lifecycle-commands';
 import { MAX_COMMAND_BYTES } from '../api/lifecycle-protocol';
-import { backendReady, protectDataDirectory, workerEnvironment } from './platform';
-import { spawnWindowsWorker } from './windows-worker';
+import { backendReady, protectDataDirectory, terminateWindowsProcessTree, workerEnvironment } from './platform';
 
 export const MAX_MANAGED_SERVERS = 8;
 export const MAX_COMMAND_HISTORY = 1024;
@@ -30,7 +29,6 @@ export class JobRunner {
   private readonly reports = new Set<Promise<void>>();
   private readonly reporting = new Set<number>();
   private readonly terminations = new Map<ChildProcess, Promise<boolean>>();
-  private readonly workerReceipts = new WeakMap<ChildProcess, string>();
   private readonly exitCleanups = new Set<Promise<void>>();
   private readonly reportTimer: ReturnType<typeof setInterval>;
   private closed = false;
@@ -274,8 +272,12 @@ export class JobRunner {
   }
 
   private kill(worker: ChildProcess): void {
-    if (process.platform === 'win32') { worker.stdin?.end(); return; }
     if (!worker.pid) return;
+    if (process.platform === 'win32') {
+      try { terminateWindowsProcessTree(worker.pid); }
+      catch (error) { this.logger.error('Windows process-tree termination failed', error); }
+      return;
+    }
     try { process.kill(-worker.pid, 'SIGKILL'); } catch { try { worker.kill('SIGKILL'); } catch {} }
   }
 
@@ -304,25 +306,25 @@ export class JobRunner {
     const existing = this.terminations.get(worker);
     if (existing) return existing;
     const pending = (async () => {
-      this.kill(worker);
-      const deadline = Date.now() + (process.platform === 'win32' ? 7000 : 2000);
-      while (Date.now() < deadline) {
-        if (process.platform === 'win32') {
-          if (worker.exitCode === 0) {
-            const receipt = this.workerReceipts.get(worker);
-            if (receipt) {
-              try {
-                await rm(receipt, { force: true });
-                this.workerReceipts.delete(worker);
-              } catch (error) {
-                this.logger.warn('Cannot remove Windows worker cleanup receipt', error);
-              }
-            }
-            return true;
-          }
-          if (worker.exitCode !== null || worker.signalCode !== null) break;
-          await Bun.sleep(20); continue;
+      if (process.platform === 'win32') {
+        if (worker.exitCode !== null || worker.signalCode !== null) return true;
+        try { terminateWindowsProcessTree(worker.pid!); }
+        catch (error) {
+          if (await this.waitForExit(worker, 250)) return true;
+          this.logger.error('Windows process-tree termination failed', error);
+          return false;
         }
+        const deadline = Date.now() + 7000;
+        while (Date.now() < deadline) {
+          if (worker.exitCode !== null || worker.signalCode !== null) return true;
+          await Bun.sleep(20);
+        }
+        this.logger.error('Process termination unconfirmed; retaining ownership and capacity');
+        return false;
+      }
+      this.kill(worker);
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
         const exited = worker.exitCode !== null || worker.signalCode !== null;
         if (exited && (!worker.pid || !await this.groupAlive(worker.pid))) return true;
         await Bun.sleep(20);
@@ -332,6 +334,21 @@ export class JobRunner {
     })().finally(() => this.terminations.delete(worker));
     this.terminations.set(worker, pending);
     return pending;
+  }
+
+  private waitForExit(worker: ChildProcess, timeoutMs: number): Promise<boolean> {
+    if (worker.exitCode !== null || worker.signalCode !== null) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        worker.off('exit', exited);
+        resolve(false);
+      }, timeoutMs);
+      const exited = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      worker.once('exit', exited);
+    });
   }
 
   private releaseManaged(serverId: number, worker: ChildProcess): void {
@@ -364,15 +381,11 @@ export class JobRunner {
       this.status(command, 'running');
       await mkdir(root, { recursive: true, mode: 0o700 });
       const env = workerEnvironment(root);
-      if (process.platform === 'win32') {
-        const receipt = resolve(this.config.dataDir, `.worker-${command.commandId}.receipt`);
-        worker = await spawnWindowsWorker(resolve(import.meta.dir, 'script-worker.ts'), root, env, receipt);
-        this.workerReceipts.set(worker, receipt);
-      } else {
-        worker = spawn(process.execPath, ['--no-env-file', resolve(import.meta.dir, 'script-worker.ts')], {
-          cwd: root, detached: true, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-        });
-      }
+      worker = fork(resolve(import.meta.dir, 'script-worker.ts'), [], {
+        cwd: root, detached: process.platform !== 'win32', env,
+        execPath: process.execPath, execArgv: ['--no-env-file'],
+        stdio: ['pipe', 'pipe', 'pipe', 'ipc'], windowsHide: true,
+      });
       this.workers.add(worker);
       const current = worker;
       let logBytes = 0;
@@ -419,13 +432,17 @@ export class JobRunner {
           }
           else if (event.type === 'failed') finish(new Error(event.message ?? 'Worker script failed'));
         });
-        const input = JSON.stringify({ command, root, controller: this.config.server, ip: this.config.ip });
-        if (process.platform === 'win32') {
-          if (Buffer.byteLength(input) >= 524288) { finish(new Error('Worker input exceeds 512 KiB')); return; }
-          current.stdin!.write(input + '\n');
-        } else current.stdin!.end(input);
+        const input = JSON.stringify({
+          command, root, controller: this.config.server, ip: this.config.ip,
+          userProfile: process.platform === 'win32' ? process.env.USERPROFILE : undefined,
+        });
+        if (Buffer.byteLength(input) >= 524288) { finish(new Error('Worker input exceeds 512 KiB')); return; }
+        current.stdin!.end(input);
       });
-      if (process.platform === 'win32' && command.operation !== 'start' && !await this.terminate(current)) throw new Error('Worker job cleanup unconfirmed');
+      if (process.platform === 'win32' && command.operation !== 'start' &&
+          !await this.waitForExit(current, 1000) && !await this.terminate(current)) {
+        throw new Error('Worker job cleanup unconfirmed');
+      }
       if (command.operation === 'install') {
         this.finishInstall(command, true, 'completed');
       } else if (command.operation === 'uninstall') {

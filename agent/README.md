@@ -45,35 +45,37 @@ can interrupt running servers; use `start` for persistent hosts.
 ### Native Windows setup
 
 Use native Windows Bun, not WSL, for Windows game-server executables. From
-`agent/` in PowerShell, install dependencies and build the native supervisor
-before starting the agent:
+`agent/` in PowerShell, install dependencies and start the agent:
 
 ```powershell
 bun install
 Copy-Item .env.example .env # optional
-& .\native\windows\build.ps1
 bun run start -- --server https://lannexus.example.com --name "Windows Game Host"
 ```
 
-The source build requires the MSVC C compiler and Windows SDK (Visual Studio
-Build Tools with the C++ workload); ordinary runtime use does not require a
-compiler. Use a developer PowerShell with the compiler available. The supervisor
-uses Windows Job Objects for process-tree ownership; it is not a Windows service
-installer. Run under a dedicated non-administrator account, and restrict the
-agent installation and data directory with Windows ACLs. POSIX `0600` modes do
-not establish equivalent Windows access restrictions.
+No native compiler or helper build is required. Lifecycle workers and command
+shells run under Bun. Windows process-tree cleanup uses `taskkill /T /F` on the
+agent-owned worker; unlike a Job Object, this is not kernel-enforced ownership,
+and detached descendants may escape cleanup. Run under a dedicated
+non-administrator account. The agent restricts its private data directory with
+Windows ACLs; POSIX `0600` modes do not establish equivalent Windows access
+restrictions.
 
 Review each saved server script and archive for its target OS. Linux commands
 such as `chmod`, Linux binaries, and POSIX shell syntax are not converted to
-Windows equivalents. `run` launches an executable directly; `.bat`/`.cmd` files
-need an explicit shell command via `runCommand`. There is no UAC elevation or
-registry-helper support. See [platform behavior](LIFECYCLE.md#platform-behavior).
+Windows equivalents. `run` launches through `cmd.exe` on Windows, preserving
+literal key/value arguments and using the install folder as its working directory;
+Linux still launches directly. Use `runCommand` to pass shell syntax or
+`.bat`/`.cmd` files to `cmd.exe`. Command output is captured
+in agent logs; `consoleWindow: true` is unsupported. There is no UAC elevation
+or registry-helper support. See [platform behavior](LIFECYCLE.md#platform-behavior).
 
 Before relying on a Windows deployment, verify install/start/stop/uninstall with
 the actual native server, including paths containing spaces, child-process
 cleanup, agent interruption, and restart reconciliation. Verify that unrelated
 processes survive stop and that no owned server remains after agent termination.
-These native checks are pending; a successful Linux test run is not a substitute.
+The Bun smoke tests do not establish deployment-specific compatibility or strict
+process-tree containment.
 
 ## Configuration
 
@@ -193,13 +195,10 @@ reconnection fix.
 - **Script failure:** inspect the server/job/operation-prefixed logs. Missing
   generated JavaScript requires saving the script again; unsupported helpers,
   checksum mismatches, download restrictions, and nonzero process exits fail work.
-- **Windows console-size assertion (for example BF2):** older headless launches
-  lacked real console output handles. The updated agent automatically uses the
-  native console backend for Windows managed starts. Rebuild the local supervisor
-  and restart the agent; no remote controller/client or saved-script update is
-  needed. Stop still owns the full process tree. Executable output appears in its
-  console instead of agent logs; install/uninstall helper output remains logged.
-  See [console launch behavior](LIFECYCLE.md#platform-behavior).
+- **Windows server requires a real console:** lifecycle launches capture output
+  in agent logs and do not open a separate console window. `consoleWindow: true`
+  fails explicitly; configure the server for redirected output or another
+  supported launch mode. Use `runCommand` for shell commands and batch files.
 - **Large archives:** downloads and ZIP/ZIP64 extraction stream instead of buffering
   entire archives. Limits are 15 GiB compressed, 15 GiB per extracted file, and
   30 GiB total extracted (including alias copies). There is no fixed entry-count

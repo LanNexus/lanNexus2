@@ -3,8 +3,8 @@
 See [README.md](README.md) for setup, transport opt-in, logging retention, and
 troubleshooting. This runtime supports a subset of saved ServerV2-generated
 helpers on native Linux and Windows, not full legacy compatibility. Native
-Windows execution remains pending verification on a Windows host; Linux checks
-alone do not certify Windows process cleanup or game-server compatibility.
+Windows smoke coverage exercises Bun workers and shell launches, but deployment
+hosts must still verify game-server compatibility and process-tree cleanup.
 
 Execution is enabled only over HTTPS, or with the explicit insecure-execution
 configuration flag for a trusted LAN. Legacy HTTP jobs and `jobs.jsonl` are never
@@ -41,21 +41,21 @@ is never regenerated. A meaningful workspace without generated code is rejected.
 ## Supported helpers
 
 - `run(executable, string | Record<string,string>, options?)`: starts an executable under
-  the install root. Object entries preserve argument boundaries and order; raw
+  the install root or an allowed Windows profile path. Object entries preserve argument boundaries and order; raw
   strings support single/double quoted arguments and escaped whitespace, without
   shell expansion. Start operations must spawn exactly one tracked process.
-  Windows managed starts automatically open a real console; Linux keeps its
-  existing process-group launch. No controller, client or saved-script update
-  is required. An explicit third argument `{ consoleWindow: false }` selects
-  redirected output instead on Windows.
+  Windows runs the executable through `cmd.exe /d /v:on /s /c`, keeping key/value
+  arguments literal and using the install root as the working directory.
+  Linux keeps direct executable launch. Output is captured in agent logs.
+  `{ consoleWindow: true }` fails explicitly because opening a separate Windows
+  console requires a native launcher. No controller or client update is required.
 - `runCommand(command, cwd, options)`: runs `/bin/sh -c` on Linux or
   `cmd.exe /d /s /c` on Windows in a confined working
   directory. It waits for successful exit by default, including during start.
   During start, explicit `{ detached: true }` tracks the command as the server
-  launch instead, using a real console automatically on Windows. Non-managed
-  commands retain redirected output; `{ consoleWindow: true }` explicitly opens
-  a Windows console for them without implying `detached: true`. Legacy `newWindow`
-  remains ignored; the default follows the agent OS. Commands remain owned by the agent.
+  launch instead. `{ consoleWindow: true }` is unsupported; command output is
+  captured in agent logs. Legacy `newWindow` remains ignored. Commands remain
+  owned by the agent.
 - `runInstaller(path, name, args)`: awaits an executable, with ordered mixed
   string/object arguments. This does not implement Windows MSI elevation.
 - `createFolder`, `createFile`, `appendFile`, `removeFolder`, `removeFile`,
@@ -63,6 +63,15 @@ is never regenerated. A meaningful workspace without generated code is rejected.
   `toUtf16LE`, `toANSI`, and `log`.
 - `downloadServerConfig(configName, destPath, destName, configUrl)` and
   `extractArchive(srcPath, srcName, destPath)`.
+
+Script file paths, executable paths, and working directories normally resolve
+within the server install directory. On Windows, a path beginning with
+`%USERPROFILE%` instead resolves beneath the profile of the account running the
+agent, for example
+`%USERPROFILE%\Documents\Battlefield 2\ServerConfigs`. The path must
+remain inside that profile; traversal and reparse paths are rejected. File
+helpers can modify or delete profile files, but cannot remove or move the profile
+root. This does not expand placeholders inside command text or arguments.
 
 All generated bare context names are supplied. Game ID/name/type come from game
 metadata, not the server identity or GameDig query type. Missing optional values
@@ -76,44 +85,38 @@ never a remotely supplied PID.
 
 ## Platform behavior
 
-Linux process ownership uses the worker's POSIX process group. Windows uses a
-native Job Object supervisor; a Windows process-tree implementation is required,
-not PID-only termination or a `taskkill` fallback. Loss of the ownership channel
-must terminate owned work rather than leave an unmanaged server running.
-Each Windows worker receives a unique cleanup-receipt path outside its install
-tree. The supervisor exits successfully only after confirming its Job Object is
-empty and writing the receipt; the agent then removes the receipt. Exit code 125
-means supervisor setup or cleanup could not be confirmed, not an installer exit
-code.
+Linux process ownership uses the worker's POSIX process group. Windows runs the
+worker directly under Bun and uses `taskkill /T /F` on the agent-owned worker PID
+to stop its process tree. This is weaker than kernel Job Object ownership:
+detached descendants may escape, so deployments that require strict process-tree
+containment should not rely on this backend. The agent reports stopped only
+after `taskkill` succeeds and the worker exits. Loss of the ownership channel
+triggers the worker to terminate its tracked process tree.
 
-`run` and `runInstaller` launch executables directly, without implicit shell
-expansion or automatic `.bat`/`.cmd` handling. Use `runCommand` explicitly for
+`run` launches through `cmd.exe` on Windows and directly on Linux. Arguments
+remain literal: `%USERPROFILE%`, `@HOME@`, and shell operators in argument values
+are not expanded or interpreted. `runInstaller` still launches directly.
+Neither helper automatically handles `.bat`/`.cmd` files. Use `runCommand` explicitly for
 shell commands. Its syntax is platform-specific: POSIX shell on Linux, Windows
 command-shell syntax on Windows, not PowerShell. Prefer object arguments for
 `run` to preserve argument boundaries, especially for paths containing spaces.
 Windows installers run with the agent account's existing privileges; there is
 no UAC prompt, elevation, registry support, or Windows service installer.
 
-Windows managed starts require a rebuilt supervisor with console support. They remain inside
-the existing Job Object, report the actual executable PID (the shell PID for
-`runCommand`), and are terminated by Stop, agent shutdown, or ownership-channel loss.
-Their executable stdout/stderr go to the console, not the agent log stream;
-script and launcher diagnostics still reach agent logs. Closing the console
-terminates its attached applications. `consoleWindow: true` fails explicitly on Linux.
-The console backend needs no additional options in an existing BF2 Play script:
+Windows managed starts report the shell PID for both `run` and
+`runCommand`. `runCommand` passes command text to `cmd.exe`; use it for `.bat`
+and `.cmd` files. Standard output and errors are forwarded to agent logs.
+`consoleWindow: true` is unsupported on all platforms.
 
-```javascript
-await run(executable, {
-  '+config': '@HOME@/ServerConfigs/_serverSettings.con',
-  '+mapList': '@HOME@/ServerConfigs/_maplist.con',
-  '+modPath': 'mods/bf2',
-  '+ignoreAsserts': '1',
-});
-```
-
-This changes console handling only. BF2's profile/config lookup still uses the
-worker environment, whose `HOME` and `USERPROFILE` point to the instance.
-Verify custom config paths separately; saved scripts and files are not rewritten.
+On Windows, the worker and launched executables receive the agent account's
+`USERPROFILE` as both `USERPROFILE` and `HOME`, matching
+the profile used by `%USERPROFILE%` file helpers. An unavailable or non-local
+absolute `USERPROFILE` fails execution explicitly. `TEMP` and `TMP` remain scoped
+to the instance, and the rest of the agent environment (including credentials) is
+not inherited. Linux keeps its instance-scoped `HOME`.
+BF2 determines how to resolve `@HOME@`; verify custom config paths separately.
+Every referenced config, including the map list, must already exist or be downloaded
+by the saved script. Saved scripts and files are not rewritten.
 
 This default applies to future Windows managed starts only. Install/uninstall
 helpers retain redirected output. Restart the local agent after updating; the
@@ -225,7 +228,7 @@ strict UTF-8 basename naming a direct regular-file entry in the same archive
 directory. Aliases become independent regular-file copies; no filesystem symlinks
 are created. Absolute or escaping targets, missing targets, alias chains, cycles,
 and directory targets are rejected. Filesystem helpers
-reject paths outside the install root and existing symlink components. These
+reject paths outside the selected install or Windows profile root and existing symlink components. These
 checks are safety guards, not protection against malicious administrator JS or
 concurrent hostile filesystem mutation.
 

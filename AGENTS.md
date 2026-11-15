@@ -757,12 +757,13 @@ interception/modification. Administrator scripts are trusted code, not sandboxed
 run as a dedicated unprivileged account. See [agent/README.md](agent/README.md)
 and [agent/LIFECYCLE.md](agent/LIFECYCLE.md) for the runtime contract.
 
-Native Linux uses POSIX process groups; native Windows uses a Job Object
-supervisor. Windows verification is pending on a native host; Linux checks do
-not establish Windows runtime correctness. Windows source builds require MSVC
-and the Windows SDK, but ordinary runtime use does not require a compiler.
-Protect the Windows agent installation and data with ACLs; POSIX file modes are
-not equivalent. There is no UAC elevation or Windows service installer.
+Native Linux uses POSIX process groups. Windows lifecycle execution runs directly
+under Bun and uses `taskkill /T /F` for process-tree cleanup; this is weaker than
+Job Object ownership, and detached descendants may escape cleanup. Windows
+smoke coverage does not establish compatibility with deployed game servers or
+guarantee cleanup of detached descendants. The agent applies Windows ACLs to
+private data; POSIX file modes are not equivalent. There is no UAC elevation or
+Windows service installer.
 
 ### Module layout (`agent/`)
 
@@ -798,9 +799,9 @@ with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600)
 opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
 for the same controller. A `409` means the name is taken; reuse the original
 token/data directory or choose another name. One writer per data directory.
-The `0600` mode describes POSIX permissions; restrict Windows state with ACLs.
-See [native Windows setup](agent/README.md#native-windows-setup) for the required
-supervisor build before running on Windows.
+The `0600` mode describes POSIX permissions; Windows ACLs are applied by the
+agent. No native supervisor build is required. See
+[native Windows setup](agent/README.md#native-windows-setup).
 
 ### Agent identity and authentication
 
@@ -842,9 +843,10 @@ Interrupted work fails closed on restart and is not replayed. Historical
 `jobs.jsonl` and `installed.json` never authorize execution. Saved generated JS is
 authoritative; registry helpers, `getOrStartServer`, and recursive `copyFolder`
 are unsupported. Managed processes must remain in the foreground. `run` launches
-executables directly, without implicit batch-file handling; `runCommand` uses
-`/bin/sh -c` on Linux and `cmd.exe /d /s /c` on Windows. Saved Linux scripts,
-paths, and archives are never automatically converted for Windows.
+through `cmd.exe` on Windows with literal argv and the install-root working
+directory, and directly on Linux, without implicit batch-file handling. `runCommand` passes
+command text to `/bin/sh -c` on Linux or `cmd.exe /d /s /c` on Windows. Saved
+Linux scripts, paths, and archives are never automatically converted for Windows.
 
 Remote logs include debug independently of the local log level, rendered context,
 and bounded Error stacks. The durable controller-scoped outbox retains at most
