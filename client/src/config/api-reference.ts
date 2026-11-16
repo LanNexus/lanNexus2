@@ -238,7 +238,7 @@ export const endpointDefinitions: EndpointDefinition[] = [
     category: 'Games',
     auth: 'admin',
     description: 'Upload a game archive',
-    notes: 'Multipart form. Field: archive (ZIP). Max 15 GB; ZIP magic bytes are verified.',
+    notes: 'Multipart form. Field: archive (ZIP). Default limit: 50 GiB (53,687,091,200 bytes), configurable with ARCHIVE_UPLOAD_MAX_BYTES. ZIP magic bytes are verified. The separate agent installation limit remains 15 GiB.',
   },
   {
     id: 'games.create',

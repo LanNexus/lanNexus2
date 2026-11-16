@@ -1,0 +1,91 @@
+import yazl from 'yazl';
+import { Transform, type Writable, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createReadStream, statSync, type ReadStream } from 'node:fs';
+import type { Response } from 'express';
+import { BadRequestError } from '@/shared/errors';
+import { env } from '@/config';
+import { acquireTransfer } from './transfer-admission';
+
+export interface ZipPlan {
+  filename: string;
+  entries: Array<{ name: string; path: string } | { name: string; data: Buffer }>;
+}
+
+function validatePlan(plan: ZipPlan): void {
+  if (plan.entries.length > 1000 || new Set(plan.entries.map(entry => entry.name)).size !== plan.entries.length) throw new BadRequestError('Export contains too many or duplicate entries');
+  let total = 0;
+  for (const entry of plan.entries) {
+    if ('data' in entry) {
+      if (entry.data.length > 1_000_000) throw new BadRequestError('Export manifest is too large');
+      total += entry.data.length;
+    } else {
+      const stat = statSync(entry.path);
+      if (!stat.isFile()) throw new BadRequestError('Export source is not a regular file');
+      if (entry.name.startsWith('archive/') && stat.size > env.ARCHIVE_UPLOAD_MAX_BYTES) throw new BadRequestError('Archive exceeds the raw archive size limit');
+      total += stat.size;
+    }
+  }
+  if (total > env.REPO_UPLOAD_MAX_BYTES) throw new BadRequestError('Export exceeds the transfer size limit');
+}
+
+/** ZIP64 is forced even for small exports so the format never changes at 4 GiB. */
+export async function writeZip(plan: ZipPlan, output: Writable, maxBytes = Infinity, signal?: AbortSignal): Promise<void> {
+  const zip = new yazl.ZipFile();
+  const outputStream = zip.outputStream as Readable;
+  const inputs = new Set<ReadStream>();
+  let stopped = false;
+  let bytes = 0;
+  const cap = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+    bytes += chunk.length;
+    callback(bytes > maxBytes ? new BadRequestError('Export exceeds the transfer size limit') : null, chunk);
+  } });
+  zip.on('error', (error) => outputStream.destroy(error));
+  const writing = pipeline(outputStream, cap, output, { signal });
+  try {
+    validatePlan(plan);
+    for (const entry of plan.entries) {
+      if ('data' in entry) {
+        if (entry.data.length > 1_000_000) throw new BadRequestError('Export manifest is too large');
+        zip.addBuffer(entry.data, entry.name, { compress: false });
+      } else {
+        const stat = statSync(entry.path);
+        if (!stat.isFile()) throw new BadRequestError('Export source is not a regular file');
+        zip.addReadStreamLazy(entry.name, { compress: false, size: stat.size, mtime: stat.mtime }, (callback) => {
+          if (stopped) { callback(new Error('Export cancelled'), undefined as never); return; }
+          const input = createReadStream(entry.path);
+          let read = 0;
+          input.on('data', (chunk) => {
+            read += Buffer.byteLength(chunk);
+            if (entry.name.startsWith('archive/') && read > env.ARCHIVE_UPLOAD_MAX_BYTES) input.destroy(new BadRequestError('Archive exceeds the raw archive size limit'));
+          });
+          inputs.add(input);
+          input.on('error', (error) => outputStream.destroy(error));
+          input.on('close', () => inputs.delete(input));
+          callback(null, input);
+        });
+      }
+    }
+    zip.end({ forceZip64Format: true, comment: '' });
+    await writing;
+  } catch (error) {
+    outputStream.destroy(error instanceof Error ? error : new Error('ZIP export failed'));
+    await writing.catch(() => {});
+    throw error;
+  } finally {
+    stopped = true;
+    for (const input of inputs) input.destroy();
+    outputStream.destroy();
+  }
+}
+
+export async function sendZip(plan: ZipPlan, res: Response): Promise<void> {
+  const release = acquireTransfer();
+  try {
+    validatePlan(plan);
+    res.status(200);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${plan.filename}"`);
+    await writeZip(plan, res, env.REPO_UPLOAD_MAX_BYTES, AbortSignal.timeout(env.HTTP_TRANSFER_TIMEOUT_MS));
+  } finally { release(); }
+}

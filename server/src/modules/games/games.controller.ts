@@ -13,6 +13,7 @@ import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
 import { UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '../../middleware/upload';
 import { exportGame } from './games.export';
+import { sendZip } from '@/shared/utils/zip-export';
 import { ServerResource } from '../servers/servers.resource';
 import { env } from '../../config';
 import { queryGameServer } from '../query/gamedig.service';
@@ -140,13 +141,7 @@ export async function exportGameController(req: Request, res: Response) {
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   assertGameVisible(req, game);
 
-  const { buffer, filename } = exportGame(game);
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  res.setHeader('Content-Length', buffer.length.toString());
-  res.status(200);
-  res.end(buffer);
+  await sendZip(exportGame(game), res);
 }
 
 export async function createGame(req: Request) {

@@ -202,6 +202,17 @@ export const useServersStore = defineStore('servers', () => {
     if (current.value?.id === id) configs.value = configs.value.filter((c) => c.id !== configId);
   }
 
+  async function saveConfigContent(id: number, configId: number, payload: serversApi.UpdateServerConfigContentPayload) {
+    const detailToken = detailReadToken;
+    const configToken = ++configReadToken;
+    const result = await serversApi.updateServerConfigContent(id, configId, payload);
+    if (detailToken === detailReadToken && configToken === configReadToken && current.value?.id === id) {
+      configs.value = configs.value.map((config) => config.id === configId ? result.config : config);
+      current.value.configs = current.value.configs.map((config) => config.id === configId ? result.config : config);
+    }
+    return result;
+  }
+
   async function fetchLiveStatus(id: number, params?: ServerStatusParams) {
     liveStatus.value = await serversApi.getServerLiveStatus(id, params);
     return liveStatus.value;
@@ -240,15 +251,7 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function exportServer(id: number) {
-    const blob = await serversApi.exportServer(id);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `server-${id}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    await serversApi.exportServer(id);
   }
 
   async function importServer(file: File) {
@@ -318,6 +321,7 @@ export const useServersStore = defineStore('servers', () => {
     fetchConfigs,
     uploadConfig,
     deleteConfig,
+    saveConfigContent,
     fetchLiveStatus,
     installServer,
     uninstallServer,

@@ -11,7 +11,24 @@ import { getSignInBranding } from '@/modules/admin/branding';
 import { startReadinessCoordinator, stopReadinessCoordinator } from '@/modules/servers/servers.readiness';
 
 const app = createApp();
-const server = createServer(app);
+const server = createServer((req, res) => {
+  // Bun's node:http adapter uses Bun.serve internally (large bodies are already
+  // permitted), but socket idle timeouts cannot exceed 255 seconds. Bound the
+  // whole upload/response instead, including streaming downloads and processing.
+  const deadline = setTimeout(() => {
+    res.destroy();
+    req.destroy();
+  }, env.HTTP_TRANSFER_TIMEOUT_MS);
+  deadline.unref();
+  const clearDeadline = () => clearTimeout(deadline);
+  res.once('finish', clearDeadline);
+  res.once('close', clearDeadline);
+  app(req, res);
+});
+server.requestTimeout = env.HTTP_TRANSFER_TIMEOUT_MS;
+// Keep the separate short header deadline; it must not limit the body transfer.
+server.headersTimeout = Math.min(60000, env.HTTP_TRANSFER_TIMEOUT_MS);
+server.setTimeout(0);
 
 // Initialize WebSocket servers on the same HTTP server. Both are created with
 // `noServer` and share one upgrade dispatcher (see ws/upgrade.ts).

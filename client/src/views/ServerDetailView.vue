@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch, computed } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { Download, Upload, Trash2, RefreshCw, FileDown } from 'lucide-vue-next';
+import { Download, RefreshCw, FileDown } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
-import type { ServerDetail, ServerConfig } from '../api/servers';
+import type { ServerDetail } from '../api/servers';
 import { formatBytes } from '../utils/format';
 import PageLayout from '../components/PageLayout.vue';
-import FormField from '../components/FormField.vue';
 import ServerConfiguration from '../components/ServerConfiguration.vue';
 
 const route = useRoute();
@@ -20,17 +19,10 @@ const { current: server, loading, configs, liveStatus } = storeToRefs(store);
 const error = ref('');
 const statusError = ref('');
 const statusLoading = ref(false);
-const archiveUploading = ref(false);
-const configUploading = ref(false);
-const configName = ref('');
-const configDescription = ref('');
-const configFile = ref<File | null>(null);
 const deleting = ref(false);
 const exporting = ref(false);
 const lifecycleLoading = ref(false);
 
-const archiveInput = ref<HTMLInputElement | null>(null);
-const configInput = ref<HTMLInputElement | null>(null);
 
 const SCRIPT_TABS = [
   { key: 'install', label: 'Install' },
@@ -40,7 +32,6 @@ const SCRIPT_TABS = [
   { key: 'query', label: 'Query' },
 ] as const;
 
-const configFileName = computed(() => configFile.value?.name || 'No file selected');
 
 function parseId(): number | null {
   const id = Number(route.params.id);
@@ -94,82 +85,6 @@ function installBadge(server: ServerDetail): { label: string; class: string } {
       return { label: 'Failed', class: 'badge-error' };
     default:
       return { label: 'Idle', class: 'badge-ghost' };
-  }
-}
-
-async function onArchiveChange(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  const id = parseId();
-  if (id === null) return;
-
-  archiveUploading.value = true;
-  error.value = '';
-  try {
-    await store.uploadArchive(id, file);
-  } catch (e: any) {
-    error.value = e?.response?.data?.message || 'Failed to upload archive.';
-  } finally {
-    archiveUploading.value = false;
-    input.value = '';
-  }
-}
-
-async function removeArchive() {
-  const id = parseId();
-  if (id === null || !server.value) return;
-  if (!confirm(`Remove the archive from "${server.value.name}"?`)) return;
-
-  error.value = '';
-  try {
-    await store.removeArchive(id);
-  } catch (e: any) {
-    error.value = e?.response?.data?.message || 'Failed to remove archive.';
-  }
-}
-
-function onConfigSelect(event: Event) {
-  const input = event.target as HTMLInputElement;
-  configFile.value = input.files?.[0] ?? null;
-}
-
-async function uploadConfig() {
-  const file = configFile.value;
-  if (!file) return;
-  const id = parseId();
-  if (id === null) return;
-
-  configUploading.value = true;
-  error.value = '';
-  try {
-    await store.uploadConfig(
-      id,
-      file,
-      configName.value.trim() || undefined,
-      configDescription.value.trim() || undefined,
-    );
-    configFile.value = null;
-    configName.value = '';
-    configDescription.value = '';
-    if (configInput.value) configInput.value.value = '';
-  } catch (e: any) {
-    error.value = e?.response?.data?.message || 'Failed to upload config.';
-  } finally {
-    configUploading.value = false;
-  }
-}
-
-async function deleteConfig(config: ServerConfig) {
-  const id = parseId();
-  if (id === null) return;
-  if (!confirm(`Delete config "${config.name}"? This cannot be undone.`)) return;
-
-  error.value = '';
-  try {
-    await store.deleteConfig(id, config.id);
-  } catch (e: any) {
-    error.value = e?.response?.data?.message || 'Failed to delete config.';
   }
 }
 
@@ -283,18 +198,34 @@ onUnmounted(() => {
 
       <!-- Info card -->
       <div class="bg-base-100 rounded-xl p-6 shadow mb-6">
-        <div class="flex flex-wrap items-start justify-between gap-4 mb-4">
-          <div class="min-w-0">
-            <h1 class="text-3xl font-bold truncate">{{ server.name }}</h1>
+        <div class="flex flex-col gap-4 mb-6 lg:flex-row lg:items-start lg:justify-between">
+          <div class="min-w-0 flex-1">
+            <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
             <p class="text-sm opacity-60 mt-1">Game server instance hosted on an agent</p>
+            <div class="flex flex-wrap gap-2 mt-3">
+              <span class="badge" :class="statusBadgeClass(server.status)">
+                {{ statusLabel(server.status) }}
+              </span>
+              <span class="badge" :class="installBadge(server).class">
+                {{ installBadge(server).label }}
+              </span>
+            </div>
           </div>
-          <div class="flex gap-2">
-            <span class="badge" :class="statusBadgeClass(server.status)">
-              {{ statusLabel(server.status) }}
-            </span>
-            <span class="badge" :class="installBadge(server).class">
-              {{ installBadge(server).label }}
-            </span>
+          <div class="flex flex-wrap gap-2 lg:shrink-0">
+            <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit</router-link>
+            <button
+              class="btn btn-sm btn-outline"
+              :disabled="exporting"
+              @click="handleExport"
+            >
+              <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
+              <FileDown :size="16" />
+              Export
+            </button>
+            <button class="btn btn-sm btn-ghost text-error" :disabled="deleting" @click="handleDelete">
+              <span v-if="deleting" class="loading loading-spinner loading-xs"></span>
+              Delete
+            </button>
           </div>
         </div>
 
@@ -386,108 +317,49 @@ onUnmounted(() => {
             <dd class="font-medium text-sm">{{ server.autoStart ? 'Enabled' : 'Disabled' }}</dd>
           </div>
         </dl>
-      </div>
-
-      <!-- Admin actions -->
-      <div class="flex flex-wrap gap-2 mb-6">
-        <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit</router-link>
-        <button
-          class="btn btn-sm btn-outline"
-          :disabled="exporting"
-          @click="handleExport"
-        >
-          <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
-          <FileDown :size="16" />
-          Export
-        </button>
-        <button class="btn btn-sm btn-outline btn-error" :disabled="deleting" @click="handleDelete">
-          <span v-if="deleting" class="loading loading-spinner loading-xs"></span>
-          Delete
-        </button>
-      </div>
-
-      <!-- Lifecycle actions -->
-      <div class="flex flex-wrap items-center gap-2 mb-6">
-        <button
-          class="btn btn-sm"
-          :disabled="lifecycleLoading"
-          @click="runLifecycle('install')"
-        >
-          <span v-if="lifecycleLoading" class="loading loading-spinner loading-xs"></span>
-          Install
-        </button>
-        <button
-          class="btn btn-sm"
-          :disabled="lifecycleLoading"
-          @click="runLifecycle('uninstall')"
-        >
-          Uninstall
-        </button>
-        <button
-          class="btn btn-sm"
-          :disabled="lifecycleLoading"
-          @click="runLifecycle('start')"
-        >
-          Start
-        </button>
-        <button
-          class="btn btn-sm"
-          :disabled="lifecycleLoading"
-          @click="runLifecycle('stop')"
-        >
-          Stop
-        </button>
-        <span class="text-xs opacity-50">
-          The agent reports status back over the agent API.
-        </span>
+        <!-- Lifecycle controls stay with the instance they affect. -->
+        <section class="border-t border-base-300 mt-6 pt-4" aria-labelledby="server-controls-heading">
+          <h2 id="server-controls-heading" class="text-sm font-semibold mb-3">Server controls</h2>
+          <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
+            <div class="flex flex-wrap gap-2" role="group" aria-label="Run controls">
+              <button
+                class="btn btn-sm btn-primary"
+                :disabled="lifecycleLoading"
+                @click="runLifecycle('start')"
+              >
+                Start
+              </button>
+              <button
+                class="btn btn-sm btn-outline"
+                :disabled="lifecycleLoading"
+                @click="runLifecycle('stop')"
+              >
+                Stop
+              </button>
+            </div>
+            <div class="flex flex-wrap gap-2" role="group" aria-label="Installation controls">
+              <button
+                class="btn btn-sm btn-outline"
+                :disabled="lifecycleLoading"
+                @click="runLifecycle('install')"
+              >
+                <span v-if="lifecycleLoading" class="loading loading-spinner loading-xs"></span>
+                Install
+              </button>
+              <button
+                class="btn btn-sm btn-ghost text-error"
+                :disabled="lifecycleLoading"
+                @click="runLifecycle('uninstall')"
+              >
+                Uninstall
+              </button>
+            </div>
+          </div>
+          <p class="text-xs opacity-70 mt-3">Status updates automatically from the agent.</p>
+        </section>
       </div>
 
       <ServerConfiguration v-if="auth.user?.role === 'admin'" :key="server.id" :server="server" />
-
-      <!-- Archive -->
-      <div class="card bg-base-100 shadow-md mb-6">
-        <div class="card-body">
-          <h2 class="card-title">Archive</h2>
-          <p class="text-sm opacity-60">The game server files installed on the agent.</p>
-
-          <div
-            v-if="server.archive"
-            class="flex flex-wrap items-center gap-3 p-3 bg-base-200 rounded-lg"
-          >
-            <span class="text-sm truncate flex-1 font-mono">{{ server.archive }}</span>
-            <a
-              :href="server.archive"
-              target="_blank"
-              rel="noopener"
-              class="btn btn-sm btn-outline"
-            >
-              <Download :size="16" />
-              Download
-            </a>
-            <button class="btn btn-sm btn-error" @click="removeArchive">Remove</button>
-          </div>
-          <p v-else class="text-sm opacity-50">No archive uploaded.</p>
-
-          <div class="flex items-center gap-3 mt-2">
-            <button
-              class="btn btn-sm"
-              :disabled="archiveUploading"
-              @click="archiveInput?.click()"
-            >
-              <span v-if="archiveUploading" class="loading loading-spinner loading-xs"></span>
-              <Upload :size="16" />
-              Upload Archive
-            </button>
-            <input
-              ref="archiveInput"
-              type="file"
-              accept=".zip"
-              class="hidden"
-              @change="onArchiveChange"
-            />
-          </div>
-        </div>
-      </div>
 
       <!-- Configs -->
       <div class="card bg-base-100 shadow-md mb-6">
@@ -521,61 +393,21 @@ onUnmounted(() => {
                 <Download :size="16" />
                 Download
               </a>
-              <button
-                class="btn btn-sm btn-ghost btn-square text-error"
-                aria-label="Delete config"
-                @click="deleteConfig(config)"
+              <router-link
+                v-if="auth.user?.role === 'admin'"
+                :to="{ name: 'server-config-edit', params: { id: server.id, configId: config.id } }"
+                class="btn btn-sm btn-outline"
+                :aria-label="`Edit contents of ${config.name}`"
               >
-                <Trash2 :size="16" />
-              </button>
+                Edit
+              </router-link>
             </div>
           </div>
           <p v-else class="text-sm opacity-50 mt-2">No configs uploaded.</p>
 
-          <div class="divider my-2">Upload Config</div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <FormField
-              v-model="configName"
-              label="Name"
-              id="config-name"
-              name="configName"
-              placeholder="Defaults to file name"
-            />
-            <FormField
-              v-model="configDescription"
-              label="Description"
-              id="config-description"
-              name="configDescription"
-              placeholder="Optional"
-            />
-          </div>
-          <div class="flex flex-wrap items-center gap-3 mt-4">
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="configUploading"
-              @click="configInput?.click()"
-            >
-              <Upload :size="16" />
-              Choose File
-            </button>
-            <span class="text-sm opacity-60">{{ configFileName }}</span>
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              :disabled="!configFile || configUploading"
-              @click="uploadConfig"
-            >
-              <span v-if="configUploading" class="loading loading-spinner loading-xs"></span>
-              Upload Config
-            </button>
-            <input
-              ref="configInput"
-              type="file"
-              class="hidden"
-              @change="onConfigSelect"
-            />
-          </div>
+          <router-link :to="`/servers/${server.id}/edit#config-files-title`" class="btn btn-sm btn-outline self-start mt-3">
+            Manage config files
+          </router-link>
         </div>
       </div>
 

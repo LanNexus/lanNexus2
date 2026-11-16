@@ -5,6 +5,7 @@ import os from 'node:os';
 import AdmZip from 'adm-zip';
 import { exportGame, resolveUploadPath } from './games.export';
 import type { Game } from '../../db/schema';
+import { bufferZip } from '@/shared/utils/zip-export.test-helper';
 
 // Use a temp directory for test files so we don't touch the real uploads dir
 const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'game-export-test-'));
@@ -20,8 +21,8 @@ describe('exportGame', () => {
   const createdFiles: Array<{ subdir: string; filename: string }> = [];
 
   /** Export a game using the test uploads directory */
-  function exportTest(game: Game & Record<string, unknown>): ReturnType<typeof exportGame> {
-    return exportGame(game, { uploadsDir: UPLOADS_DIR });
+  function exportTest(game: Game & Record<string, unknown>) {
+    return bufferZip(exportGame(game, { uploadsDir: UPLOADS_DIR }));
   }
 
   function track(subdir: string, filename: string, content: string = 'test'): string {
@@ -43,7 +44,7 @@ describe('exportGame', () => {
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  it('exports game data as a ZIP with manifest.json', () => {
+  it('exports game data as a ZIP with manifest.json', async () => {
     const game = {
       id: 'test-uuid',
       name: 'Test Game',
@@ -81,7 +82,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer, filename } = exportTest(game);
+    const { buffer, filename } = await exportTest(game);
     expect(buffer.length).toBeGreaterThan(0);
     expect(filename).toContain('test-uuid');
 
@@ -95,7 +96,7 @@ describe('exportGame', () => {
     expect(manifest.type).toBe('FPS');
   });
 
-  it('includes image files in the zip', () => {
+  it('includes image files in the zip', async () => {
     const iconUrl = track('games', 'icon.png');
     const logoUrl = track('games', 'logo.jpg');
 
@@ -136,7 +137,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = exportTest(game);
+    const { buffer } = await exportTest(game);
     const zip = new AdmZip(buffer);
 
     const manifestEntry = zip.getEntry('manifest.json');
@@ -152,7 +153,7 @@ describe('exportGame', () => {
     expect(imageEntries.length).toBe(2);
   });
 
-  it('includes archive file in the zip', () => {
+  it('includes archive file in the zip', async () => {
     const archiveUrl = track('games/archives', 'my-archive.zip');
 
     const game = {
@@ -192,7 +193,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = exportTest(game);
+    const { buffer } = await exportTest(game);
     const zip = new AdmZip(buffer);
 
     const manifestEntry = zip.getEntry('manifest.json');
@@ -205,7 +206,7 @@ describe('exportGame', () => {
     expect(archiveEntries.length).toBe(1);
   });
 
-  it('is dynamic — includes new columns without code changes', () => {
+  it('is dynamic — includes new columns without code changes', async () => {
     const game = {
       id: 'dynamic-test',
       name: 'Dynamic Game',
@@ -246,7 +247,7 @@ describe('exportGame', () => {
       anotherNewField: 42,
     } as Game & Record<string, unknown>;
 
-    const { buffer } = exportTest(game);
+    const { buffer } = await exportTest(game);
     const zip = new AdmZip(buffer);
 
     const manifestEntry = zip.getEntry('manifest.json');
@@ -257,7 +258,7 @@ describe('exportGame', () => {
     expect(manifest.anotherNewField).toBe(42);
   });
 
-  it('handles missing files gracefully — keeps original URL', () => {
+  it('handles missing files gracefully — keeps original URL', async () => {
     const game = {
       id: 'missing-test',
       name: 'Missing File Game',
@@ -295,7 +296,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = exportTest(game);
+    const { buffer } = await exportTest(game);
     const zip = new AdmZip(buffer);
 
     const manifestEntry = zip.getEntry('manifest.json');
@@ -305,7 +306,7 @@ describe('exportGame', () => {
     expect(manifest.icon).toBe('/uploads/games/nonexistent.png');
   });
 
-  it('never reads files outside the uploads directory', () => {
+  it('never reads files outside the uploads directory', async () => {
     const game = {
       id: 'traversal-test',
       name: 'Traversal Game',
@@ -344,7 +345,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = exportTest(game);
+    const { buffer } = await exportTest(game);
     const zip = new AdmZip(buffer);
     const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
 
@@ -355,7 +356,7 @@ describe('exportGame', () => {
     expect(zip.getEntries().filter((e) => e.entryName.startsWith('images/'))).toHaveLength(0);
   });
 
-  it('sanitizes game name in filename', () => {
+  it('sanitizes game name in filename', async () => {
     const game = {
       id: 'sanitize-test',
       name: 'Game With Spaces & Special!@#Chars',
@@ -393,7 +394,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { filename } = exportTest(game);
+    const { filename } = await exportTest(game);
     expect(filename).not.toMatch(/[ &!@#]/);
     expect(filename).toContain('sanitize-test');
   });

@@ -7,12 +7,11 @@ import { configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFi
 
 const props = defineProps<{ server: Server }>();
 const store = useServersStore();
-interface ValueRow extends ServerConfigField { id: number; set: boolean; raw: string; }
+interface ValueRow extends ServerConfigField { id: number; raw: string; }
 const rows = ref<ValueRow[]>([]);
 const baselineConfig = ref<Record<string, unknown>>({});
 const baselineSource = ref('');
 const baselineDraft = ref('');
-const baselineRows = ref<string[]>([]);
 const conflict = ref(false);
 const saving = ref(false);
 const attempted = ref(false);
@@ -26,6 +25,8 @@ const latestServer = computed(() => store.current?.id === props.server.id ? stor
 const source = computed(() => configFingerprint([latestServer.value.serverConfigFields ?? null, latestServer.value.serverConfig]));
 const draft = computed(() => configFingerprint(rows.value));
 const dirty = computed(() => draft.value !== baselineDraft.value);
+const missingValues = computed(() => rows.value.some((row) => !Object.hasOwn(baselineConfig.value, row.key)));
+const canSave = computed(() => dirty.value || missingValues.value);
 const undeclaredCount = computed(() => {
   const keys = new Set(rows.value.map((row) => row.key));
   return Object.keys(baselineConfig.value).filter((key) => !keys.has(key)).length;
@@ -34,12 +35,11 @@ const undeclaredCount = computed(() => {
 function reset() {
   baselineConfig.value = Object.fromEntries(Object.entries(latestServer.value.serverConfig ?? {}));
   rows.value = resolveConfigFields(latestServer.value.serverConfigFields, latestServer.value.serverConfig).map((field, id) => {
-    const set = Object.hasOwn(baselineConfig.value, field.key);
-    return { ...field, id, set, raw: set ? formatConfigValue(field.type, baselineConfig.value[field.key]) : field.type === 'boolean' ? 'false' : '' };
+    const exists = Object.hasOwn(baselineConfig.value, field.key);
+    return { ...field, id, raw: exists ? formatConfigValue(field.type, baselineConfig.value[field.key]) : '' };
   });
   baselineSource.value = source.value;
   baselineDraft.value = draft.value;
-  baselineRows.value = rows.value.map((row) => configFingerprint(row));
   conflict.value = false;
   attempted.value = false;
   error.value = '';
@@ -59,13 +59,10 @@ watch(source, (value) => {
   else reset();
 }, { immediate: true, flush: 'sync' });
 
-function rowChanged(row: ValueRow) {
-  return configFingerprint(row) !== baselineRows.value[row.id];
-}
-const validation = computed(() => rows.value.map((row) => row.set && rowChanged(row) ? parseConfigValue(row.type, row.raw) : {}));
+const validation = computed(() => rows.value.map((row) => parseConfigValue(row.type, row.raw)));
 
 async function save() {
-  if (saving.value || conflict.value || !dirty.value) return;
+  if (saving.value || conflict.value || !canSave.value) return;
   if (source.value !== baselineSource.value) {
     conflict.value = true;
     return;
@@ -74,10 +71,10 @@ async function save() {
   error.value = '';
   saved.value = false;
   if (validation.value.some((result) => result.error)) return;
-  const edited = new Set(rows.value.filter(rowChanged).map((row) => row.key));
-  const entries: [string, unknown][] = Object.entries(baselineConfig.value).filter(([key]) => !edited.has(key));
+  const declared = new Set(rows.value.map((row) => row.key));
+  const entries: [string, unknown][] = Object.entries(baselineConfig.value).filter(([key]) => !declared.has(key));
   rows.value.forEach((row, index) => {
-    if (rowChanged(row) && row.set) entries.push([row.key, validation.value[index]?.value]);
+    entries.push([row.key, validation.value[index]?.value]);
   });
   const config = Object.fromEntries(entries);
   const id = props.server.id;
@@ -107,37 +104,29 @@ async function save() {
   <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="server-configuration-title">
     <form class="card-body" @submit.prevent="save">
       <h2 id="server-configuration-title" class="card-title">Server Configuration</h2>
-      <p class="text-sm opacity-70">Runtime values for the fields defined in Edit. Uncheck Set value to leave a field unset, rather than saving an empty value. Configuration is not secret storage.</p>
+      <p class="text-sm opacity-70">All defined fields require a value. Configuration is not secret storage.</p>
       <p v-if="undeclaredCount" class="text-sm opacity-70">{{ undeclaredCount }} saved value(s) have no field definition and will be preserved.</p>
       <p v-if="!rows.length" class="text-sm py-4">No fields defined. Add field names and types in Edit to enter values here.</p>
       <div v-if="conflict" role="alert" class="alert alert-warning text-sm">Saved configuration or field definitions changed while you were editing. Reset to latest before saving.</div>
       <div v-if="error" role="alert" class="alert alert-error text-sm">{{ error }}</div>
       <fieldset :disabled="saving || conflict" class="flex flex-col gap-4">
         <div v-for="row in rows" :key="row.id" class="border-b border-base-300 pb-4 min-w-0">
-          <div class="flex flex-wrap justify-between items-center gap-2">
-            <span class="badge badge-ghost">{{ row.type === 'json' ? 'JSON (advanced)' : row.type }}</span>
-            <label class="label cursor-pointer justify-start gap-2">
-              <input v-model="row.set" :id="`runtime-config-${row.id}-set`" type="checkbox" class="checkbox checkbox-sm" :aria-label="`Set value for ${row.key}`" />
-              <span class="label-text">Set value</span>
-            </label>
-          </div>
-          <fieldset :disabled="!row.set">
-            <FormField
-              v-model="row.raw"
-              :id="`runtime-config-${row.id}-value`"
-              :name="`serverConfig[${row.id}]`"
-              :label="row.key"
-              :variant="row.type === 'boolean' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
-              :rows="4"
-              :options="[{ value: '', label: 'Choose True or False' }, { value: 'true', label: 'True' }, { value: 'false', label: 'False' }]"
-              :error="attempted && row.set ? validation[row.id]?.error : undefined"
-            />
-          </fieldset>
-          <span v-if="!row.set" class="text-xs opacity-70">Unset</span>
+          <span class="badge badge-ghost">{{ row.type === 'json' ? 'JSON (advanced)' : row.type }}</span>
+          <FormField
+            v-model="row.raw"
+            :id="`runtime-config-${row.id}-value`"
+            :name="`serverConfig[${row.id}]`"
+            :label="row.key"
+            :variant="row.type === 'boolean' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
+            :rows="4"
+            :options="[{ value: '', label: 'Choose True or False' }, { value: 'true', label: 'True' }, { value: 'false', label: 'False' }]"
+            required
+            :error="attempted ? validation[row.id]?.error : undefined"
+          />
         </div>
       </fieldset>
       <div class="flex flex-wrap items-center gap-2">
-        <button type="submit" class="btn btn-primary btn-sm" :disabled="saving || conflict || !dirty">
+        <button type="submit" class="btn btn-primary btn-sm" :disabled="saving || conflict || !canSave">
           <span v-if="saving" class="loading loading-spinner loading-xs"></span>
           Save Configuration
         </button>

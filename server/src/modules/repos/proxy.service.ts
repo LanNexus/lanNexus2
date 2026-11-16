@@ -2,8 +2,9 @@ import path from 'node:path';
 import { stat } from 'node:fs/promises';
 import { APP_ROOT, env } from '../../config';
 import type { Game, Repo } from '../../db/schema';
-import { BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
+import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
 import { exportGame, GAME_FILE_FIELDS, resolveUploadPath } from '../games/games.export';
+import { uploadZip } from './multipart-upload';
 import {
   normalizeBaseUrl,
   readJsonWithLimit,
@@ -15,8 +16,7 @@ const UPLOAD_RESPONSE_MAX_BYTES = 10_000_000;
 const UPLOADS_DIR = path.join(APP_ROOT, 'public', 'uploads');
 
 /**
- * Sum the on-disk size of every local file referenced by the game. exportGame
- * buffers the whole export in memory, so this fails fast before that happens.
+ * Fail fast on known oversized exports before staging them to disk.
  */
 async function sumGameFileBytes(game: Game): Promise<number> {
   let total = 0;
@@ -56,6 +56,7 @@ export function rejectToken(): never {
 export async function uploadLocalGameToRepo(
   repo: Repo,
   game: Game,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
@@ -67,28 +68,19 @@ export async function uploadLocalGameToRepo(
     );
   }
 
-  const { buffer, filename } = exportGame(game, { uploadsDir: UPLOADS_DIR });
-
-  const form = new FormData();
-  form.append('file', new Blob([buffer]), filename);
-
-  const response = await safeFetch(`${baseUrl}/games`, {
-    method: 'POST',
-    body: form,
-    headers: authHeaders(token),
-    timeoutMs: env.REPO_UPLOAD_TIMEOUT_MS,
-    denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
-  }).catch((err) => {
+  const response = await uploadZip(`${baseUrl}/games`, exportGame(game, { uploadsDir: UPLOADS_DIR }), authHeaders(token), signal).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
     // the real reason; only network failures are "unreachable".
-    if (err instanceof BadRequestError) throw err;
+    if (err instanceof AppError) throw err;
     throw new BadGatewayError('Repository is unreachable');
   });
 
   if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     rejectToken();
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new BadGatewayError(`Repository returned ${response.status} for the upload`);
   }
 

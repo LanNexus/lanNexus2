@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
 import { createAsyncRouter } from '../../shared/utils/async-handler';
+import { ingestUpload } from '@/middleware/ingestion';
+import { ARCHIVE_UPLOAD_DIR } from '@/middleware/upload';
+import { env } from '@/config';
 import { validate } from '../../middleware/validate';
 import { authenticate, optionalAuthenticate } from '@/middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
@@ -85,9 +88,8 @@ gamesRouter.post(
   '/upload-archive',
   authenticate,
   adminOnly,
-  uploadArchive.single('archive'),
+  ingestUpload({ directory: ARCHIVE_UPLOAD_DIR, maxBytes: env.ARCHIVE_UPLOAD_MAX_BYTES }, uploadArchive.single('archive'), uploadGameArchive),
   handleMulterError,
-  uploadGameArchive,
 );
 
 gamesRouter.post('/', authenticate, adminOnly, validate(createGameSchema), createGame);

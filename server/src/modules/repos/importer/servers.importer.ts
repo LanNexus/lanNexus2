@@ -1,6 +1,5 @@
 import path from 'node:path';
 import os from 'node:os';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { db } from '../../../db/client';
@@ -22,6 +21,7 @@ import {
   streamResponseToFile,
 } from './remote-fetch';
 import { remoteServerId, remoteServerManifestSchema } from './servers.manifest-map';
+import { acquireTransferLease } from '@/shared/utils/transfer-admission';
 
 const MANIFEST_MAX_BYTES = 1_000_000;
 
@@ -48,7 +48,9 @@ function isZipFile(filePath: string): boolean {
  * provenance. The server is imported unassigned because agent ids from the
  * remote host are meaningless locally.
  */
-export async function importServerFromRepo(repoId: number, remoteServerIdParam: string) {
+export async function importServerFromRepo(repoId: number, remoteServerIdParam: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(env.REPO_IMPORT_TIMEOUT_MS);
+  signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const [repo] = await db.select().from(repos).where(eq(repos.id, repoId)).limit(1);
   if (!repo) throw new NotFoundError('Repository not found');
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
@@ -59,6 +61,7 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
     {
       timeoutMs: env.REPO_HTTP_TIMEOUT_MS,
       denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
+      signal,
     },
   ).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
@@ -68,9 +71,11 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
   });
 
   if (manifestResponse.status === 404) {
+    await manifestResponse.body?.cancel().catch(() => {});
     throw new NotFoundError('Server not found in repository');
   }
   if (!manifestResponse.ok) {
+    await manifestResponse.body?.cancel().catch(() => {});
     throw new BadGatewayError(
       `Repository returned ${manifestResponse.status} for the manifest`,
     );
@@ -93,13 +98,17 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
   }
 
   // 2. Download the export zip to a temp file.
-  const tempZip = path.join(os.tmpdir(), `repo-import-${crypto.randomUUID()}.zip`);
+  const lease = acquireTransferLease();
+  let directory: string | undefined;
   try {
+    directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-import-'));
+    const tempZip = path.join(directory, 'export.zip');
     const downloadResponse = await safeFetch(
       `${baseUrl}/servers/${remoteServerIdParam}/download`,
       {
         timeoutMs: env.REPO_IMPORT_TIMEOUT_MS,
         denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
+        signal,
       },
     ).catch((err) => {
       if (err instanceof BadRequestError) throw err;
@@ -107,38 +116,37 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
     });
 
     if (downloadResponse.status === 404) {
+      await downloadResponse.body?.cancel().catch(() => {});
       throw new NotFoundError('Server archive not found in repository');
     }
     if (!downloadResponse.ok) {
+      await downloadResponse.body?.cancel().catch(() => {});
       throw new BadGatewayError(
         `Repository returned ${downloadResponse.status} for the archive`,
       );
     }
 
-    // AdmZip buffers the whole export in memory during import, so the download
-    // is bounded by the smaller of the import cap and the upload/memory budget
-    // rather than REPO_IMPORT_MAX_BYTES alone.
-    const maxBytes = Math.min(env.REPO_IMPORT_MAX_BYTES, env.REPO_UPLOAD_MAX_BYTES);
-    await streamResponseToFile(downloadResponse, tempZip, maxBytes);
+    await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES);
     if (!isZipFile(tempZip)) {
       throw new BadRequestError('Repository did not return a valid ZIP archive');
     }
 
-    // 3. Import as a fresh local copy. Remote imports are always unassigned and
-    // bounded by the same memory budget as an upload because AdmZip buffers
-    // each entry in memory.
+    // 3. Import as a fresh local copy; foreign agent ids never resolve locally.
     const server = await importServerFromPath(tempZip, {
       sourceRepoId: repo.id,
       sourceServerId: remoteServerIdParam,
       agentIdMode: 'ignore',
-      maxEntryBytes: env.REPO_UPLOAD_MAX_BYTES,
-      maxTotalBytes: env.REPO_UPLOAD_MAX_BYTES,
+      maxEntryBytes: env.REPO_IMPORT_MAX_ENTRY_BYTES,
+      maxTotalBytes: env.REPO_IMPORT_MAX_TOTAL_BYTES,
+      signal,
+      lease,
     });
 
     const resource = ServerResource.make(server);
     broadcast({ type: 'server:created', payload: resource as never });
     return resource;
   } finally {
-    await fs.promises.rm(tempZip, { force: true }).catch(() => {});
+    try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
+    finally { lease.release(); }
   }
 }

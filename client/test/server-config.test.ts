@@ -19,8 +19,11 @@ test('exact keys including prototype-like names are valid while duplicate and bl
   expect(Object.keys(errors)).toEqual(['1', '2']);
 });
 
-test('typed parsing retains empty text, zero, false and JSON null without truthiness coercion', () => {
-  expect(parseConfigValue('text', '')).toEqual({ value: '' });
+test.each(['', ' ', '\t\n'])('text editor rejects blank mandatory value %p', (raw) => {
+  expect(parseConfigValue('text', raw).error).toBeTruthy();
+});
+
+test('typed parsing preserves nonblank text whitespace, zero, false and JSON null', () => {
   expect(parseConfigValue('text', '  exact  ')).toEqual({ value: '  exact  ' });
   expect(parseConfigValue('number', '0')).toEqual({ value: 0 });
   expect(parseConfigValue('number', ' -2E-3 ')).toEqual({ value: -0.002 });

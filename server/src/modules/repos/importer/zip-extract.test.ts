@@ -180,7 +180,7 @@ describe('extractRepoZip', () => {
 
     expect(caught).toBeInstanceOf(BadRequestError);
     expect((caught as Error).message).toBe(
-      'Repository archive contains an entry that is too large',
+      'Import zip contents exceed the maximum allowed size',
     );
     expect(fs.readdirSync(dirs.images)).toHaveLength(0);
     expect(fs.readdirSync(dirs.archives)).toHaveLength(0);
@@ -206,7 +206,7 @@ describe('extractRepoZip', () => {
 
     expect(caught).toBeInstanceOf(BadRequestError);
     expect((caught as Error).message).toBe(
-      'Repository archive exceeds the maximum total extracted size',
+      'Import zip contents exceed the maximum allowed size',
     );
     expect(fs.readdirSync(dirs.images)).toHaveLength(0);
     expect(fs.readdirSync(dirs.archives)).toHaveLength(0);
@@ -228,7 +228,7 @@ describe('extractRepoZip', () => {
     }
 
     expect(caught).toBeInstanceOf(BadRequestError);
-    expect((caught as Error).message).toBe('Repository archive contains too many entries');
+    expect((caught as Error).message).toBe('Import zip contains too many entries');
     expect(fs.readdirSync(dirs.images)).toHaveLength(0);
   });
 
@@ -245,6 +245,6 @@ describe('extractRepoZip', () => {
     }
 
     expect(caught).toBeInstanceOf(BadRequestError);
-    expect((caught as Error).message).toBe('Unable to read the repository archive');
+    expect((caught as Error).message).toBe('Invalid ZIP file');
   });
 });

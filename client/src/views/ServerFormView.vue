@@ -127,6 +127,7 @@ const configFile = ref<File | null>(null);
 const configFileInput = ref<HTMLInputElement | null>(null);
 const configFileBusy = ref(false);
 const configFileError = ref('');
+const fileActionsBusy = computed(() => configFileBusy.value || saving.value);
 
 // Archive state. In create mode the file is held until the server exists.
 const currentArchive = ref<string | null>(null);
@@ -329,7 +330,7 @@ function configFileMessage(error: unknown, fallback: string): string {
 async function uploadConfigFile() {
   const id = parseServerId();
   const file = configFile.value;
-  if (!isEdit.value || id === null || store.current?.id !== id || !file || configFileBusy.value) return;
+  if (!isEdit.value || id === null || store.current?.id !== id || !file || fileActionsBusy.value) return;
   const generation = routeGeneration.value;
   configFileBusy.value = true;
   configFileError.value = '';
@@ -351,7 +352,7 @@ async function uploadConfigFile() {
 
 async function deleteConfigFile(configId: number) {
   const id = parseServerId();
-  if (!isEdit.value || id === null || configFileBusy.value || !configFiles.value.some((file) => file.id === configId)) return;
+  if (!isEdit.value || id === null || fileActionsBusy.value || !configFiles.value.some((file) => file.id === configId)) return;
   if (!confirm('Delete this config file? This takes effect immediately, even if you cancel the form.')) return;
   const generation = routeGeneration.value;
   configFileBusy.value = true;
@@ -392,6 +393,7 @@ function buildServerConfigFields(): { fields?: ServerConfigField[]; error?: stri
 }
 
 async function save() {
+  if (fileActionsBusy.value) return;
   const generation = routeGeneration.value;
   formError.value = '';
   if (configConflict.value) {
@@ -776,7 +778,8 @@ onUnmounted(() => {
           <template v-else>
             <p class="text-sm opacity-70">
               Upload and delete take effect immediately, independently of Save Changes. Cancel does not undo file changes.
-              Use Download Config in scripts to copy a file to the server. Files are not secret storage.
+              Edit file contents from the server detail page.
+              Use Download Config in scripts to copy a file to the server. Known file URLs are public: do not store secrets here.
             </p>
             <div v-if="configFileError" role="alert" class="alert alert-error text-sm py-2">{{ configFileError }}</div>
             <ul v-if="configFiles.length" class="divide-y divide-base-300">
@@ -786,14 +789,14 @@ onUnmounted(() => {
                   <p class="text-xs opacity-70 break-words">{{ file.filename }} · {{ file.size === null ? 'Size unknown' : formatBytes(file.size) }}</p>
                   <p v-if="file.description" class="text-sm opacity-70 break-words">{{ file.description }}</p>
                 </div>
-                <div class="flex gap-2 shrink-0">
+                <div class="flex flex-wrap gap-2 shrink-0">
                   <a :href="file.url" download class="btn btn-sm btn-outline" :aria-label="`Download ${file.name}`">Download</a>
-                  <button type="button" class="btn btn-sm btn-error" :disabled="configFileBusy" :aria-label="`Delete ${file.name}`" @click="deleteConfigFile(file.id)">Delete</button>
+                  <button type="button" class="btn btn-sm btn-error" :disabled="fileActionsBusy" :aria-label="`Delete ${file.name}`" @click="deleteConfigFile(file.id)">Delete</button>
                 </div>
               </li>
             </ul>
             <p v-else class="text-sm py-3 opacity-70">No config files uploaded.</p>
-            <fieldset class="flex flex-col gap-4 border-t border-base-300 pt-4" :disabled="configFileBusy || store.current?.id !== parseServerId()">
+            <fieldset class="flex flex-col gap-4 border-t border-base-300 pt-4" :disabled="fileActionsBusy || store.current?.id !== parseServerId()">
               <legend class="font-medium pt-4">Upload a config file</legend>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FormField v-model="configFileName" id="config-file-name" name="configFileName" label="Name (optional)" placeholder="Defaults to the filename" />
@@ -803,7 +806,7 @@ onUnmounted(() => {
                 <span class="label-text">File</span>
                 <input id="server-config-file" ref="configFileInput" type="file" class="file-input file-input-bordered w-full" @change="selectConfigFile" />
               </label>
-              <button type="button" class="btn btn-sm btn-outline self-start" :disabled="!configFile || configFileBusy" @click="uploadConfigFile">
+              <button type="button" class="btn btn-sm btn-outline self-start" :disabled="!configFile || fileActionsBusy" @click="uploadConfigFile">
                 <span v-if="configFileBusy" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
                 Upload file
               </button>
@@ -843,7 +846,7 @@ onUnmounted(() => {
 
       <!-- Actions -->
       <div class="flex gap-2">
-        <button type="submit" class="btn btn-primary" :disabled="saving">
+        <button type="submit" class="btn btn-primary" :disabled="fileActionsBusy">
           <span v-if="saving" class="loading loading-spinner loading-sm"></span>
           {{ isEdit ? 'Save Changes' : 'Create Server' }}
         </button>

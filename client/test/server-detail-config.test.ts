@@ -11,7 +11,7 @@ const compiled = compileScript(descriptor, { id: 'server-detail-config', genDefa
 const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content)
   .replace(/^import .*? from .*?;?\s*$/gm, '');
 
-function editor(config: Record<string, unknown> | null, fields: ServerConfigField[] | null) {
+function editor(config: Record<string, unknown> | null, fields: ServerConfigField[] | null, responseDelay?: Promise<void>) {
   const props = reactive({ server: { id: 7, serverConfig: config, serverConfigFields: fields, status: 'stopped' } });
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
   let fail = false;
@@ -24,6 +24,7 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
     () => ({ async updateServer(id: number, payload: { serverConfig: Record<string, unknown> }) {
       if (fail) throw new Error('Network unavailable');
       updates.push({ id, payload: JSON.parse(JSON.stringify(payload)) });
+      if (responseDelay) await responseDelay;
       // The real store replaces current with the PATCH response (or a WS echo).
       props.server = { ...props.server, serverConfig: payload.serverConfig };
     } }), {}, configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields,
@@ -34,34 +35,76 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
   return { props, state, updates, row, scope, fail(value: boolean) { fail = value; } };
 }
 
-test('Detail saves typed values only, preserves undeclared keys and distinguishes unset from falsy values', async () => {
-  const form = editor({ retained: { nested: [false, null] }, remove: 123 }, [
+test('Detail saves every declared value including unchanged values and preserves undeclared keys', async () => {
+  const form = editor({ retained: { nested: [false, null] }, unchanged: 123 }, [
     { key: 'text', type: 'text' }, { key: 'number', type: 'number' },
-    { key: 'boolean', type: 'boolean' }, { key: 'json', type: 'json' }, { key: 'remove', type: 'number' },
+    { key: 'boolean', type: 'boolean' }, { key: 'json', type: 'json' }, { key: 'unchanged', type: 'number' },
   ]);
   try {
-    expect(form.row('text').set).toBe(false);
-    for (const [key, raw] of [['text', ''], ['number', '0'], ['boolean', 'false'], ['json', 'null']]) {
-      Object.assign(form.row(key!), { set: true, raw });
+    for (const [key, raw] of [['text', '  exact  '], ['number', '0'], ['boolean', 'false'], ['json', 'null']]) {
+      form.row(key!).raw = raw;
     }
-    form.row('remove').set = false;
     await form.state.save();
     expect(form.updates).toEqual([{ id: 7, payload: { serverConfig: {
-      retained: { nested: [false, null] }, text: '', number: 0, boolean: false, json: null,
+      retained: { nested: [false, null] }, text: '  exact  ', number: 0, boolean: false, json: null, unchanged: 123,
     } } }]);
     expect(form.state.dirty.value).toBe(false);
     expect(form.state.conflict.value).toBe(false);
   } finally { form.scope.stop(); }
 });
 
-test('unchanged mismatched legacy values survive edits to another field without coercion', async () => {
+test('unchanged mismatched legacy values block saving another field until every field is corrected', async () => {
   const form = editor({ port: 'legacy', enabled: null, title: 'old' }, [
     { key: 'port', type: 'number' }, { key: 'enabled', type: 'boolean' }, { key: 'title', type: 'text' },
   ]);
   try {
     form.row('title').raw = 'new';
     await form.state.save();
-    expect(form.updates[0]?.payload.serverConfig).toEqual({ port: 'legacy', enabled: null, title: 'new' });
+    expect(form.updates).toHaveLength(0);
+    expect(form.state.validation.value[0].error).toBeTruthy();
+    expect(form.state.validation.value[1].error).toBeTruthy();
+    expect(form.row('title').raw).toBe('new');
+    form.row('port').raw = '0';
+    form.row('enabled').raw = 'false';
+    await form.state.save();
+    expect(form.updates[0]?.payload.serverConfig).toEqual({ port: 0, enabled: false, title: 'new' });
+  } finally { form.scope.stop(); }
+});
+
+test('missing fields enable Save without edits and a missing boolean stays blank rather than false', async () => {
+  const form = editor({ retained: 42 }, [
+    { key: 'enabled', type: 'boolean' }, { key: 'port', type: 'number' },
+    { key: 'advanced', type: 'json' }, { key: 'title', type: 'text' },
+  ]);
+  try {
+    expect(form.state.dirty.value).toBe(false);
+    expect(form.state.canSave.value).toBe(true);
+    expect(form.row('enabled').raw).toBe('');
+    await form.state.save();
+    expect(form.updates).toHaveLength(0);
+    expect(form.state.validation.value.every((result: { error?: string }) => result.error)).toBe(true);
+    form.row('enabled').raw = 'false';
+    form.row('port').raw = '0';
+    form.row('advanced').raw = 'null';
+    form.row('title').raw = 'valid';
+    await form.state.save();
+    expect(form.updates[0]?.payload.serverConfig).toEqual({ retained: 42, enabled: false, port: 0, advanced: null, title: 'valid' });
+    expect(form.state.canSave.value).toBe(false);
+    expect(form.state.saved.value).toBe(true);
+  } finally { form.scope.stop(); }
+});
+
+test.each(['', '  \t\n'])('unchanged blank text %p blocks saving a changed field and preserves both drafts', async (blank) => {
+  const form = editor({ title: blank, port: 1 }, [
+    { key: 'title', type: 'text' }, { key: 'port', type: 'number' },
+  ]);
+  try {
+    form.row('port').raw = '2';
+    await form.state.save();
+    expect(form.updates).toHaveLength(0);
+    expect(form.state.validation.value[0].error).toBeTruthy();
+    expect(form.row('title').raw).toBe(blank);
+    expect(form.row('port').raw).toBe('2');
   } finally { form.scope.stop(); }
 });
 
@@ -76,6 +119,25 @@ test('prototype-like declared and undeclared keys remain own properties when sav
     expect(saved).toEqual(JSON.parse('{"__proto__":{"changed":true},"constructor":false,"toString":"new"}'));
     expect(Object.hasOwn(saved, '__proto__')).toBe(true);
     expect(Object.hasOwn(Object.prototype, 'polluted')).toBe(false);
+  } finally { form.scope.stop(); }
+});
+
+test('inherited prototype names do not count as saved mandatory values', async () => {
+  const form = editor({}, [
+    { key: '__proto__', type: 'json' }, { key: 'constructor', type: 'boolean' }, { key: 'toString', type: 'text' },
+  ]);
+  try {
+    expect(form.state.canSave.value).toBe(true);
+    expect(form.state.rows.value.map((row: { raw: string }) => row.raw)).toEqual(['', '', '']);
+    await form.state.save();
+    expect(form.updates).toHaveLength(0);
+    form.row('__proto__').raw = 'null';
+    form.row('constructor').raw = 'false';
+    form.row('toString').raw = '  exact  ';
+    await form.state.save();
+    const saved = form.updates[0]?.payload.serverConfig as Record<string, unknown>;
+    expect(saved).toEqual(JSON.parse('{"__proto__":null,"constructor":false,"toString":"  exact  "}'));
+    for (const key of ['__proto__', 'constructor', 'toString']) expect(Object.hasOwn(saved, key)).toBe(true);
   } finally { form.scope.stop(); }
 });
 
@@ -143,4 +205,27 @@ test('failed PATCH retains edits for retry and matching save echoes do not produ
     expect(form.state.conflict.value).toBe(false);
     expect(form.state.dirty.value).toBe(false);
   } finally { form.scope.stop(); }
+});
+
+test('an external update during PATCH preserves the draft and requires reset even after PATCH succeeds', async () => {
+  let release!: () => void;
+  const responseDelay = new Promise<void>((resolve) => { release = resolve; });
+  const form = editor({ title: 'old' }, [{ key: 'title', type: 'text' }], responseDelay);
+  try {
+    form.row('title').raw = '  my draft  ';
+    const pending = form.state.save();
+    expect(form.state.saving.value).toBe(true);
+    form.props.server.serverConfig = { title: 'external' };
+    expect(form.state.conflict.value).toBe(true);
+    release();
+    await pending;
+    expect(form.row('title').raw).toBe('  my draft  ');
+    expect(form.state.conflict.value).toBe(true);
+    expect(form.state.saved.value).toBe(false);
+    await form.state.save();
+    expect(form.updates).toHaveLength(1);
+    form.state.reset();
+    expect(form.state.conflict.value).toBe(false);
+    expect(form.state.dirty.value).toBe(false);
+  } finally { release(); form.scope.stop(); }
 });

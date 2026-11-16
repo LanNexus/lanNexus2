@@ -96,6 +96,7 @@ export const navItems: NavItem[] = [
   { path: '/agents/:id', name: 'agent-detail', component: () => import('../views/AgentDetailView.vue'), label: '', nav: false, icon: Eye },
   { path: '/servers/new', name: 'server-create', component: () => import('../views/ServerFormView.vue'), label: '', nav: false, icon: Plus },
   { path: '/servers/:id/edit', name: 'server-edit', component: () => import('../views/ServerFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/servers/:id/configs/:configId/edit', name: 'server-config-edit', component: () => import('../views/ServerConfigEditView.vue'), label: '', nav: false, icon: Pencil },
   { path: '/servers/:id', name: 'server-detail', component: () => import('../views/ServerDetailView.vue'), label: '', nav: false, icon: Eye },
   { path: '/accounts', name: 'accounts', component: () => import('../views/AccountView.vue'), label: 'Account', nav: false, icon: CircleUser },
   { path: '/users/new', name: 'admin-user-create', component: () => import('../views/AdminCreateUserView.vue'), label: '', nav: false, icon: UserPlus },

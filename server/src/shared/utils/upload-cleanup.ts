@@ -16,7 +16,7 @@ function localUploadPath(url: string): string | null {
 }
 
 /** Absolute URLs may alias this host; retain their files regardless of origin. */
-function referencedPath(url: string): string | null {
+export function referencedUploadPath(url: string): string | null {
   try {
     const pathname = new URL(url, 'http://uploads.local').pathname;
     return localUploadPath(path.posix.normalize(decodeURIComponent(pathname)));
@@ -36,7 +36,7 @@ export function cleanupUnusedUploads(urls: Iterable<string | null | undefined>):
 
   const references = new Set<string>();
   const retain = (url: string | null) => {
-    const filePath = url ? referencedPath(url) : null;
+    const filePath = url ? referencedUploadPath(url) : null;
     if (filePath) references.add(filePath);
   };
   for (const row of db.select({

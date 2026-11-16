@@ -1,9 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import AdmZip from 'adm-zip';
+import type { ZipPlan } from '@/shared/utils/zip-export';
+import { APP_ROOT } from '@/config';
 import type { Game } from '../../db/schema';
 
-const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
+const UPLOADS_DIR = path.join(APP_ROOT, 'public', 'uploads');
 
 const UPLOADS_URL_PREFIX = '/uploads/';
 
@@ -40,12 +41,7 @@ function isLocalFileField(key: string, value: unknown): boolean {
   return value.startsWith(UPLOADS_URL_PREFIX);
 }
 
-export interface GameExport {
-  /** ZIP file as a Buffer */
-  buffer: Buffer;
-  /** Suggested filename for the download */
-  filename: string;
-}
+export type GameExport = ZipPlan;
 
 export interface ExportOptions {
   /** Base directory for resolving upload URLs to filesystem paths */
@@ -63,7 +59,7 @@ export interface ExportOptions {
  */
 export function exportGame(game: Game, options: ExportOptions = {}): GameExport {
   const uploadsDir = options.uploadsDir ?? UPLOADS_DIR;
-  const zip = new AdmZip();
+  const entries: ZipPlan['entries'] = [];
   const imagesDir = 'images';
   const archiveDir = 'archive';
 
@@ -83,12 +79,12 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
         if (key === 'archive') {
           // Archive goes in archive/ directory
           const archiveName = `${baseName}${ext}`;
-          zip.addFile(`${archiveDir}/${archiveName}`, fs.readFileSync(localPath));
+          entries.push({ name: `${archiveDir}/${archiveName}`, path: localPath });
           manifest[key] = `${archiveDir}/${archiveName}`;
         } else {
           // Images go in images/ directory
           const imageName = `${key}-${baseName}${ext}`;
-          zip.addFile(`${imagesDir}/${imageName}`, fs.readFileSync(localPath));
+          entries.push({ name: `${imagesDir}/${imageName}`, path: localPath });
           manifest[key] = `${imagesDir}/${imageName}`;
         }
       } else {
@@ -102,11 +98,11 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
   }
 
   // Add manifest to zip
-  zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2)));
+  entries.push({ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
 
   const safeName = game.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
   return {
-    buffer: zip.toBuffer(),
+    entries,
     filename: `${safeName}-${game.id}.zip`,
   };
 }

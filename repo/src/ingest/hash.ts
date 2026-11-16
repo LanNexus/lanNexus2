@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 
 export interface FileHash {
   sha256: string;
@@ -9,19 +11,22 @@ export interface FileHash {
 /**
  * Stream a file through SHA-256 so memory stays flat regardless of file size.
  */
-export async function hashFile(filePath: string): Promise<FileHash> {
+export async function hashFile(filePath: string, signal?: AbortSignal): Promise<FileHash> {
+  signal?.throwIfAborted();
   const hash = createHash('sha256');
-  const reader = Bun.file(filePath).stream().getReader();
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) hash.update(value);
-    }
-  } finally {
-    reader.releaseLock();
+    await pipeline(createReadStream(filePath), async (source) => {
+      for await (const chunk of source) {
+        signal?.throwIfAborted();
+        hash.update(chunk);
+      }
+    }, { signal });
+  } catch (err) {
+    signal?.throwIfAborted();
+    throw err;
   }
 
   const stats = await stat(filePath);
+  signal?.throwIfAborted();
   return { sha256: hash.digest('hex'), size: stats.size };
 }

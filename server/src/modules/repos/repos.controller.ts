@@ -18,6 +18,8 @@ import {
   safeFetch,
 } from './importer/remote-fetch';
 import { importGameFromRepo } from './importer/importer.service';
+import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
+import { readImageWithLimit } from './image-response';
 import { AGGREGATE_MAX_TOTAL_GAMES, fetchAllRemoteGames } from './remote-aggregate';
 import type {
   CreateRepoInput,
@@ -279,17 +281,16 @@ export async function proxyRemoteImage(req: Request, res: Response) {
     throw new BadGatewayError('Repository is unreachable');
   });
 
-  if (response.status === 404) throw new NotFoundError('Image not found');
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
+    throw new NotFoundError('Image not found');
+  }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new BadGatewayError(`Repository returned ${response.status} for the image`);
   }
 
-  // Buffer the image so the declared Content-Length always matches the body;
-  // streaming with a local cap could otherwise truncate or hang the response.
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > IMAGE_MAX_BYTES) {
-    throw new BadGatewayError('Repository image is too large');
-  }
+  const buffer = await readImageWithLimit(response, IMAGE_MAX_BYTES);
 
   res.setHeader('Content-Type', mimeTypeFor(file));
   res.setHeader('Content-Length', String(buffer.byteLength));
@@ -298,13 +299,13 @@ export async function proxyRemoteImage(req: Request, res: Response) {
   res.end(buffer);
 }
 
-export async function importRepoGame(req: Request) {
+export async function importRepoGame(req: Request, res: Response) {
   const { id, gameId } = req.params as unknown as { id: number; gameId: string };
-  return importGameFromRepo(Number(id), gameId);
+  return withTransferCancellation(req, res, signal => importGameFromRepo(Number(id), gameId, signal));
 }
 
 /** Upload one of the local library's games to a registered repository. */
-export async function uploadRepoGame(req: Request) {
+export async function uploadRepoGame(req: Request, res: Response) {
   const { id } = req.params as unknown as { id: number };
   const { gameId } = req.body as UploadRepoGameInput;
   const repo = await findRepoOrFail(Number(id));
@@ -312,7 +313,7 @@ export async function uploadRepoGame(req: Request) {
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
 
-  return uploadLocalGameToRepo(repo, game);
+  return withTransferCancellation(req, res, signal => uploadLocalGameToRepo(repo, game, signal));
 }
 
 /** Remove a game from a registered repository. */

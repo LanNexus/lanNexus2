@@ -22,6 +22,10 @@ import { agentsRouter } from './modules/agents/agents.routes';
 import { reposRouter } from './modules/repos/repos.routes';
 import { queryRouter } from './modules/query/query.routes';
 import { serversRouter } from './modules/servers/servers.routes';
+import { authenticate } from '@/middleware/auth';
+import { authorize } from '@/shared/permissions/authorize';
+import { role, ROLES } from '@/shared/permissions';
+import { createConfigContentParser } from '@/modules/servers/servers.config-content-parser';
 import {
   SERVER_CONFIG_UPLOAD_DIR,
   SERVER_ARCHIVE_UPLOAD_DIR,
@@ -51,6 +55,17 @@ export function createApp() {
     },
   }));
   app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
+
+  // Include authentication, validation and body-parser errors in no-store policy.
+  app.use(`${env.API_PREFIX}/servers/:id/configs/:configId/content`, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Only admin config writes may use the larger JSON parser. The existing
+  // server route still performs validation and handles the actual update.
+  app.put(`${env.API_PREFIX}/servers/:id/configs/:configId/content`,
+    authenticate, authorize(role(ROLES.ADMIN)), createConfigContentParser());
 
   // Body parsing
   app.use(express.json({ limit: '1mb' }));

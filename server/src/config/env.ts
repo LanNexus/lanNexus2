@@ -24,6 +24,17 @@ const optionalBoolean = z.preprocess(
   z.boolean().optional(),
 );
 
+const bytes = (defaultValue: number) => z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(defaultValue),
+);
+
+// Finite timers must fit JavaScript's signed 32-bit millisecond timer range.
+const transferTimeout = (defaultValue: number) => z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.coerce.number().int().min(1000).max(2147483647).default(defaultValue),
+);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   LAN_NEXUS_ROOT: z.string().min(1).optional(),
@@ -31,6 +42,9 @@ const envSchema = z.object({
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
   UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
+  HTTP_TRANSFER_TIMEOUT_MS: transferTimeout(21600000),
+  ARCHIVE_UPLOAD_MAX_BYTES: bytes(53687091200),
+  SERVER_IMPORT_MAX_BYTES: bytes(68719476736),
 
   // SQLite database file. Relative paths are resolved against the server/
   // directory so the process works regardless of the current working
@@ -64,17 +78,16 @@ const envSchema = z.object({
 
   // Remote repo imports
   REPO_HTTP_TIMEOUT_MS: optionalNumber.default(15000),
-  REPO_IMPORT_TIMEOUT_MS: optionalNumber.default(1800000),
-  REPO_IMPORT_MAX_BYTES: optionalNumber.default(21474836480),
-  REPO_IMPORT_MAX_ENTRY_BYTES: optionalNumber.default(5368709120),
-  REPO_IMPORT_MAX_TOTAL_BYTES: optionalNumber.default(21474836480),
+  REPO_IMPORT_TIMEOUT_MS: transferTimeout(21600000),
+  REPO_IMPORT_MAX_BYTES: bytes(68719476736),
+  REPO_IMPORT_MAX_ENTRY_BYTES: bytes(68719476736),
+  REPO_IMPORT_MAX_TOTAL_BYTES: bytes(68719476736),
   REPO_IMPORT_MAX_ENTRIES: optionalNumber.default(1000),
   REPO_SSRF_DENY_PRIVATE: optionalBoolean.default(false),
 
-  // Uploading a local game to a registered repo. The export is built in
-  // memory, so the default cap is deliberately conservative.
-  REPO_UPLOAD_TIMEOUT_MS: optionalNumber.default(1800000),
-  REPO_UPLOAD_MAX_BYTES: optionalNumber.default(536870912),
+  // Streaming game/server exports uploaded to a registered repo.
+  REPO_UPLOAD_TIMEOUT_MS: transferTimeout(21600000),
+  REPO_UPLOAD_MAX_BYTES: bytes(68719476736),
 
   // GameDig server status queries
   GAMEDIG_TIMEOUT_MS: optionalNumber.default(15000),

@@ -18,6 +18,7 @@ import {
 import { ServerResource, ServerConfigResource } from './servers.resource';
 import { parseServerId } from './parse-id';
 import { resolveGamedigType, resolveQueryPort } from './servers.service';
+import { commitIngestion, getIngestionSignal } from '@/middleware/ingestion';
 import { queryGameServer } from '../query/gamedig.service';
 import { GameStatusResource } from '../query/query.resource';
 import type {
@@ -29,9 +30,9 @@ import type {
 } from './servers.validation';
 
 /** Stream a file through SHA-256 without buffering it (archives can be huge). */
-async function sha256File(path: string): Promise<string> {
+async function sha256File(path: string, signal?: AbortSignal): Promise<string> {
   const hash = crypto.createHash('sha256');
-  const stream = fs.createReadStream(path);
+  const stream = fs.createReadStream(path, { signal });
   for await (const chunk of stream) hash.update(chunk as Buffer);
   return hash.digest('hex');
 }
@@ -314,12 +315,14 @@ export async function uploadServerArchive(req: Request, res: Response) {
     throw err;
   }
 
-  const checksum = await sha256File(file.path);
+  const checksum = await sha256File(file.path, getIngestionSignal(req));
+  getIngestionSignal(req)?.throwIfAborted();
   const url = `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/${file.filename}`;
 
   // Persist the new archive first so a failure does not leave a dangling reference.
   try {
     await db.update(servers).set({ archive: url, archiveChecksum: checksum }).where(eq(servers.id, id));
+    commitIngestion(req);
   } catch (err) {
     unlinkQuiet(file.path);
     throw err;

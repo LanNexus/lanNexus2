@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { exportServer } from './servers.export';
+import { bufferZip } from '@/shared/utils/zip-export.test-helper';
 import {
   SERVER_ARCHIVE_UPLOAD_DIR,
   SERVER_CONFIG_UPLOAD_DIR,
@@ -86,13 +87,13 @@ function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
 }
 
 describe('exportServer', () => {
-  it('exports a server with game-server.json and game metadata', () => {
+  it('exports a server with game-server.json and game metadata', async () => {
     const server = makeServer();
-    const { buffer, filename } = exportServer(
+    const { buffer, filename } = await bufferZip(exportServer(
       server,
       { id: 'game-uuid', name: 'Test Game' },
       [],
-    );
+    ));
 
     expect(buffer.length).toBeGreaterThan(0);
     expect(filename).toContain('Test_Server');
@@ -105,7 +106,7 @@ describe('exportServer', () => {
     expect(manifest.configs).toEqual([]);
   });
 
-  it('includes the archive and config files', () => {
+  it('includes the archive and config files', async () => {
     trackFile(SERVER_ARCHIVE_UPLOAD_DIR, 'archive-1.zip', 'zip-content');
     const configPath = trackFile(SERVER_CONFIG_UPLOAD_DIR, 'config-1.cfg', 'cfg-content');
 
@@ -114,7 +115,7 @@ describe('exportServer', () => {
       makeConfig({ path: configPath, url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/config-1.cfg` }),
     ];
 
-    const { buffer } = exportServer(server, undefined, configs);
+    const { buffer } = await bufferZip(exportServer(server, undefined, configs));
     const zip = new AdmZip(buffer);
 
     expect(zip.getEntry('archive/server-archive.zip')).not.toBeNull();
@@ -126,9 +127,9 @@ describe('exportServer', () => {
     expect(manifest.configs[0].filename).toBe('server.cfg');
   });
 
-  it('handles a missing archive file without failing', () => {
+  it('handles a missing archive file without failing', async () => {
     const server = makeServer({ archive: `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/missing.zip` });
-    const { buffer } = exportServer(server, undefined, []);
+    const { buffer } = await bufferZip(exportServer(server, undefined, []));
 
     const zip = new AdmZip(buffer);
     expect(zip.getEntry('archive/server-archive.zip')).toBeNull();

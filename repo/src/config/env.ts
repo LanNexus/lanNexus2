@@ -20,9 +20,9 @@ const optionalSecret = z.preprocess(
   z.string().min(1).max(512).optional(),
 );
 
-const optionalPositiveInt = z.preprocess(
+const positiveInt = (defaultValue: number, max = Number.MAX_SAFE_INTEGER) => z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-  z.coerce.number().int().positive().optional(),
+  z.coerce.number().int().positive().max(max).default(defaultValue),
 );
 
 const envSchema = z.object({
@@ -40,10 +40,17 @@ const envSchema = z.object({
 
   // Hard limits for uploads and zip extraction. The extraction limits defend
   // against zip bombs (highly compressed entries that expand without bound).
-  REPO_MAX_UPLOAD_BYTES: optionalPositiveInt.default(2147483648),
-  REPO_ZIP_MAX_ENTRY_BYTES: optionalPositiveInt.default(536870912),
-  REPO_ZIP_MAX_TOTAL_BYTES: optionalPositiveInt.default(2147483648),
-  REPO_ZIP_MAX_ENTRIES: optionalPositiveInt.default(1000),
+  // Leave room for the HTTP listener's 1 MiB multipart envelope allowance.
+  REPO_MAX_UPLOAD_BYTES: positiveInt(68719476736, Number.MAX_SAFE_INTEGER - 1048576),
+  // Only images are extracted; large nested archives stay in the outer ZIP.
+  REPO_ZIP_MAX_ENTRY_BYTES: positiveInt(536870912),
+  REPO_ZIP_MAX_TOTAL_BYTES: positiveInt(2147483648),
+  REPO_ZIP_MAX_ENTRIES: positiveInt(1000),
+  // Total upload/ingestion deadline; response streaming uses the idle timeout.
+  REPO_TRANSFER_TIMEOUT_MS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1000).max(2147483647).default(21600000),
+  ),
 
   // Canonical public URL. REPO_PUBLIC_URL is derived from it (port 4000) when
   // it is not set explicitly.

@@ -8,6 +8,12 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ) {
+  // Streaming exports cannot be replaced with JSON after bytes were sent.
+  if (res.destroyed) return;
+  if (res.headersSent) {
+    _next(err);
+    return;
+  }
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
       message: err.message,

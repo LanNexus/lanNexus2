@@ -8,6 +8,7 @@ import { loadServerForExport } from '../servers/servers.export';
 import { parseServerId } from '../servers/parse-id';
 import { removeRemoteServer, uploadLocalServerToRepo } from './servers.proxy';
 import { importServerFromRepo } from './importer/servers.importer';
+import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
 import type { ListRemoteServersQuery, UploadRepoServerInput } from './repos.servers.validation';
 
@@ -95,13 +96,13 @@ export async function getRemoteServer(req: Request) {
 }
 
 /** Upload one of the local library's servers to a registered repository. */
-export async function uploadRepoServer(req: Request) {
+export async function uploadRepoServer(req: Request, res: Response) {
   const { id } = req.params as unknown as { id: number };
   const { serverId } = req.body as UploadRepoServerInput;
   const repo = await findRepoOrFail(Number(id));
 
   const { server, game, configs } = await loadServerForExport(parseServerId(serverId));
-  return uploadLocalServerToRepo(repo, server, game, configs);
+  return withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal));
 }
 
 /** Remove a server from a registered repository. */
@@ -112,7 +113,7 @@ export async function removeRepoServer(req: Request, res: Response) {
   res.status(204);
 }
 
-export async function importRepoServer(req: Request) {
+export async function importRepoServer(req: Request, res: Response) {
   const { id, serverId } = req.params as unknown as { id: number; serverId: string };
-  return importServerFromRepo(Number(id), serverId);
+  return withTransferCancellation(req, res, signal => importServerFromRepo(Number(id), serverId, signal));
 }

@@ -42,6 +42,7 @@ export function createTestContext(overrides: Partial<AppConfig> = {}): TestConte
     REPO_CORS_ORIGIN: undefined,
     REPO_AUTH_TOKEN: undefined,
     REPO_MAX_UPLOAD_BYTES: 2147483648,
+    REPO_TRANSFER_TIMEOUT_MS: 21600000,
     REPO_ZIP_MAX_ENTRY_BYTES: 536870912,
     REPO_ZIP_MAX_TOTAL_BYTES: 2147483648,
     REPO_ZIP_MAX_ENTRIES: 1000,

@@ -4,24 +4,24 @@ import { broadcast } from '../../ws';
 import { parseServerId } from './parse-id';
 import { ServerResource } from './servers.resource';
 import { exportServer, importServer, loadServerForExport } from './servers.export';
+import { sendZip } from '@/shared/utils/zip-export';
+import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
+import { getIngestionLease, getIngestionSignal } from '@/middleware/ingestion';
 
 export async function exportServerController(req: Request, res: Response) {
   const id = parseServerId(String(req.params.id));
   const { server, game, configs } = await loadServerForExport(id);
-  const { buffer, filename } = exportServer(server, game, configs);
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  res.setHeader('Content-Length', buffer.length.toString());
-  res.status(200);
-  res.end(buffer);
+  await sendZip(exportServer(server, game, configs), res);
 }
 
 export async function importServerController(req: Request, res: Response) {
   const file = req.file;
   if (!file) throw new BadRequestError('No import file uploaded');
 
-  const server = await importServer(file);
+  const server = await withTransferCancellation(req, res, signal => {
+    const ingestionSignal = getIngestionSignal(req);
+    return importServer(file, ingestionSignal ? AbortSignal.any([signal, ingestionSignal]) : signal, getIngestionLease(req));
+  });
   const resource = ServerResource.make(server);
   broadcast({ type: 'server:created', payload: resource as never });
 

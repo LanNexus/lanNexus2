@@ -1,7 +1,10 @@
 import { lookup } from 'node:dns/promises';
-import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { BadRequestError } from '../../../shared/errors';
+import { statfs } from 'node:fs/promises';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { BadRequestError, ServiceUnavailableError } from '../../../shared/errors';
 
 const MAX_REDIRECTS = 3;
 const IMAGE_FIELDS = ['icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
@@ -15,6 +18,8 @@ export interface SafeFetchOptions {
   method?: string;
   /** Request body. Re-sent on same-origin 307/308 redirects. */
   body?: RequestInit['body'];
+  bodyFactory?: () => { body: RequestInit['body']; dispose: () => void | Promise<void> };
+  signal?: AbortSignal;
   /** Extra request headers (e.g. authorization). Never sent cross-origin. */
   headers?: Record<string, string>;
 }
@@ -130,6 +135,8 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
   let body = opts.body;
   const headers: Record<string, string> = { ...opts.headers };
   if (opts.accept) headers.accept = opts.accept;
+  const timeoutSignal = AbortSignal.timeout(opts.timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const parsed = new URL(current);
@@ -137,14 +144,18 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
       await assertPublicHost(parsed.hostname);
     }
 
-    const response = await fetch(current, {
+    const attempt = method === 'GET' || method === 'HEAD' ? undefined : opts.bodyFactory?.();
+    let response: Response;
+    try { response = await fetch(current, {
       method,
       redirect: 'manual',
-      signal: AbortSignal.timeout(opts.timeoutMs),
+      signal,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       // GET/HEAD requests must not carry a body; fetch rejects one.
-      body: method === 'GET' || method === 'HEAD' ? undefined : body,
-    });
+      body: method === 'GET' || method === 'HEAD' ? undefined : attempt?.body ?? body,
+      duplex: 'half',
+    } as RequestInit); }
+    finally { await attempt?.dispose(); }
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
@@ -185,6 +196,7 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
         method = 'GET';
         body = undefined;
         delete headers['content-type'];
+        delete headers['content-length'];
       }
 
       current = next.toString();
@@ -204,6 +216,7 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
 export async function readJsonWithLimit(response: Response, maxBytes: number): Promise<unknown> {
   const contentLength = Number(response.headers.get('content-length') ?? '0');
   if (contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
     throw new BadRequestError('Repository response is too large');
   }
   if (!response.body) {
@@ -248,33 +261,21 @@ export async function streamResponseToFile(
 
   const contentLength = Number(response.headers.get('content-length') ?? '0');
   if (contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
     throw new BadRequestError('Repository response exceeds the maximum allowed size');
   }
 
-  const output = createWriteStream(destination);
-  const finished = new Promise<void>((resolve, reject) => {
-    output.on('error', reject);
-    output.on('finish', resolve);
-  });
-
   let written = 0;
-  try {
-    for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
-      written += chunk.byteLength;
-      if (written > maxBytes) {
-        throw new BadRequestError('Repository response exceeds the maximum allowed size');
-      }
-      if (!output.write(chunk)) {
-        await once(output, 'drain');
-      }
-    }
-    output.end();
-    await finished;
-  } catch (err) {
-    output.destroy();
-    await response.body?.cancel().catch(() => {});
-    throw err;
+  const disk = await statfs(path.dirname(destination));
+  if (contentLength > disk.bavail * disk.bsize) {
+    await response.body.cancel().catch(() => {});
+    throw new ServiceUnavailableError('Insufficient free disk space to download the repository archive');
   }
+  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+    written += chunk.length;
+    callback(written > maxBytes ? new BadRequestError('Repository response exceeds the maximum allowed size') : null, chunk);
+  } });
+  await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), counter, createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
 }
 
 export interface RepoHealth {

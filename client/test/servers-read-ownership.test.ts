@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import { api } from '../src/api/axios';
 import type { ServerConfig, ServerDetail } from '../src/api/servers';
+import { getServerConfigContent } from '../src/api/servers';
 import { useServersStore } from '../src/stores/servers';
 
 function deferred<T>() {
@@ -253,4 +254,84 @@ test('file upload and delete still update the active server files', async () => 
   expect(store.configs).toEqual([file(1, 99), file(1)]);
   await store.deleteConfig(1, 99);
   expect(store.configs).toEqual([file(1)]);
+});
+
+test('saving contents sends the exact revision and empty content, updates metadata without replacing server drafts', async () => {
+  const store = useServersStore();
+  store.current = detail(1);
+  store.current.name = 'Retained server name';
+  store.configs = [file(1), file(1, 11)];
+  store.current.configs = [...store.configs];
+  const updated = { ...file(1), size: 0 };
+  respond = (request) => {
+    expect(request.method).toBe('put');
+    expect(request.url).toBe('/servers/1/configs/10/content');
+    expect(JSON.parse(request.data)).toEqual({ content: '', revision: 'original' });
+    return { config: updated, revision: 'saved' };
+  };
+  expect(await store.saveConfigContent(1, 10, { content: '', revision: 'original' }))
+    .toEqual({ config: updated, revision: 'saved' });
+  expect(store.configs).toEqual([updated, file(1, 11)]);
+  expect(store.current.configs).toEqual([updated, file(1, 11)]);
+  expect(store.current.name).toBe('Retained server name');
+});
+
+test('late content save cannot update another server or a newer visit to the same server', async () => {
+  for (const nextId of [1, 2]) {
+    const store = useServersStore();
+    store.current = detail(1);
+    store.configs = [file(1)];
+    const result = deferred<{ config: ServerConfig; revision: string }>();
+    respond = (request) => request.method === 'put' ? result.promise : detail(nextId);
+    const saving = store.saveConfigContent(1, 10, { content: 'old', revision: 'old' });
+    await store.fetchServer(nextId);
+    const updated = { ...file(1), size: 999 };
+    result.resolve({ config: updated, revision: 'late' });
+    expect(await saving).toEqual({ config: updated, revision: 'late' });
+    expect(store.current).toEqual(detail(nextId));
+    expect(store.configs).toEqual([file(nextId)]);
+  }
+});
+
+test('content save invalidates older config reads and newer saves win out-of-order completions', async () => {
+  const store = useServersStore();
+  store.current = detail(1);
+  store.configs = [file(1)];
+  const oldRead = deferred<ServerConfig[]>();
+  const oldSave = deferred<{ config: ServerConfig; revision: string }>();
+  const newSave = deferred<{ config: ServerConfig; revision: string }>();
+  let writes = 0;
+  respond = (request) => request.method === 'get' ? oldRead.promise : ++writes === 1 ? oldSave.promise : newSave.promise;
+  const reading = store.fetchConfigs(1);
+  const first = store.saveConfigContent(1, 10, { content: 'one', revision: 'r1' });
+  const second = store.saveConfigContent(1, 10, { content: 'two', revision: 'r2' });
+  const latest = { ...file(1), size: 3 };
+  newSave.resolve({ config: latest, revision: 'r3' });
+  await second;
+  oldSave.resolve({ config: { ...file(1), size: 100 }, revision: 'r2' });
+  oldRead.resolve([file(1)]);
+  await Promise.all([first, reading]);
+  expect(store.configs).toEqual([latest]);
+  expect(store.current.configs).toEqual([latest]);
+});
+
+test('rejected contents save leaves metadata intact and propagates conflicts for draft retention', async () => {
+  const store = useServersStore();
+  store.current = detail(1);
+  store.configs = [file(1)];
+  const conflict = { response: { status: 409, data: { message: 'File changed' } } };
+  respond = () => { throw conflict; };
+  await expect(store.saveConfigContent(1, 10, { content: 'draft', revision: 'old' })).rejects.toEqual(conflict);
+  expect(store.current).toEqual(detail(1));
+  expect(store.configs).toEqual([file(1)]);
+});
+
+test('contents API reads the selected file without normalizing BOM or line endings', async () => {
+  const content = { content: '\uFEFFname=é\r\n', revision: 'opaque-revision', maxBytes: 65536 };
+  respond = (request) => {
+    expect(request.method).toBe('get');
+    expect(request.url).toBe('/servers/7/configs/11/content');
+    return content;
+  };
+  expect(await getServerConfigContent(7, 11)).toEqual(content);
 });

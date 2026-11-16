@@ -1,7 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import AdmZip from 'adm-zip';
+import { type ZipPlan } from '@/shared/utils/zip-export';
+import { readZip } from '@/shared/utils/zip-reader';
+import { env } from '@/config';
+import { acquireTransferLease, assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
 import { z } from 'zod';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { eq } from 'drizzle-orm';
@@ -17,24 +20,14 @@ import {
   serverConfigUrlToPath,
 } from '../../middleware/upload';
 
-const MAX_ENTRY_BYTES = 15 * 1024 * 1024 * 1024; // 15 GB per entry
-const MAX_TOTAL_BYTES = 15 * 1024 * 1024 * 1024; // 15 GB aggregate
+const MAX_ENTRY_BYTES = 64 * 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 // The manifest is metadata, not content; keep it small so a malicious archive
 // cannot force a large allocation before parsing.
 const MANIFEST_MAX_BYTES = 1_000_000;
 
-export interface ServerExport {
-  buffer: Buffer;
-  filename: string;
-}
-
-/** True for an entry name that stays inside the intended directory. */
-function safeEntryName(name: string): boolean {
-  if (name.includes('..')) return false;
-  if (name.startsWith('/') || /^[a-zA-Z]:/.test(name)) return false;
-  return true;
-}
+export type ServerExport = ZipPlan;
 
 /**
  * Export a server as a ZIP containing game-server.json plus the archive and
@@ -45,7 +38,7 @@ export function exportServer(
   game: { id: string; name: string } | undefined,
   configs: ServerConfig[],
 ): ServerExport {
-  const zip = new AdmZip();
+  const entries: ZipPlan['entries'] = [];
 
   const archiveFilename = server.archive
     ? `archive/server-archive${path.extname(server.archive)}`
@@ -62,24 +55,24 @@ export function exportServer(
       size: config.size,
     })),
   };
-  zip.addFile('game-server.json', Buffer.from(JSON.stringify(manifest, null, 2)));
+  entries.push({ name: 'game-server.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
 
   if (server.archive && archiveFilename) {
     const filePath = serverArchiveUrlToPath(server.archive);
     if (filePath && fs.existsSync(filePath)) {
-      zip.addFile(archiveFilename, fs.readFileSync(filePath));
+      entries.push({ name: archiveFilename, path: filePath });
     }
   }
 
   for (const config of configs) {
     const filePath = serverConfigUrlToPath(config.url);
     if (filePath && fs.existsSync(filePath)) {
-      zip.addFile(`configs/${path.basename(config.filename)}`, fs.readFileSync(filePath));
+      entries.push({ name: `configs/${path.basename(config.filename)}`, path: filePath });
     }
   }
 
   const safeName = server.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
-  return { buffer: zip.toBuffer(), filename: `${safeName}-${server.id}.zip` };
+  return { entries, filename: `${safeName}-${server.id}.zip` };
 }
 
 export const serverManifestSchema = z
@@ -134,12 +127,12 @@ export interface ImportServerOptions {
    */
   agentIdMode?: 'resolve' | 'ignore';
   /**
-   * Decompressed size caps for archive and config entries. Defaults to 15 GB,
-   * which is appropriate for trusted local uploads. Remote imports pass a much
-   * smaller budget because AdmZip buffers each entry in memory.
+   * Decompressed size caps, enforced on both declared and actual bytes.
    */
   maxEntryBytes?: number;
   maxTotalBytes?: number;
+  signal?: AbortSignal;
+  lease?: TransferLease;
 }
 
 /**
@@ -152,34 +145,39 @@ export async function importServerFromPath(
   filePath: string,
   opts: ImportServerOptions = {},
 ): Promise<Server> {
-  let zip: AdmZip;
-  try {
-    zip = new AdmZip(filePath);
-  } catch {
-    throw new BadRequestError('Invalid ZIP file');
-  }
-
-  const entries = zip.getEntries();
+  const lease = opts.lease ?? acquireTransferLease();
+  assertTransferLease(lease);
+  const timeout = AbortSignal.timeout(env.HTTP_TRANSFER_TIMEOUT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const writtenFiles: string[] = [];
-  let createdServerId: number | null = null;
-  const maxEntryBytes = opts.maxEntryBytes ?? MAX_ENTRY_BYTES;
-  const maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
+  const maxEntryBytes = opts.maxEntryBytes ?? env.REPO_IMPORT_MAX_ENTRY_BYTES ?? MAX_ENTRY_BYTES;
+  const maxTotalBytes = opts.maxTotalBytes ?? env.REPO_IMPORT_MAX_TOTAL_BYTES ?? MAX_TOTAL_BYTES;
 
   try {
-    const manifestEntry = entries.find(
-      (entry) => entry.entryName === 'game-server.json' && !entry.isDirectory,
-    );
-    if (!manifestEntry) throw new BadRequestError('Import zip is missing game-server.json');
-    if (manifestEntry.header.size > MANIFEST_MAX_BYTES) {
-      throw new BadRequestError('game-server.json is too large');
-    }
-
+    if ((await fs.promises.stat(filePath)).size > env.SERVER_IMPORT_MAX_BYTES) throw new BadRequestError('Import ZIP exceeds the transfer size limit');
     let raw: unknown;
-    try {
-      raw = JSON.parse(manifestEntry.getData().toString('utf8'));
-    } catch {
-      throw new BadRequestError('game-server.json is not valid JSON');
-    }
+    const extracted: Array<{ name: string; destination: string; filename: string; size: number; checksum: string }> = [];
+    await fs.promises.mkdir(SERVER_ARCHIVE_UPLOAD_DIR, { recursive: true });
+    await fs.promises.mkdir(SERVER_CONFIG_UPLOAD_DIR, { recursive: true });
+    await readZip(filePath, { maxEntryBytes, maxTotalBytes, maxEntries: MAX_ENTRIES, signal }, async (source) => {
+      const name = source.entry.fileName;
+      if (name === 'game-server.json') {
+        if (source.entry.uncompressedSize > MANIFEST_MAX_BYTES) throw new BadRequestError('game-server.json is too large');
+        const buffer = await source.readSmall(MANIFEST_MAX_BYTES);
+        try { raw = JSON.parse(buffer.toString('utf8')); }
+        catch { throw new BadRequestError('game-server.json is not valid JSON'); }
+      } else if (/^(archive|configs)\/[^/]+$/.test(name)) {
+        const isArchive = name.startsWith('archive/');
+        if (name.includes('..')) throw new BadRequestError(`Import zip contains an invalid ${isArchive ? 'archive' : 'config'} entry`);
+        const ext = isArchive ? 'zip' : path.extname(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+        const filename = `${crypto.randomUUID()}${ext ? `.${ext}` : ''}`;
+        const destination = path.join(isArchive ? SERVER_ARCHIVE_UPLOAD_DIR : SERVER_CONFIG_UPLOAD_DIR, filename);
+        writtenFiles.push(destination);
+        const result = await source.extract(destination, isArchive ? Math.min(maxEntryBytes, env.ARCHIVE_UPLOAD_MAX_BYTES) : maxEntryBytes);
+        extracted.push({ name, filename, destination, ...result });
+      }
+    });
+    if (raw === undefined) throw new BadRequestError('Import zip is missing game-server.json');
 
     const parsed = serverManifestSchema.safeParse(raw);
     if (!parsed.success) {
@@ -209,137 +207,94 @@ export async function importServerFromPath(
       agentId = agent?.id ?? null;
     }
 
-    const acceptedEntries = entries.filter((entry) => !entry.isDirectory);
-    if (acceptedEntries.length > MAX_ENTRIES) {
-      throw new BadRequestError(`Import zip contains too many entries (max ${MAX_ENTRIES})`);
-    }
-
-    let totalBytes = 0;
-    let entryCount = 0;
-
     // Extract the archive into the server archive directory under a fresh name.
     let archive: string | null = null;
-    let archiveChecksum = data.archiveChecksum ?? null;
-    if (data.archive_filename && !data.archive_filename.startsWith('archive/')) {
+    let archiveChecksum: string | null = null;
+    if (data.archive_filename && !/^archive\/[^/]+$/.test(data.archive_filename)) {
       throw new BadRequestError('Invalid archive filename in manifest');
     }
 
     let archiveEntry;
     if (data.archive_filename) {
-      archiveEntry = entries.find(
-        (entry) => entry.entryName === data.archive_filename && !entry.isDirectory,
-      );
+      archiveEntry = extracted.find((entry) => entry.name === data.archive_filename);
       if (!archiveEntry) {
         throw new BadRequestError('Manifest archive entry is missing from the zip');
       }
     } else {
-      archiveEntry = entries.find(
-        (entry) => entry.entryName.startsWith('archive/') && !entry.isDirectory,
-      );
+      archiveEntry = extracted.find((entry) => entry.name.startsWith('archive/'));
     }
 
     if (archiveEntry) {
-      if (!safeEntryName(archiveEntry.entryName)) {
-        throw new BadRequestError('Import zip contains an invalid archive entry');
-      }
-      if (archiveEntry.header.size > maxEntryBytes) {
-        throw new BadRequestError('Import archive entry is too large');
-      }
-      totalBytes += archiveEntry.header.size;
-      entryCount += 1;
-      if (totalBytes > maxTotalBytes) {
-        throw new BadRequestError('Import zip contents exceed the maximum allowed size');
-      }
-
-      const filename = `${crypto.randomUUID()}.zip`;
-      const buffer = archiveEntry.getData();
-      const destination = path.join(SERVER_ARCHIVE_UPLOAD_DIR, filename);
-      fs.writeFileSync(destination, buffer);
-      writtenFiles.push(destination);
-      archive = `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/${filename}`;
-      archiveChecksum = crypto.createHash('sha256').update(buffer).digest('hex');
+      archive = `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/${archiveEntry.filename}`;
+      archiveChecksum = archiveEntry.checksum;
     }
 
-    const [created] = await db
-      .insert(servers)
-      .values({
-        name: data.name,
-        nameAuto: data.nameAuto ?? false,
-        gameId: game.id,
-        agentId,
-        sourceRepoId: opts.sourceRepoId ?? null,
-        sourceServerId: opts.sourceServerId ?? null,
-        archive,
-        archiveChecksum,
-        executable: data.executable ?? null,
-        gamedigType: data.gamedigType ?? null,
-        queryPort: data.queryPort ?? null,
-        serverPort: data.serverPort ?? null,
-        maxPlayers: data.maxPlayers ?? null,
-        serverConfig: data.serverConfig ?? null,
-        serverConfigFields: data.serverConfigFields ?? null,
-        autoStart: data.autoStart ?? false,
-        install: data.install ?? null,
-        uninstall: data.uninstall ?? null,
-        play: data.play ?? null,
-        stop: data.stop ?? null,
-        query: data.query ?? null,
-        installBlockly: data.installBlockly ?? null,
-        uninstallBlockly: data.uninstallBlockly ?? null,
-        playBlockly: data.playBlockly ?? null,
-        stopBlockly: data.stopBlockly ?? null,
-        queryBlockly: data.queryBlockly ?? null,
-      })
-      .returning();
-    createdServerId = created!.id;
-
-    // Extract config files.
-    for (const entry of entries) {
-      if (!entry.entryName.startsWith('configs/') || entry.isDirectory) continue;
-      if (!safeEntryName(entry.entryName)) {
-        throw new BadRequestError('Import zip contains an invalid config entry');
-      }
-      if (entry.header.size > maxEntryBytes) {
-        throw new BadRequestError('Import config entry is too large');
-      }
-      totalBytes += entry.header.size;
-      entryCount += 1;
-      if (totalBytes > maxTotalBytes || entryCount > MAX_ENTRIES) {
-        throw new BadRequestError('Import zip contents exceed the maximum allowed size');
-      }
-
-      const original = path.basename(entry.entryName);
-      const manifestConfig = (data.configs ?? []).find((c) => c.filename === original);
-      const ext = path.extname(original).toLowerCase().replace(/[^a-z0-9]/g, '');
-      const filename = `${crypto.randomUUID()}${ext ? `.${ext}` : ''}`;
-      const buffer = entry.getData();
-      const destination = path.join(SERVER_CONFIG_UPLOAD_DIR, filename);
-      fs.writeFileSync(destination, buffer);
-      writtenFiles.push(destination);
-
-      await db.insert(serverConfigs).values({
-        serverId: createdServerId,
-        name: manifestConfig?.name ?? original,
-        description: manifestConfig?.description ?? null,
-        filename: original.slice(0, 255),
-        path: destination,
-        url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/${filename}`,
-        size: buffer.length,
-      });
+    // Unreferenced archive entries must not leave orphaned public uploads.
+    for (const entry of extracted) {
+      if (entry.name.startsWith('archive/') && entry !== archiveEntry) await fs.promises.rm(entry.destination, { force: true });
     }
 
-    return created!;
+    signal.throwIfAborted();
+    const created = db.transaction((tx) => {
+      const [created] = tx
+        .insert(servers)
+        .values({
+          name: data.name,
+          nameAuto: data.nameAuto ?? false,
+          gameId: game.id,
+          agentId,
+          sourceRepoId: opts.sourceRepoId ?? null,
+          sourceServerId: opts.sourceServerId ?? null,
+          archive,
+          archiveChecksum,
+          executable: data.executable ?? null,
+          gamedigType: data.gamedigType ?? null,
+          queryPort: data.queryPort ?? null,
+          serverPort: data.serverPort ?? null,
+          maxPlayers: data.maxPlayers ?? null,
+          serverConfig: data.serverConfig ?? null,
+          serverConfigFields: data.serverConfigFields ?? null,
+          autoStart: data.autoStart ?? false,
+          install: data.install ?? null,
+          uninstall: data.uninstall ?? null,
+          play: data.play ?? null,
+          stop: data.stop ?? null,
+          query: data.query ?? null,
+          installBlockly: data.installBlockly ?? null,
+          uninstallBlockly: data.uninstallBlockly ?? null,
+          playBlockly: data.playBlockly ?? null,
+          stopBlockly: data.stopBlockly ?? null,
+          queryBlockly: data.queryBlockly ?? null,
+        })
+        .returning().all();
+
+      // Commit config metadata with the server, only after every stream closed.
+      for (const entry of extracted) {
+        if (!entry.name.startsWith('configs/')) continue;
+        const original = path.basename(entry.name);
+        const manifestConfig = (data.configs ?? []).find((c) => c.filename === original);
+
+        tx.insert(serverConfigs).values({
+          serverId: created!.id,
+          name: manifestConfig?.name ?? original,
+          description: manifestConfig?.description ?? null,
+          filename: original.slice(0, 255),
+          path: entry.destination,
+          url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/${entry.filename}`,
+          size: entry.size,
+        }).run();
+      }
+      return created!;
+    });
+    return created;
   } catch (err) {
-    // Remove anything extracted plus the server row (cascades its configs).
+    // The metadata transaction rolls back independently of filesystem cleanup.
     for (const filePath of writtenFiles) {
       try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     }
-    if (createdServerId != null) {
-      try {
-        await db.delete(servers).where(eq(servers.id, createdServerId));
-      } catch { /* ignore */ }
-    }
     throw err;
+  } finally {
+    if (!opts.lease) lease.release();
   }
 }
 
@@ -347,11 +302,15 @@ export async function importServerFromPath(
  * Import a server from a freshly uploaded export ZIP. Removes the temporary
  * upload file in all cases.
  */
-export async function importServer(file: Express.Multer.File): Promise<Server> {
+export async function importServer(file: Express.Multer.File, signal?: AbortSignal, existingLease?: TransferLease): Promise<Server> {
+  let lease: TransferLease | undefined;
   try {
-    return await importServerFromPath(file.path);
+    lease = existingLease ?? acquireTransferLease();
+    assertTransferLease(lease);
+    return await importServerFromPath(file.path, { signal, lease });
   } finally {
     try { fs.unlinkSync(file.path); } catch { /* ignore */ }
+    if (!existingLease) lease?.release();
   }
 }
 

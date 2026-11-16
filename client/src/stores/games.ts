@@ -221,15 +221,7 @@ export const useGamesStore = defineStore('games', () => {
   }
 
   async function exportGame(id: string) {
-    const blob = await gamesApi.exportGame(id);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${id}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    await gamesApi.exportGame(id);
   }
 
   function setSearch(term: string) {

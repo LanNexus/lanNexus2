@@ -97,11 +97,11 @@ IGDB artwork from `https://images.igdb.com`, SteamGridDB artwork from
 | Variable | Default when unset | Description |
 |---|---|---|
 | `REPO_HTTP_TIMEOUT_MS` | `15000` | Timeout for remote-repo list, detail, image, and health requests, in milliseconds. |
-| `REPO_IMPORT_TIMEOUT_MS` | `1800000` | Timeout for downloading a remote archive, in milliseconds. |
-| `REPO_IMPORT_MAX_BYTES` | `21474836480` | Maximum downloaded archive size, in bytes. |
-| `REPO_IMPORT_MAX_ENTRY_BYTES` | `5368709120` | Maximum decompressed size of one accepted archive entry, in bytes. |
-| `REPO_IMPORT_MAX_TOTAL_BYTES` | `21474836480` | Maximum combined decompressed size of accepted entries, in bytes. |
-| `REPO_IMPORT_MAX_ENTRIES` | `1000` | Maximum number of accepted archive entries. |
+| `REPO_IMPORT_TIMEOUT_MS` | `21600000` | Remote import deadline, including download and extraction (6 hours). |
+| `REPO_IMPORT_MAX_BYTES` | `68719476736` | Maximum downloaded outer export ZIP size (64 GiB). |
+| `REPO_IMPORT_MAX_ENTRY_BYTES` | `68719476736` | Maximum decompressed size of one selected archive entry (64 GiB); nested server archives also obey `ARCHIVE_UPLOAD_MAX_BYTES`. |
+| `REPO_IMPORT_MAX_TOTAL_BYTES` | `68719476736` | Maximum combined decompressed size of selected entries (64 GiB). |
+| `REPO_IMPORT_MAX_ENTRIES` | `1000` | Maximum scanned ZIP records, including skipped entries and directories. |
 | `REPO_SSRF_DENY_PRIVATE` | `false` | When `true`, remote-repo requests reject hosts resolving to private or reserved addresses. This can prevent imports from trusted repos hosted on a private LAN. |
 | `GAMEDIG_TIMEOUT_MS` | `15000` | Timeout for game-server status queries, in milliseconds. |
 | `GAMEDIG_CACHE_TTL_MS` | `10000` | Cache lifetime for game-server status results, in milliseconds. |
@@ -109,6 +109,12 @@ IGDB artwork from `https://images.igdb.com`, SteamGridDB artwork from
 The remote-repo settings are optional and can be omitted to use the defaults.
 
 ## Standalone game-repo service (`repo/.env`)
+
+Transfer defaults are independent of the main app: `REPO_MAX_UPLOAD_BYTES` is
+64 GiB, `REPO_TRANSFER_TIMEOUT_MS` is six hours, and selected-entry extraction
+remains limited to 512 MiB per entry and 2 GiB per pass. See the
+[repo configuration table](repo/README.md#configuration) for exact byte values
+and all transfer settings. Nested installation archives are not decompressed.
 
 | Variable | Default when unset | Description |
 |---|---|---|

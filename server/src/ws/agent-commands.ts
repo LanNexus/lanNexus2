@@ -3,6 +3,7 @@ import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import { agents } from '@/db/schema';
+import { logger } from '@/shared/utils/logger';
 
 const CAPABILITY = 'lifecycle:v1';
 const MAX_COMMAND_BYTES = 512 * 1024;
@@ -78,10 +79,19 @@ export async function deliverAgentCommand(
     return { status: 'rejected', code: 'INVALID_INPUT' };
   }
   const [agent] = await db.select({ token: agents.token }).from(agents).where(eq(agents.id, agentId)).limit(1);
-  if (!agent?.token) return { status: 'unavailable' };
+  const unavailable = (reason: 'MISSING_IDENTITY' | 'NO_OPEN_AUTHENTICATED_SOCKET' | 'MISSING_LIFECYCLE_CAPABILITY' | 'PENDING_CAPACITY'): CommandDeliveryResult => {
+    logger.warn('Lifecycle command unavailable', { agentId, serverId, operation, reason });
+    return { status: 'unavailable' };
+  };
+  if (!agent?.token) return unavailable('MISSING_IDENTITY');
   const connection = [...connections.values()].reverse().find(entry =>
     entry.agentId === agentId && entry.tokenHash === agent.token && entry.capable && entry.socket.readyState === WebSocket.OPEN);
-  if (!connection || pending.size >= 1000) return { status: 'unavailable' };
+  if (!connection) {
+    const hasOpenAuthenticatedSocket = [...connections.values()].some(entry =>
+      entry.agentId === agentId && entry.tokenHash === agent.token && entry.socket.readyState === WebSocket.OPEN);
+    return unavailable(hasOpenAuthenticatedSocket ? 'MISSING_LIFECYCLE_CAPABILITY' : 'NO_OPEN_AUTHENTICATED_SOCKET');
+  }
+  if (pending.size >= 1000) return unavailable('PENDING_CAPACITY');
   const commandId = crypto.randomUUID();
   const issuedAt = Date.now();
   const ttl = Math.max(1000, Math.min(timeoutMs, 60_000));

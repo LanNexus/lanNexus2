@@ -357,11 +357,11 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 `POST /repos/:id/servers/:serverId/import`:
 
 1. Fetch and validate `GET {baseUrl}/servers/{id}/manifest` (Zod, 1 MB cap); the manifest id must match the requested server (numeric ids are compared as strings).
-2. Download `GET {baseUrl}/servers/{id}/download` to a temp zip, capped at `min(REPO_IMPORT_MAX_BYTES, REPO_UPLOAD_MAX_BYTES)` because `AdmZip` buffers the whole export in memory, and verify the ZIP magic bytes.
-3. Call `importServerFromPath` from `servers.export.ts` with `agentIdMode: 'ignore'` (always unassigned) and the repo/server provenance. The game is resolved by `gameId`, falling back to `game_name`; the import fails when the game is missing locally.
+2. Download `GET {baseUrl}/servers/{id}/download` to a temp zip, capped at `REPO_IMPORT_MAX_BYTES`, and verify the ZIP magic bytes.
+3. Call `importServerFromPath` from `servers.export.ts` with `agentIdMode: 'ignore'` (always unassigned), the repo/server provenance, and the `REPO_IMPORT_MAX_ENTRY_BYTES` / `REPO_IMPORT_MAX_TOTAL_BYTES` extraction budgets. The ZIP also must fit `SERVER_IMPORT_MAX_BYTES`. `yauzl` streams files to disk without buffering the whole archive. The game is resolved by `gameId`, falling back to `game_name`; the import fails when the game is missing locally.
 4. Insert a fresh `servers` row and broadcast `server:created`. On any failure, delete the temp zip.
 
-`POST /repos/:id/servers/upload` exports the local server (archive + configs + `game-server.json`), checks the combined file size against `REPO_UPLOAD_MAX_BYTES`, and POSTs it to the repo; `DELETE /repos/:id/servers/:serverId` removes it. Both use the per-repo bearer token like the game routes.
+`POST /repos/:id/servers/upload` stages a streaming ZIP64 export (archive + configs + `game-server.json`) to a temporary file, enforces `REPO_UPLOAD_MAX_BYTES` on the outer ZIP, then streams a file-backed multipart POST to the repo; `DELETE /repos/:id/servers/:serverId` removes it. Both use the per-repo bearer token like the game routes. Game repo uploads use the same staging path; neither buffers the whole archive in memory.
 
 ### Repos table (`server/src/db/schema/repos.ts`)
 
@@ -390,13 +390,13 @@ All are optional:
 | Variable | Default | Description |
 |---|---|---|
 | `REPO_HTTP_TIMEOUT_MS` | 15000 | Timeout for list/detail/image/health requests |
-| `REPO_UPLOAD_TIMEOUT_MS` | 1800000 | Timeout for uploading a local game or server to a repo |
-| `REPO_UPLOAD_MAX_BYTES` | 536870912 | Max combined size of a local game's or server's files for upload |
-| `REPO_IMPORT_TIMEOUT_MS` | 1800000 | Timeout for the archive download |
-| `REPO_IMPORT_MAX_BYTES` | 21474836480 | Max size of the downloaded export zip |
-| `REPO_IMPORT_MAX_ENTRY_BYTES` | 5368709120 | Max decompressed size of a single zip entry |
-| `REPO_IMPORT_MAX_TOTAL_BYTES` | 21474836480 | Max combined decompressed size across accepted entries |
-| `REPO_IMPORT_MAX_ENTRIES` | 1000 | Max number of accepted zip entries |
+| `REPO_UPLOAD_TIMEOUT_MS` | 21600000 | Export staging and repo upload deadline (6 hours) |
+| `REPO_UPLOAD_MAX_BYTES` | 68719476736 | Max outer game/server export ZIP size for upload (64 GiB) |
+| `REPO_IMPORT_TIMEOUT_MS` | 21600000 | Repo import deadline, including download and extraction (6 hours) |
+| `REPO_IMPORT_MAX_BYTES` | 68719476736 | Max downloaded outer export ZIP size (64 GiB) |
+| `REPO_IMPORT_MAX_ENTRY_BYTES` | 68719476736 | Max decompressed size of a single ZIP entry (64 GiB); nested server archives also obey `ARCHIVE_UPLOAD_MAX_BYTES` |
+| `REPO_IMPORT_MAX_TOTAL_BYTES` | 68719476736 | Max combined decompressed size (64 GiB) |
+| `REPO_IMPORT_MAX_ENTRIES` | 1000 | Max scanned ZIP records, including skipped entries and directories |
 | `REPO_SSRF_DENY_PRIVATE` | false | Block repo hosts that resolve to loopback/private/reserved addresses |
 
 All of these are read from the process environment / `server/.env`; the defaults in the table apply when they are unset.
@@ -408,7 +408,7 @@ All of these are read from the process environment / `server/.env`; the defaults
 3. **Image URLs are rewritten locally** — Remote `icon`/`logo`/etc. become `/api/v1/repos/:id/games/:gameId/images/:file` proxy URLs, so browsers never depend on the remote hostname (e.g. an internal service name) resolving.
 4. **`safeFetch` follows redirects manually** — Each hop re-validates the host when `REPO_SSRF_DENY_PRIVATE` is true; max 3 redirects. It accepts method/body/headers and never follows a cross-origin redirect when an `authorization` header is present, so a repo cannot replay the token to an untrusted host.
 5. **Server ids are only unique per exporting instance** — The exported manifest id is an auto-increment integer on the source host, normalized to a string by the repo. Two different lanNexus2 instances can export servers with the same id, so a repo keyed by id holds one or the other, not both.
-6. **Server import download is capped tighter** — `AdmZip` buffers the whole export in memory during import, so the remote download is capped at `min(REPO_IMPORT_MAX_BYTES, REPO_UPLOAD_MAX_BYTES)` rather than `REPO_IMPORT_MAX_BYTES` alone. Remote imports also pass that same budget as the per-entry/aggregate decompressed size cap, and `game-server.json` is rejected above 1 MB.
+6. **Server imports stream, but limits remain independent** — downloads obey `REPO_IMPORT_MAX_BYTES`, server export ZIPs also obey `SERVER_IMPORT_MAX_BYTES`, and extraction uses the repo per-entry/aggregate budgets. Nested server archives additionally obey `ARCHIVE_UPLOAD_MAX_BYTES`; `game-server.json` remains capped at 1,000,000 bytes. There is no old in-memory `min(import, upload)` cap.
 7. **Remote imports create a fresh, unassigned server** — `importServerFromPath` runs with `agentIdMode: 'ignore'`; remote agent ids are meaningless locally.
 8. **Server import fails without the linked game** — The game is resolved by `gameId` then `game_name`; if neither matches a local game, the import throws `BadRequestError`.
 
@@ -577,6 +577,8 @@ Admin writes:
 | `DELETE` | `/api/v1/servers/:id/archive` | Remove the archive; returns 200 with the row |
 | `POST` | `/api/v1/servers/:id/configs` | Multipart `file` plus optional `name`/`description`; returns 201 |
 | `DELETE` | `/api/v1/servers/:id/configs/:configId` | Delete one config file |
+| `GET` | `/api/v1/servers/:id/configs/:configId/content` | Admin only; read editable UTF-8 text as `{ content, revision, maxBytes }` |
+| `PUT` | `/api/v1/servers/:id/configs/:configId/content` | Admin only; save `{ content, revision }`; returns `{ config, revision }`; stale revisions conflict rather than overwrite |
 | `GET` | `/api/v1/servers/:id/export` | Stream an export ZIP |
 | `POST` | `/api/v1/servers/import` | Multipart `file`; import an export ZIP |
 
@@ -714,6 +716,26 @@ into the worker. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md#endpoint-readiness)
 
 `GET /api/v1/servers/:id/export` streams a ZIP containing `game-server.json`, `archive/server-archive.zip` (when an archive exists), and `configs/*`. `POST /api/v1/servers/import` accepts that ZIP and recreates the server with fresh UUIDs and reset runtime state (`status`, `installStatus`, `pid`, etc.). The game is resolved by `gameId`, falling back to `game_name`.
 
+Game and server exports use streaming `yazl` with ZIP64 even for small exports;
+consumers must support ZIP64. Server imports use `yauzl` and stream extracted
+files to disk; only bounded metadata is buffered. Browser exports download
+directly rather than building a Blob. Defaults are 50 GiB raw archives, 64 GiB
+outer export ZIPs, and six-hour transfer deadlines. These do not raise image,
+metadata, or the 10 MiB config-editor caps. Agent installation remains a separate
+15 GiB archive limit; a stored 50 GiB archive is not thereby agent-installable.
+
+Main-app transfer admission has two process-local slots, not a cross-process
+quota. Provision disk space for source files, staged exports/uploads, and
+extracted copies on both hosts. Free-space checks are snapshots, not disk-space
+reservations or quotas. Normal completion/failure cleans temporary exports;
+there is no crash janitor. Uploads are not resumable. Configure reverse-proxy
+body limits and upload/read/send timeouts separately from application limits.
+Standalone repo uploads use `REPO_MAX_UPLOAD_BYTES` and
+`REPO_TRANSFER_TIMEOUT_MS` in `repo/.env`, not the main app's
+`REPO_UPLOAD_MAX_BYTES` and `REPO_UPLOAD_TIMEOUT_MS`. See
+[repo deployment notes](repo/README.md#large-transfer-deployment).
+Full 50 GiB end-to-end transfers have not yet been verified.
+
 ### WebSocket events
 
 `server:created`, `server:updated`, `server:deleted`, `server:status`, `server:ready`, `server:unavailable`, and `agent:offline`.
@@ -743,7 +765,9 @@ into the worker. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md#endpoint-readiness)
 
 - `client/src/api/servers.ts` — typed API functions, including lifecycle triggers and export/import.
 - `client/src/stores/servers.ts` — `useServersStore()` with list/detail state and WebSocket subscriptions.
-- `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, config upload, lifecycle buttons, live status).
+- `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, lifecycle buttons, live status). Config uploads belong on the existing server's Edit page, not detail.
+- **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to the separate `/servers/:id/configs/:configId/edit` page, not an embedded editor or upload/delete controls. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The page move changes no APIs or schema.
+- The dedicated config contents editor fills the viewport with a compact toolbar and a single CodeMirror scrolling area. Do not add a second page scrollbar; background page scrolling must be restored when leaving the editor.
 - Routes and the "Servers" entry live in the Admin dropdown in `client/src/config/navigation.ts`.
 
 ## Agent Service
@@ -758,11 +782,19 @@ run as a dedicated unprivileged account. See [agent/README.md](agent/README.md)
 and [agent/LIFECYCLE.md](agent/LIFECYCLE.md) for the runtime contract.
 
 Native Linux uses POSIX process groups; native Windows uses a Job Object
-supervisor. Windows verification is pending on a native host; Linux checks do
-not establish Windows runtime correctness. Windows source builds require MSVC
-and the Windows SDK, but ordinary runtime use does not require a compiler.
-Protect the Windows agent installation and data with ACLs; POSIX file modes are
-not equivalent. There is no UAC elevation or Windows service installer.
+supervisor. Native Windows compilation and execution remain unverified; Linux
+checks do not establish Windows runtime correctness. Build `agent/native/windows/owner.c`
+with `build.ps1` in that directory using MSVC and the Windows SDK; the output
+`lannexus-owner.exe` stays beside the source. Runtime needs that helper and its
+runtime dependencies, not a compiler. Missing/failed backend probes fail closed;
+there is no runtime build or PID-only fallback. Before private-state writes, the
+helper migrates the data directory and existing contents with one native startup
+`--protect-tree` traversal per initialized root per process. Routine
+`--protect-targets` calls recheck/restrict the root and exact paths, without
+recursive installed-tree walks. These apply account-specific ACLs and reject
+unsafe reparse paths or ACL failure. Protect the agent installation too;
+POSIX file modes are not Windows ACLs. There is no UAC
+elevation or Windows service installer.
 
 ### Module layout (`agent/`)
 
@@ -773,15 +805,23 @@ agent/
     config.ts           # args/env/defaults, URL helpers, state persistence
     logger.ts           # console + file + WebSocket log forwarding
     api/
+      lifecycle-protocol.ts # command schema and acknowledgment types
       server-client.ts  # registration, agent WebSocket, status reporting helpers
       http-server.ts    # health-only HTTP; legacy lifecycle paths return 410
     core/
       agent.ts          # lifecycle orchestration, timers, signals
       job-runner.ts     # durable authenticated queue, worker ownership, status reports
+      lifecycle-commands.ts # command envelope validation and saved-workspace checks
+      platform.ts       # backend probe, private Windows ACLs, sanitized worker environment
+      windows-worker.ts # native supervisor launch and authenticated event pipe
       script-worker.ts  # trusted JS execution in a separate credential-free environment
       script-runtime.ts # filesystem helpers, confined paths, downloads and ZIP extraction
+      script-config.ts  # exact-key reads from the accepted server_config snapshot
       log-outbox.ts     # bounded durable log delivery with server acknowledgment
       jobs.ts           # legacy storage; never used to execute historical jobs
+  native/windows/
+    owner.c              # Job Object ownership, path/ACL checks, durable tree-empty receipt
+    build.ps1            # MSVC build producing lannexus-owner.exe beside owner.c
 ```
 
 ### Running the agent
@@ -798,7 +838,7 @@ with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600)
 opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
 for the same controller. A `409` means the name is taken; reuse the original
 token/data directory or choose another name. One writer per data directory.
-The `0600` mode describes POSIX permissions; restrict Windows state with ACLs.
+The `0600` mode describes POSIX permissions; Windows private state uses ACLs.
 See [native Windows setup](agent/README.md#native-windows-setup) for the required
 supervisor build before running on Windows.
 
@@ -837,14 +877,34 @@ Status reports use a durable per-server FIFO outbox with retries capped at
 30-second backoff, independent of script execution. HTTP 401 retries; HTTP
 403/404, explicit reassignment, and retired identities archive undeliverable
 reports as metadata (latest 256). Recovery downgrades retained run reports to
-stopped and reconciles only the latest command per controller/agent/server.
+stopped and reconciles only the latest command per controller/agent/server,
+except while Windows ownership lacks a durable tree-empty receipt. Such servers
+remain blocked for lifecycle reuse and status reports across restart; uncertainty
+also consumes script capacity. Supervisor crash alone is not confirmation, even
+if Windows killed the job. Missing receipts require operator reconciliation;
+there is no automatic override or operator-clear command. Preserve ownership
+state rather than deleting records or trusting old PIDs.
+Both Linux and Windows retain per-server serialization and script capacity for
+unconfirmed cleanup and retry termination, blocking reuse and reports until
+confirmed. Every non-start operation confirms worker-tree cleanup before success;
+uninstall deletes its tree only after confirmation. Windows definitive
+no-supervisor-created failures release only the exact launch reservation;
+ambiguous launched work remains fail-closed. The native supervisor buffers bounded
+initial input, starts its independent parent-EOF monitor, then resumes/writes to
+the worker so input backpressure does not disable parent-death cleanup.
 Interrupted work fails closed on restart and is not replayed. Historical
 `jobs.jsonl` and `installed.json` never authorize execution. Saved generated JS is
 authoritative; registry helpers, `getOrStartServer`, and recursive `copyFolder`
 are unsupported. Managed processes must remain in the foreground. `run` launches
-executables directly, without implicit batch-file handling; `runCommand` uses
-`/bin/sh -c` on Linux and `cmd.exe /d /s /c` on Windows. Saved Linux scripts,
-paths, and archives are never automatically converted for Windows.
+executables directly (Windows requires `.exe`), without implicit batch-file
+handling; `runCommand` uses `/bin/sh -c` on Linux and `cmd.exe /d /s /c` on Windows.
+Saved Linux scripts, paths, and archives are never automatically converted for Windows.
+Workers disable automatic `.env` loading. Linux receives PATH and install-root
+HOME/TMPDIR plus LANG; Windows receives SystemRoot/WINDIR, system ComSpec,
+System32-only PATH, and install-root TEMP/TMP/USERPROFILE/HOME. Arbitrary parent
+variables and agent tokens are not forwarded. Windows events use an authenticated
+named pipe separate from stdout; its credentials are removed from the worker
+environment before scripts execute.
 
 Remote logs include debug independently of the local log level, rendered context,
 and bounded Error stacks. The durable controller-scoped outbox retains at most
@@ -885,7 +945,8 @@ HTTP behavior; it only enables commands on the configured controller WebSocket.
 
 `agent.json` (registration token, 0600), `authenticated-lifecycle.sqlite` (command
 journal and installed state), controller-scoped `log-outbox-*.sqlite`,
-`instances/` (controller/agent/server-scoped install trees), and rotating
+`instances/` (controller/agent/server-scoped install trees), `ownership/` (Windows
+tree-empty receipts, paired with journal ownership records), and rotating
 `logs/agent.log`. Legacy `jobs.jsonl`/`installed.json` are not executed or imported.
 Deleting `data/` also deletes installations and retained logs, not just identity.
 
@@ -1143,6 +1204,9 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 |---|---|---|
 | `PORT` | 3000 | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
+| `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` | Raw game/server archive upload limit (50 GiB); agent install limit is unchanged |
+| `SERVER_IMPORT_MAX_BYTES` | `68719476736` | Server export ZIP import limit (64 GiB) |
+| `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite file path (relative to `server/`); `:memory:` is supported |
 | `APP_URL` | `http://localhost:5173` | Canonical public URL. `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
@@ -1154,13 +1218,13 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 | `IGDB_HTTP_TIMEOUT_MS` | `10000` | Timeout for IGDB API/token requests |
 | `FINDER_HTTP_TIMEOUT_MS` | `5000` | Timeout for RAWG/SteamGridDB/Steam finder requests |
 | `REPO_HTTP_TIMEOUT_MS` | `15000` | Timeout for remote repo list/detail/image/health requests |
-| `REPO_UPLOAD_TIMEOUT_MS` | `1800000` | Timeout for uploading a local game to a repo |
-| `REPO_UPLOAD_MAX_BYTES` | `536870912` | Max combined size of a local game's files for upload |
-| `REPO_IMPORT_TIMEOUT_MS` | `1800000` | Timeout for the remote archive download |
-| `REPO_IMPORT_MAX_BYTES` | `21474836480` | Max size of a downloaded export zip |
-| `REPO_IMPORT_MAX_ENTRY_BYTES` | `5368709120` | Max decompressed size of one zip entry |
-| `REPO_IMPORT_MAX_TOTAL_BYTES` | `21474836480` | Max combined decompressed size across accepted entries |
-| `REPO_IMPORT_MAX_ENTRIES` | `1000` | Max number of accepted zip entries |
+| `REPO_UPLOAD_TIMEOUT_MS` | `21600000` | Export staging and repo upload deadline (6 hours) |
+| `REPO_UPLOAD_MAX_BYTES` | `68719476736` | Max outer game/server export ZIP size for upload (64 GiB) |
+| `REPO_IMPORT_TIMEOUT_MS` | `21600000` | Repo import deadline, including download and extraction (6 hours) |
+| `REPO_IMPORT_MAX_BYTES` | `68719476736` | Max downloaded outer export ZIP size (64 GiB) |
+| `REPO_IMPORT_MAX_ENTRY_BYTES` | `68719476736` | Max decompressed size of one ZIP entry (64 GiB); nested server archives also obey `ARCHIVE_UPLOAD_MAX_BYTES` |
+| `REPO_IMPORT_MAX_TOTAL_BYTES` | `68719476736` | Max combined decompressed size (64 GiB) |
+| `REPO_IMPORT_MAX_ENTRIES` | `1000` | Max scanned ZIP records, including skipped entries and directories |
 | `REPO_SSRF_DENY_PRIVATE` | `false` | Block repo hosts that resolve to private/reserved addresses |
 
 ### First-time setup

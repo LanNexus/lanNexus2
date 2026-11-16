@@ -1,4 +1,5 @@
 import { api } from './axios';
+import { downloadAttachment } from './download';
 
 export interface Game {
   id: string;
@@ -174,11 +175,8 @@ export async function uploadGameArchive(file: File) {
   return data.archive;
 }
 
-export async function exportGame(id: string): Promise<Blob> {
-  const { data } = await api.get<Blob>(`/games/${id}/export`, {
-    responseType: 'blob',
-  });
-  return data;
+export async function exportGame(id: string): Promise<void> {
+  downloadAttachment(`/games/${encodeURIComponent(id)}/export`);
 }
 
 // Game finder status

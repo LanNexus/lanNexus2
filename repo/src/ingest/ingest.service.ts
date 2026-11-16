@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
@@ -12,6 +12,8 @@ import { parseManifest, type Manifest } from './manifest';
 import { assertZipFile, extractImages, readManifest, type ZipLimits } from './zip';
 import { hashFile } from './hash';
 import { KeyedMutex } from './keyed-mutex';
+import { acquireIngest } from './admission';
+import { stageUpload } from './stage-upload';
 
 export interface IngestResult {
   status: 200 | 201;
@@ -69,6 +71,7 @@ export class IngestService {
    * pipeline. The temp directory is always cleaned up.
    */
   async upload(request: Request): Promise<IngestResult> {
+    const release = acquireIngest();
     const tmpDir = path.join(this.deps.config.REPO_TMP_DIR, `req-${randomUUID()}`);
     try {
       const uploaded: UploadedFile = await parseMultipart(
@@ -76,23 +79,44 @@ export class IngestService {
         tmpDir,
         this.deps.config.REPO_MAX_UPLOAD_BYTES,
       );
-      return await this.ingestFile(uploaded.filePath, { zipInPlace: false });
+      request.signal.throwIfAborted();
+      return await this.ingestAccepted(uploaded.filePath, {
+        zipInPlace: false, owned: true, signal: request.signal,
+      });
     } finally {
       await cleanupQuietly(tmpDir, { recursive: true });
+      release();
     }
   }
 
   /**
    * Validate, hash, and store a zip file. When zipInPlace is true the file is
-   * already at its final path (used by the scanner); otherwise it is copied
-   * from a temp location.
+   * already at its final path (used by the scanner); otherwise the caller's
+   * source is copied. Only upload() may consume its owned temporary file.
    */
-  async ingestFile(filePath: string, options: { zipInPlace: boolean }): Promise<IngestResult> {
-    await assertZipFile(filePath);
+  async ingestFile(filePath: string, options: { zipInPlace: boolean; signal?: AbortSignal }): Promise<IngestResult> {
+    const release = acquireIngest();
+    try {
+      return await this.ingestAccepted(filePath, options);
+    } finally {
+      release();
+    }
+  }
 
-    const { sha256, size } = await hashFile(filePath);
+  private async ingestAccepted(
+    filePath: string,
+    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal },
+  ): Promise<IngestResult> {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    await assertZipFile(filePath, signal);
+    signal?.throwIfAborted();
 
-    const raw = await readManifest(filePath, this.zipLimits);
+    const { sha256, size } = await hashFile(filePath, signal);
+    signal?.throwIfAborted();
+
+    const raw = await readManifest(filePath, this.zipLimits, signal);
+    signal?.throwIfAborted();
     if (!raw) throw new ValidationError('ZIP does not contain manifest.json');
     const rawManifest = raw.toString('utf8');
     const manifest = parseManifest(rawManifest);
@@ -100,12 +124,15 @@ export class IngestService {
     // Serialize per id and re-check idempotency inside the lock so two
     // concurrent uploads of the same content cannot both report 201.
     return this.runExclusive(manifest.id, async () => {
+      signal?.throwIfAborted();
       const existing = getGameById(this.deps.db, manifest.id);
       if (existing && existing.sha256 === sha256) {
         const finalZipPath = path.join(this.deps.config.REPO_ZIPS_DIR, `${manifest.id}.zip`);
         // If the archive was removed behind our back, re-ingest rather than
         // reporting a false 200.
-        if (await pathExists(finalZipPath)) {
+        const exists = await pathExists(finalZipPath);
+        signal?.throwIfAborted();
+        if (exists) {
           return {
             status: 200 as const,
             id: manifest.id,
@@ -141,9 +168,11 @@ export class IngestService {
     rawManifest: string,
     sha256: string,
     size: number,
-    options: { zipInPlace: boolean },
+    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal },
   ): Promise<IngestResult> {
     const { config, db } = this.deps;
+    const { signal } = options;
+    signal?.throwIfAborted();
     const id = manifest.id;
 
     const finalZipPath = path.join(config.REPO_ZIPS_DIR, `${id}.zip`);
@@ -152,8 +181,9 @@ export class IngestService {
     const stagedImagesDir = path.join(config.REPO_IMAGES_DIR, `.stage-${id}-${randomUUID()}`);
 
     await mkdir(config.REPO_ZIPS_DIR, { recursive: true });
+    signal?.throwIfAborted();
     await mkdir(config.REPO_IMAGES_DIR, { recursive: true });
-    await mkdir(stagedImagesDir, { recursive: true });
+    signal?.throwIfAborted();
 
     let zipBackup: string | null = null;
     let imagesBackup: string | null = null;
@@ -161,30 +191,45 @@ export class IngestService {
     let imagesInstalled = false;
 
     try {
-      await extractImages(filePath, stagedImagesDir, this.zipLimits);
+      await mkdir(stagedImagesDir, { recursive: true });
+      signal?.throwIfAborted();
+      await extractImages(filePath, stagedImagesDir, this.zipLimits, signal);
+      signal?.throwIfAborted();
 
       // For in-place scans the zip is already at its final path; only a fresh
-      // upload needs to be copied in and swapped.
+      // upload needs to be staged and swapped.
       if (!options.zipInPlace) {
-        await copyFile(filePath, stagedZipPath);
+        await stageUpload(filePath, stagedZipPath, options.owned === true, signal);
+        signal?.throwIfAborted();
 
-        if (await pathExists(finalZipPath)) {
+        const exists = await pathExists(finalZipPath);
+        signal?.throwIfAborted();
+        if (exists) {
           zipBackup = path.join(config.REPO_ZIPS_DIR, `.bak-${id}-${randomUUID()}.zip`);
           await rename(finalZipPath, zipBackup);
+          signal?.throwIfAborted();
         }
+        signal?.throwIfAborted();
         await rename(stagedZipPath, finalZipPath);
         zipInstalled = true;
+        signal?.throwIfAborted();
       }
 
-      if (await pathExists(finalImagesDir)) {
+      const imagesExist = await pathExists(finalImagesDir);
+      signal?.throwIfAborted();
+      if (imagesExist) {
         imagesBackup = path.join(config.REPO_IMAGES_DIR, `.bak-${id}-${randomUUID()}`);
         await rename(finalImagesDir, imagesBackup);
+        signal?.throwIfAborted();
       }
+      signal?.throwIfAborted();
       await rename(stagedImagesDir, finalImagesDir);
       imagesInstalled = true;
+      signal?.throwIfAborted();
 
       const existing = getGameById(db, id);
       const now = new Date().toISOString();
+      signal?.throwIfAborted();
       upsertGame(db, {
         id,
         name: manifest.name,

@@ -37,7 +37,7 @@ export function formatConfigValue(type: ServerConfigValueType, value: unknown): 
 }
 
 export function parseConfigValue(type: ServerConfigValueType, raw: string): { value?: unknown; error?: string } {
-  if (type === 'text') return { value: raw };
+  if (type === 'text') return raw.trim() ? { value: raw } : { error: 'Enter a value.' };
   if (type === 'boolean') {
     return raw === 'true' || raw === 'false' ? { value: raw === 'true' } : { error: 'Choose True or False.' };
   }

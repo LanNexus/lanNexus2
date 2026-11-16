@@ -1,4 +1,7 @@
 import { createAsyncRouter } from '../../shared/utils/async-handler';
+import { ingestUpload } from '@/middleware/ingestion';
+import { SERVER_ARCHIVE_UPLOAD_DIR, SERVER_IMPORT_UPLOAD_DIR } from '@/middleware/upload';
+import { env } from '@/config';
 import { validate } from '../../middleware/validate';
 import { authenticate } from '../../middleware/auth';
 import { agentAuth } from '../../middleware/agent-auth';
@@ -23,6 +26,7 @@ import {
   installStatusSchema,
   runStatusSchema,
   heartbeatSchema,
+  updateConfigContentSchema,
 } from './servers.validation';
 import {
   listServers,
@@ -46,6 +50,7 @@ import {
   updateRunStatus,
   heartbeat,
 } from './servers.lifecycle';
+import { getServerConfigContent, updateServerConfigContent } from '@/modules/servers/servers.config-files';
 
 export const serversRouter = createAsyncRouter();
 
@@ -56,6 +61,8 @@ serversRouter.get('/', validate(listServersSchema, 'query'), listServers);
 serversRouter.get('/:id', getServer);
 serversRouter.get('/:id/status', authenticate, adminOnly, validate(serverStatusQuerySchema, 'query'), getServerLiveStatus);
 serversRouter.get('/:id/configs', listServerConfigs);
+serversRouter.get('/:id/configs/:configId/content', authenticate, adminOnly, getServerConfigContent);
+serversRouter.put('/:id/configs/:configId/content', authenticate, adminOnly, validate(updateConfigContentSchema), updateServerConfigContent);
 
 // Writes (admin only)
 serversRouter.post('/', authenticate, adminOnly, validate(createServerSchema), createServer);
@@ -66,9 +73,8 @@ serversRouter.post(
   '/:id/archive',
   authenticate,
   adminOnly,
-  uploadServerArchiveMiddleware.single('archive'),
+  ingestUpload({ directory: SERVER_ARCHIVE_UPLOAD_DIR, maxBytes: env.ARCHIVE_UPLOAD_MAX_BYTES }, uploadServerArchiveMiddleware.single('archive'), uploadServerArchive),
   handleMulterError,
-  uploadServerArchive,
 );
 serversRouter.delete('/:id/archive', authenticate, adminOnly, removeServerArchive);
 
@@ -89,9 +95,8 @@ serversRouter.post(
   '/import',
   authenticate,
   adminOnly,
-  uploadServerImport.single('file'),
+  ingestUpload({ directory: SERVER_IMPORT_UPLOAD_DIR, maxBytes: env.SERVER_IMPORT_MAX_BYTES }, uploadServerImport.single('file'), importServerController),
   handleMulterError,
-  importServerController,
 );
 
 // Lifecycle triggers (admin initiates, agent executes)

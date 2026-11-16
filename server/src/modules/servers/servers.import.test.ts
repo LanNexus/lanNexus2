@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import AdmZip from 'adm-zip';
+import { bufferZip } from '@/shared/utils/zip-export.test-helper';
 import { Database } from 'bun:sqlite';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
@@ -101,7 +102,7 @@ describe('importServerFromPath', () => {
       const [original] = await db.insert(servers).values({
         name: 'Config round trip', gameId: GAME_ID, serverConfig: values, serverConfigFields: fields,
       }).returning();
-      const { buffer } = exportServer(original!, { id: GAME_ID, name: 'Test Game' }, []);
+      const { buffer } = await bufferZip(exportServer(original!, { id: GAME_ID, name: 'Test Game' }, []));
       const manifest = JSON.parse(new AdmZip(buffer).getEntry('game-server.json')!.getData().toString());
       expect(manifest.serverConfigFields).toEqual(fields);
       expect(manifest.serverConfig).toEqual(values);
@@ -310,7 +311,7 @@ describe('importServerFromPath', () => {
       importServerFromPath(zipPath, { maxEntryBytes: 10, maxTotalBytes: 10 }),
     );
     expect(err).toBeInstanceOf(BadRequestError);
-    expect((err as Error).message).toBe('Import archive entry is too large');
+    expect((err as Error).message).toBe('Import zip contents exceed the maximum allowed size');
     expect(await db.select().from(servers)).toHaveLength(0);
     expect(listDir(SERVER_ARCHIVE_UPLOAD_DIR)).toEqual(archivesBefore);
   });

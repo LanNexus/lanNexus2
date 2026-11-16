@@ -61,7 +61,37 @@ async function main(): Promise<void> {
     }
 
     const app = createApp({ config, db });
-    const server = Bun.serve({ port: config.PORT, fetch: app.fetch });
+    const server = Bun.serve({
+      port: config.PORT,
+      maxRequestBodySize: config.REPO_MAX_UPLOAD_BYTES + 1024 * 1024,
+      // Active streamed downloads may run for hours; stalled connections are
+      // bounded by Bun's maximum supported idle timeout.
+      idleTimeout: 255,
+      async fetch(request, listener) {
+        // Hashing/extracting a large upload can take longer than Bun's maximum
+        // idle timeout without socket traffic. Use a finite processing deadline
+        // instead, then restore inactivity protection for the response stream.
+        listener.timeout(request, 0);
+        const abort = new AbortController();
+        const input = new Request(request, {
+          signal: AbortSignal.any([request.signal, abort.signal]),
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const expired = new Promise<Response>((resolve) => {
+          timer = setTimeout(() => {
+            abort.abort(new Error('Repo transfer deadline exceeded'));
+            resolve(new Response('Request timeout', { status: 408 }));
+          }, config.REPO_TRANSFER_TIMEOUT_MS);
+          timer.unref();
+        });
+        try {
+          return await Promise.race([app.fetch(input), expired]);
+        } finally {
+          clearTimeout(timer);
+          listener.timeout(request, 255);
+        }
+      },
+    });
 
     logger.info(`Repo server listening on http://localhost:${config.PORT}`);
 

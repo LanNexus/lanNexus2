@@ -20,21 +20,11 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
   const route = reactive<{ name: string; params: { id?: string } }>({ name: 'server-edit', params: { id: '7' } });
   const store = reactive({
     configs: [{ id: 11, serverId: 7, name: 'server.cfg', url: '/server.cfg' }],
-    current: {
-      id: 7, name: 'Dedicated server', gameId: 'game', agentId: null,
-      autoStart: false, configs: [], archive: null, serverConfig: config, serverConfigFields: fields,
-    },
-    async fetchServer(_id: number) {
-      detailReadToken++;
-      return null;
-    },
+    current: { id: 7, name: 'Dedicated server', gameId: 'game', agentId: null, autoStart: false, configs: [], archive: null, serverConfig: config, serverConfigFields: fields },
+    async fetchServer(_id: number) { detailReadToken++; return null; },
     getDetailReadToken() { return detailReadToken; },
-    invalidateDetailReads(token?: number) {
-      if (token === undefined || token === detailReadToken) detailReadToken++;
-    },
-    async updateServer(id: number, payload: Record<string, unknown>) {
-      updates.push({ id, payload: JSON.parse(JSON.stringify(payload)) });
-    },
+    invalidateDetailReads(token?: number) { if (token === undefined || token === detailReadToken) detailReadToken++; },
+    async updateServer(id: number, payload: Record<string, unknown>) { updates.push({ id, payload: JSON.parse(JSON.stringify(payload)) }); },
     async uploadConfig(id: number, file: File, name?: string, description?: string) {
       uploads.push({ id, file, name, description });
       await controls.upload();
@@ -46,20 +36,14 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
       store.configs = store.configs.filter((file) => file.id !== configId);
     },
   });
-  const component = new Function(
-    '_defineComponent', 'ref', 'computed', 'onMounted', 'onUnmounted', 'watch', 'nextTick',
-    'useRouter', 'useRoute', 'useServersStore', 'useAuthStore',
-    'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts',
-    'configTypeOptions', 'resolveConfigFields', 'validateConfigFields', 'configFingerprint', 'confirm', 'formatBytes',
-    `${javascript}\nreturn component;`,
-  )(
-    defineComponent, ref, computed, () => {}, () => {}, watch, nextTick,
-    () => ({ push() {}, replace() {} }),
-    () => route,
-    () => store,
-    () => ({ user: { role: 'admin' } }),
-    () => {}, () => {}, {}, {}, {}, configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, () => controls.confirm, formatBytes,
-  );
+  const deps = {
+    _defineComponent: defineComponent, ref, computed, onMounted: () => {}, onUnmounted: () => {}, watch, nextTick,
+    useRouter: () => ({ push() {}, replace() {} }), useRoute: () => route,
+    useServersStore: () => store, useAuthStore: () => ({ user: { role: 'admin' } }),
+    listGames: () => {}, listAgents: () => {}, PageLayout: {}, FormField: {}, RunScripts: {},
+    configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes, confirm: () => controls.confirm,
+  };
+  const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const state = component.setup({}, { expose() {} });
   state.applyServer(store.current);
   return { state, updates, route, store, uploads, deletions, controls };
@@ -80,9 +64,7 @@ test('immediate file upload and delete refresh script context without resetting 
   form.state.configFileDescription.value = ' description ';
   await form.state.uploadConfigFile();
   expect(form.uploads).toEqual([{ id: 7, file, name: 'uploaded.cfg', description: 'description' }]);
-  expect(form.state.serverConfigs.value).toEqual([
-    { name: 'server.cfg', url: '/server.cfg' }, { name: 'uploaded.cfg', url: '/uploaded.cfg' },
-  ]);
+  expect(form.state.serverConfigs.value).toEqual([{ name: 'server.cfg', url: '/server.cfg' }, { name: 'uploaded.cfg', url: '/uploaded.cfg' }]);
   expect(form.state.configFile.value).toBeNull();
   expect(form.state.configFileName.value).toBe('');
   expect(form.state.configFileDescription.value).toBe('');
@@ -173,11 +155,8 @@ test('Edit infers legacy field definitions but never sends runtime values on sav
   const form = editor(config);
   await form.state.save();
   expect(form.updates[0]?.id).toBe(7);
-  expect(form.updates[0]?.payload.serverConfigFields).toEqual([
-    { key: 'text', type: 'text' }, { key: 'count', type: 'number' },
-    { key: 'enabled', type: 'boolean' }, { key: 'advanced', type: 'json' }, { key: 'array', type: 'json' },
-  ]);
-  expect(Object.hasOwn(form.updates[0]!.payload, 'serverConfig')).toBe(false);
+  expect(form.updates[0]?.payload.serverConfigFields).toEqual([{ key: 'text', type: 'text' }, { key: 'count', type: 'number' }, { key: 'enabled', type: 'boolean' }, { key: 'advanced', type: 'json' }, { key: 'array', type: 'json' }]);
+  expect(form.updates[0]!.payload).not.toHaveProperty('serverConfig');
   expect(config).toEqual({ text: '', count: 0, enabled: false, advanced: null, array: [1] });
 });
 
@@ -190,9 +169,7 @@ test('explicit empty definitions do not resurrect fields from runtime values', a
 });
 
 test('renaming, retyping and removing definitions changes definitions only', async () => {
-  const form = editor({ port: 'old mismatch', retained: true }, [
-    { key: 'port', type: 'number' }, { key: 'retained', type: 'boolean' },
-  ]);
+  const form = editor({ port: 'old mismatch', retained: true }, [{ key: 'port', type: 'number' }, { key: 'retained', type: 'boolean' }]);
   const [first, second] = form.state.configRows.value;
   first.key = '__proto__';
   form.state.changeConfigType(first, 'json');
@@ -208,10 +185,7 @@ test('renaming, retyping and removing definitions changes definitions only', asy
 
 test('blank and duplicate names block saving until corrected without trimming exact names', async () => {
   const form = editor();
-  for (const key of ['port', 'port', ' \t ']) {
-    form.state.addConfigRow();
-    form.state.configRows.value.at(-1).key = key;
-  }
+  for (const key of ['port', 'port', ' \t ']) { form.state.addConfigRow(); form.state.configRows.value.at(-1).key = key; }
   await form.state.save();
   expect(form.updates).toHaveLength(0);
   const [, duplicate, blank] = form.state.configRows.value;
@@ -220,9 +194,7 @@ test('blank and duplicate names block saving until corrected without trimming ex
   duplicate.key = ' port ';
   blank.key = 'PORT';
   await form.state.save();
-  expect(form.updates[0]?.payload.serverConfigFields).toEqual([
-    { key: 'port', type: 'text' }, { key: ' port ', type: 'text' }, { key: 'PORT', type: 'text' },
-  ]);
+  expect(form.updates[0]?.payload.serverConfigFields).toEqual([{ key: 'port', type: 'text' }, { key: ' port ', type: 'text' }, { key: 'PORT', type: 'text' }]);
 });
 
 test('reusing Edit as New resets definitions, scripts, values and upload retry state', async () => {
@@ -257,21 +229,28 @@ test('reusing Edit as New resets definitions, scripts, values and upload retry s
 test('external definitions arriving during script flush block the stale save even when clean fields auto-refresh', async () => {
   const form = editor({ port: 42 }, [{ key: 'port', type: 'number' }]);
   let finishFlush!: () => void;
-  const flushPending = new Promise<void>((resolve) => { finishFlush = resolve; });
-  form.state.runScriptsRef.value = { flush: () => flushPending };
-
+  form.state.runScriptsRef.value = { flush: () => new Promise<void>((resolve) => { finishFlush = resolve; }) };
   const saving = form.state.save();
   expect(form.updates).toHaveLength(0);
   form.store.current.serverConfigFields = [{ key: 'external', type: 'text' }];
   await nextTick();
-  // A clean editor accepts the WS update, so the post-flush source check must
-  // still reject the already-captured submission rather than relying on dirty state.
   expect(form.state.configConflict.value).toBe(false);
   expect(form.state.configRows.value.map(({ key }: { key: string }) => key)).toEqual(['external']);
-
   finishFlush();
   await saving;
   expect(form.updates).toHaveLength(0);
   expect(form.state.configConflict.value).toBe(true);
   expect(form.state.formError.value).toContain('Reset configuration fields to latest');
+});
+
+test('server form keeps file management but no longer embeds a contents editor', () => {
+  const template = descriptor.template!.content;
+  expect(template).toContain('@click="uploadConfigFile"');
+  expect(template).toContain('deleteConfigFile(file.id)');
+  expect(template).not.toContain('Edit contents');
+  expect(template).not.toContain('fileDraft');
+  expect(template).not.toContain('saveFileContents');
+  expect(source).not.toContain('getServerConfigContent');
+  expect(source).not.toContain('onBeforeRouteLeave');
+  expect(source).not.toContain('onBeforeRouteUpdate');
 });

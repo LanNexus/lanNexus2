@@ -55,14 +55,63 @@ missing or invalid.
 | `REPO_PUBLIC_URL` | `http://localhost:4000` | Public base URL used to build absolute image and download URLs in API responses. Trailing slashes are stripped. |
 | `REPO_CORS_ORIGIN` | _(unset)_ | When set, enables CORS for exactly this origin. When empty, CORS is disabled. |
 | `REPO_AUTH_TOKEN` | _(unset)_ | When set, write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`, `PATCH /servers/:id`, `DELETE /servers/:id`) require `Authorization: Bearer <token>`. Reads stay public. When empty, writes are open. |
-| `REPO_MAX_UPLOAD_BYTES` | `2147483648` | Maximum accepted upload size in bytes (2 GiB). Oversized bodies are rejected before being stored. |
-| `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a single zip entry (512 MiB). |
-| `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across all extracted entries in a single pass (2 GiB). |
-| `REPO_ZIP_MAX_ENTRIES` | `1000` | Maximum number of extracted zip entries. |
+| `REPO_MAX_UPLOAD_BYTES` | `68719476736` | Maximum uploaded outer export ZIP size (64 GiB); enforced while streaming to temporary storage. The listener allows an additional 1 MiB for multipart framing. |
+| `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a selected ZIP entry (512 MiB); manifests have a separate 1,000,000-byte cap. |
+| `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across selected entries in a single pass (2 GiB). Nested installation archives are not decompressed. |
+| `REPO_ZIP_MAX_ENTRIES` | `1000` | Maximum central-directory records, including skipped entries and directories. |
+| `REPO_TRANSFER_TIMEOUT_MS` | `21600000` | Upload and ingestion deadline (6 hours). Streamed responses use a 255-second idle timeout rather than this total deadline. |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error`. |
 | `NODE_ENV` | `development` | Runtime mode: `development`, `test`, or `production`. In production, unexpected errors return a generic message and omit stack traces from logs. |
 
 See `.env.example` for a ready-to-edit template.
+
+## Large-transfer deployment
+
+The repository stores outer game/server export ZIPs, which contain a nested
+installation archive plus metadata and, where applicable, images or configs.
+Allow headroom above the installation archive's size for this outer export.
+The main app defaults to 50 GiB raw installation archives and 64 GiB outer
+exports. Its exports use ZIP64 even for small files; consumers must support it.
+The repo inspects ZIP64 metadata and extracts selected images without loading
+the entire export or inflating the nested installation archive into memory.
+
+The limits belong to different services:
+
+| Service / environment | Variable | Default |
+|---|---|---|
+| Main app (`server/.env`) | `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` (50 GiB raw game/server archive) |
+| Main app (`server/.env`) | `SERVER_IMPORT_MAX_BYTES` | `68719476736` (64 GiB server export ZIP import) |
+| Main app (`server/.env`) | `REPO_UPLOAD_MAX_BYTES` / `REPO_IMPORT_MAX_BYTES` | `68719476736` (64 GiB outer export ZIP) |
+| Main app (`server/.env`) | `HTTP_TRANSFER_TIMEOUT_MS` / `REPO_UPLOAD_TIMEOUT_MS` / `REPO_IMPORT_TIMEOUT_MS` | `21600000` (6 hours) |
+| Standalone repo (`repo/.env`) | `REPO_MAX_UPLOAD_BYTES` / `REPO_TRANSFER_TIMEOUT_MS` | `68719476736` / `21600000` |
+
+The main app streams exports to browser downloads directly, without an in-memory
+browser Blob. Uploading to a registered repo first writes a temporary export on
+the main app host, then streams that file to the repo. Main-app server imports
+stream extracted files to disk rather than buffering whole archives.
+
+- Provision free space on both the main app and repo hosts for several archive
+  copies: source files, temporary exports/uploads, staged replacements, and
+  extracted local copies can coexist. Also budget space for reverse-proxy
+  request buffering if enabled. Main-app transfer admission is limited to two
+  concurrent transfers per process. Free-space checks are snapshots, not space
+  reservations; neither these checks nor concurrency limits are disk quotas.
+  Normal completion/failure removes temporary exports, but there is no crash
+  janitor. Inspect leftover staging files after a crash before deleting them.
+- Configure reverse-proxy request-body limits and upload/read/send timeouts on
+  both services for the intended transfer size and duration. A proxy can reject
+  or time out a request before the application's limits are reached.
+- Uploads are not resumable; an interrupted upload must restart. Stored repo
+  downloads support byte ranges as documented below.
+- Archive transfer limits do not raise metadata, image, or config-editor caps.
+  Agent installation is separate and retains its 15 GiB archive limit; storing
+  or transferring a larger archive does not make it installable by an agent.
+
+Verification includes an actual 4 GiB + 17-byte stream and a 100 MiB stream.
+Sparse 50 GiB fixtures verify ZIP64 metadata handling only, not a full transfer.
+A full-size 50 GiB end-to-end transfer has not yet been verified. Validate free
+space, proxy settings, and ZIP64 compatibility in your deployment before relying
+on transfers at that size.
 
 ## Storage layout
 
@@ -466,6 +515,7 @@ An archive is accepted only when all of the following hold:
 - The manifest parses as JSON and includes valid `id`, `name`, and `type`
   fields. The id must match `^[A-Za-z0-9_-]{1,64}$`.
 - Additional manifest fields are preserved verbatim.
+- `manifest.json` is limited to 1,000,000 bytes independently of archive limits.
 
 During ingest:
 
@@ -521,11 +571,12 @@ manifest only, and re-ingesting a changed server archive overwrites the edit.
   `DELETE`). Reads stay public. When no token is set the service is open, so it
   is intended for trusted LAN use only; do not expose it to the public internet
   without a token.
-- **Upload and zip-bomb limits.** Uploads are capped by `REPO_MAX_UPLOAD_BYTES`
-  and rejected before being stored. Zip decompression is bounded per entry,
-  in total per pass, and by entry count (`REPO_ZIP_MAX_ENTRY_BYTES`,
-  `REPO_ZIP_MAX_TOTAL_BYTES`, `REPO_ZIP_MAX_ENTRIES`) so a highly compressed
-  archive cannot exhaust memory or disk.
+- **Upload and zip-bomb limits.** Uploads are capped by `REPO_MAX_UPLOAD_BYTES`;
+  oversized streamed bodies can occupy temporary disk space before rejection.
+  Selected-entry decompression is bounded per entry, in total per pass, and by
+  entry count (`REPO_ZIP_MAX_ENTRY_BYTES`, `REPO_ZIP_MAX_TOTAL_BYTES`,
+  `REPO_ZIP_MAX_ENTRIES`). These per-operation limits are not filesystem quotas;
+  monitor available disk space separately.
 - **Path traversal / zip-slip defenses.** Zip entry names are rejected when they
   contain NUL bytes, absolute paths, backslashes, drive letters, or `.` / `..`
   segments. Extracted images must be single-segment filenames with allowlisted

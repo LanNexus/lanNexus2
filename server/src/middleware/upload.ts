@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { BadRequestError } from '../shared/errors';
-import { APP_ROOT } from '../config';
+import { APP_ROOT, env } from '../config';
 
 export const UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'games');
 export const ARCHIVE_UPLOAD_DIR = path.join(APP_ROOT, 'public', 'uploads', 'games', 'archives');
@@ -85,7 +85,7 @@ export const uploadImage = multer({
 export const uploadArchive = multer({
   storage: archiveStorage,
   fileFilter: archiveFileFilter,
-  limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
+  limits: { fileSize: env.ARCHIVE_UPLOAD_MAX_BYTES },
 });
 
 // Server archives live in their own directory so a game archive can never be
@@ -102,7 +102,7 @@ const serverArchiveStorage = multer.diskStorage({
 export const uploadServerArchive = multer({
   storage: serverArchiveStorage,
   fileFilter: archiveFileFilter,
-  limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
+  limits: { fileSize: env.ARCHIVE_UPLOAD_MAX_BYTES },
 });
 
 const serverConfigStorage = multer.diskStorage({
@@ -136,7 +136,7 @@ const serverImportStorage = multer.diskStorage({
 
 export const uploadServerImport = multer({
   storage: serverImportStorage,
-  limits: { fileSize: 15 * 1024 * 1024 * 1024 }, // 15 GB
+  limits: { fileSize: env.SERVER_IMPORT_MAX_BYTES },
 });
 
 /**

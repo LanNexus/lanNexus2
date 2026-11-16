@@ -142,10 +142,10 @@ describe('upload and zip extraction limits', () => {
     expect(body.code).toBe('VALIDATION_ERROR');
   });
 
-  it('accepts exactly the configured number of extracted entries', async () => {
+  it('accepts exactly the configured number of central-directory records', async () => {
     ctx.cleanup();
-    // Two image entries are started during extraction, exactly at the cap.
-    ctx = createTestContext({ REPO_ZIP_MAX_ENTRIES: 2 });
+    // The manifest and two images count, including metadata/ignored records.
+    ctx = createTestContext({ REPO_ZIP_MAX_ENTRIES: 3 });
 
     const zip = makeGameZip(
       { id: 'game-1', name: 'Test Game' },

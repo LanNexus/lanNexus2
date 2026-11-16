@@ -1,4 +1,5 @@
 import { api } from './axios';
+import { downloadAttachment } from './download';
 import type { PaginationMeta } from './games';
 
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
@@ -222,6 +223,27 @@ export async function deleteServerConfig(id: number, configId: number) {
   await api.delete(`/servers/${id}/configs/${configId}`);
 }
 
+export interface ServerConfigContent {
+  content: string;
+  revision: string;
+  maxBytes: number;
+}
+
+export interface UpdateServerConfigContentPayload {
+  content: string;
+  revision: string;
+}
+
+export async function getServerConfigContent(id: number, configId: number) {
+  const { data } = await api.get<ServerConfigContent>(`/servers/${id}/configs/${configId}/content`);
+  return data;
+}
+
+export async function updateServerConfigContent(id: number, configId: number, payload: UpdateServerConfigContentPayload) {
+  const { data } = await api.put<{ config: ServerConfig; revision: string }>(`/servers/${id}/configs/${configId}/content`, payload);
+  return data;
+}
+
 export async function getServerLiveStatus(id: number, params?: ServerStatusParams) {
   const { data } = await api.get<ServerStatusInfo>(`/servers/${id}/status`, { params });
   return data;
@@ -266,9 +288,8 @@ export async function getOrStartGame(gameId: string) {
 
 // ── Export / import ────────────────────────────────────────────────────────
 
-export async function exportServer(id: number): Promise<Blob> {
-  const { data } = await api.get<Blob>(`/servers/${id}/export`, { responseType: 'blob' });
-  return data;
+export async function exportServer(id: number): Promise<void> {
+  downloadAttachment(`/servers/${id}/export`);
 }
 
 export async function importServer(file: File) {

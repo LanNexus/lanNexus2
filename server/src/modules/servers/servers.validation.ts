@@ -1,9 +1,19 @@
 import { z } from 'zod';
+import { CONFIG_CONTENT_MAX_BYTES } from '@/modules/servers/servers.config-content-limits';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { hostSchema, queryTuning } from '../query/query.validation';
 
 export const SERVER_STATUSES = ['stopped', 'starting', 'running', 'stopping'] as const;
 export const SERVER_INSTALL_STATUSES = ['idle', 'installing', 'failed'] as const;
+
+export const updateConfigContentSchema = z.object({
+  content: z.string().max(CONFIG_CONTENT_MAX_BYTES)
+    .refine((content) => Buffer.byteLength(content, 'utf8') <= CONFIG_CONTENT_MAX_BYTES, {
+      message: 'Config exceeds the 10 MiB editing limit',
+    }),
+  revision: z.string().length(64).regex(/^[a-fA-F0-9]{64}$/),
+}).strict();
+export type UpdateConfigContentInput = z.infer<typeof updateConfigContentSchema>;
 
 // Accepts only local server archive paths (e.g. /uploads/servers/archives/abc.zip)
 const archiveUrlSchema = z.string().regex(/^\/uploads\/servers\/archives\/[a-zA-Z0-9_-]+\.zip$/);

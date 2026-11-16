@@ -97,6 +97,19 @@ bun run dev
 
 Serves the repo API on `http://localhost:4000` under `/games` and `/servers`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` and `REPO_SERVER_ZIPS_DIR` so archives already on disk are indexed immediately. Set `REPO_AUTH_TOKEN` in `repo/.env` to require a bearer token on write endpoints; reads stay public. Admins can upload local games and servers to a registered repository and remove them from the client's repository pages. See `repo/README.md` for details.
 
+The main app accepts raw game/server archives up to 50 GiB by default; outer
+export ZIP transfers have a 64 GiB budget and six-hour deadlines. Exports stream
+as ZIP64, even for small files, directly to browser downloads without a Blob; repo uploads stage a
+temporary export on the main app host before streaming it to the repo.
+Allow free disk space for multiple source, temporary, and imported copies on
+both hosts. Configure proxy body limits and timeouts for long transfers; uploads
+cannot resume after interruption. Two-transfer process-local admission and
+free-space checks are not reservations or disk quotas, and crash leftovers have
+no automatic janitor. Metadata, image, and config-editor caps remain independent,
+and the agent's separate 15 GiB installation archive limit is unchanged.
+A full 50 GiB transfer has not yet been verified. See
+[large-transfer deployment](repo/README.md#large-transfer-deployment).
+
 **4. Agent** (`agent/`, optional, run on each game host)
 
 ```bash
@@ -113,6 +126,11 @@ Each game server's **Edit** page defines setting names and types: **Text**,
 **Number**, **Boolean**, or **JSON**. Enter and save their values on that server's
 **View/detail** page. JSON supports nested objects, arrays, and `null`.
 
+The detail-page editor requires a valid value for every declared field before
+saving; there is no **Set value** or unset toggle. Boolean `false` and number `0`
+are valid values. This requirement is a frontend editor rule, not API enforcement
+of field definitions.
+
 The API stores definitions in optional, nullable `serverConfigFields`, an array
 of `{ key, type }` objects with type `text`, `number`, `boolean`, or `json`.
 `null` uses legacy inference from existing values; `[]` defines no fields.
@@ -120,12 +138,31 @@ Runtime values remain in the `serverConfig` object. Editing definitions never
 deletes existing values: removed or renamed fields retain their old values,
 and saving values preserves undeclared settings.
 
-Use **Config Files** on the server's **Edit** page to upload, list, or delete
-downloadable files. Create a new server first, then edit it to upload files.
-Uploads and deletions take effect immediately, independently of **Save Changes**;
-canceling the form does not undo them. Uploaded files are available in the
-Blockly **Download Config** block. Files are separate from setting definitions
-on Edit and setting values on the detail page.
+Use **Config Files** on an existing server's **Edit** page to upload, download,
+or delete files. Create a new server first, then edit it to manage files.
+The **View/detail** page offers download links and a per-file **Edit** link to
+the separate contents editor at `/servers/:id/configs/:configId/edit`; it does not
+offer uploads or deletions. The editor fills the viewport with a compact toolbar
+and a single CodeMirror scrolling area, without a second page scrollbar.
+Background page scrolling is restored when you leave the editor.
+The contents editor opens one UTF-8 text file at a
+time, up to 10 MiB (10,485,760 bytes); larger or binary files remain upload/download
+only. CodeMirror 6 provides line numbers, Tab indentation, and filename-based
+syntax highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env
+files; other filenames use plain text. Press Escape, then Tab or Shift+Tab to
+leave the editor. Highlighting is disabled for large documents or long lines;
+the 10 MiB editing limit is unchanged. Large files may be slower to edit.
+The loaded BOM and uniform newline
+convention are preserved; mixed line endings are normalized to the first loaded
+convention on save, with a warning.
+**Save file** takes effect immediately. Uploads and deletions also take effect
+immediately, independently of **Save Changes**; canceling the server form does
+not undo them. A stale revision conflict prevents overwriting another edit;
+preserve your draft before reloading the latest contents and retrying.
+Saving contents preserves the file's URL and changes future downloads, not copies
+already installed or running. Uploaded files are available in the Blockly
+**Download Config** block. Files are separate from setting definitions on Edit
+and setting values on the detail page.
 
 The Blockly **get [key]** expression (`get_config_value`) reads a saved setting
 through `getConfigValue(key)` at runtime, without embedding its value in generated
@@ -170,6 +207,11 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 | `APP_URL` | `http://localhost:5173` | Canonical public URL; `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
+| `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` | Raw game/server archive upload limit (50 GiB); not the agent install limit |
+| `SERVER_IMPORT_MAX_BYTES` | `68719476736` | Server export ZIP import limit (64 GiB) |
+| `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
+| `REPO_UPLOAD_MAX_BYTES` / `REPO_IMPORT_MAX_BYTES` | `68719476736` | Outer export ZIP upload/download limit for registered repositories (64 GiB) |
+| `REPO_UPLOAD_TIMEOUT_MS` / `REPO_IMPORT_TIMEOUT_MS` | `21600000` | Registered-repo upload/import deadlines (6 hours) |
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | — | Discord OAuth login; optional and disabled when unset. The web client hides Discord login and account linking when disabled. |
 
 See the [environment setup guide](./ENVIRONMENT.md) for per-service `.env`
