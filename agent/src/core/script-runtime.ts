@@ -4,8 +4,6 @@ import { resolve, relative, isAbsolute, dirname, join } from 'node:path';
 import { createInflateRaw } from 'node:zlib';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { spawnSync } from 'node:child_process';
-import { windowsHelper } from './platform';
 
 export const MAX_DOWNLOAD = 15 * 1024 * 1024 * 1024;
 export const MAX_EXPANDED = 30 * 1024 * 1024 * 1024;
@@ -36,7 +34,6 @@ export async function confinedPath(root: string, ...parts: string[]): Promise<st
     }
   }
   const target = resolve(root, ...parts.filter(Boolean));
-  if (process.platform === 'win32' && spawnSync(windowsHelper, ['--check-path', target], { windowsHide: true }).status !== 0) throw new Error('Unsafe Windows reparse path');
   const rel = relative(root, target);
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('Path escapes server install root');
   let current = root;
@@ -143,6 +140,21 @@ export async function downloadUpload(controller: string, source: string, destina
     catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Download failed and partial-file cleanup failed'); }
     throw error;
   }
+}
+
+export async function resolveScriptPath(
+  root: string,
+  userProfile: string | undefined,
+  ...parts: string[]
+): Promise<{ root: string; target: string }> {
+  const profilePath = /^%USERPROFILE%(?:[\\/](.*))?$/i.exec(parts[0] ?? '');
+  if (!profilePath) return { root, target: await confinedPath(root, ...parts) };
+  if (process.platform !== 'win32') throw new Error('%USERPROFILE% paths are only supported on Windows');
+  if (!userProfile || !isAbsolute(userProfile)) throw new Error('Agent USERPROFILE is unavailable or invalid');
+  return {
+    root: userProfile,
+    target: await confinedPath(userProfile, profilePath[1] ?? '', ...parts.slice(1)),
+  };
 }
 
 /** ZIP only: preflight every central-directory entry before writing anything. */
@@ -356,8 +368,9 @@ export async function extractZip(root: string, source: string, destination: stri
   } finally { await file.close(); }
 }
 
-export function createFileRuntime(root: string, controller: string) {
-  const path = (...parts: string[]) => confinedPath(root, ...parts);
+export function createFileRuntime(root: string, controller: string, userProfile?: string) {
+  const resolvePath = (...parts: string[]) => resolveScriptPath(root, userProfile, ...parts);
+  const path = async (...parts: string[]) => (await resolvePath(...parts)).target;
   const write = async (p: string, n: string, content: string | Buffer) => {
     const target = await path(p, n); await mkdir(dirname(target), { recursive: true }); await Bun.write(target, content);
   };
@@ -367,6 +380,11 @@ export function createFileRuntime(root: string, controller: string) {
     if (folder) throw new Error('copyFolder is unsupported: recursive symlink-safe copy not implemented');
     await mkdir(dirname(to), { recursive: true }); await copyFile(from, to);
   };
+  const move = async (p: string, n: string, d: string, name: string) => {
+    const from = await resolvePath(p, n), to = await resolvePath(d, name);
+    if (!relative(from.root, from.target) || !relative(to.root, to.target)) throw new Error('Cannot move root');
+    await rename(from.target, to.target);
+  };
   return {
     createFolder: async (p: string, n: string) => mkdir(await path(p, n), { recursive: true }),
     createFile: (p: string, n: string, lines: string[]) => write(p, n, lines.join('\n')),
@@ -374,13 +392,16 @@ export function createFileRuntime(root: string, controller: string) {
       const target = await path(p, n); const file = Bun.file(target);
       await write(p, n, (await file.exists() ? await file.text() : '') + lines.join('\n'));
     },
-    removeFile: async (p: string, n: string) => { const target = await path(p, n); if (target === root) throw new Error('Cannot remove root'); await rm(target, { force: true }); },
-    removeFolder: async (p: string, n: string) => { const target = await path(p, n); if (target === root) throw new Error('Cannot remove root'); await rm(target, { recursive: true, force: true }); },
+    removeFile: async (p: string, n: string) => { const result = await resolvePath(p, n); if (!relative(result.root, result.target)) throw new Error('Cannot remove root'); await rm(result.target, { force: true }); },
+    removeFolder: async (p: string, n: string) => { const result = await resolvePath(p, n); if (!relative(result.root, result.target)) throw new Error('Cannot remove root'); await rm(result.target, { recursive: true, force: true }); },
     copyFile: (p: string, n: string, d: string, name: string) => copy(p, n, d, name, false),
     copyFolder: (p: string, n: string, d: string, name: string) => copy(p, n, d, name, true),
-    moveFile: async (p: string, n: string, d: string, name: string) => rename(await path(p, n), await path(d, name)),
-    moveFolder: async (p: string, n: string, d: string, name: string) => { if (await path(p, n) === root) throw new Error('Cannot move root'); return rename(await path(p, n), await path(d, name)); },
-    findReplaceInFile: async (p: string, n: string, find: string, replacement: string) => write(p, n, (await Bun.file(await path(p, n)).text()).split(find).join(replacement)),
+    moveFile: move,
+    moveFolder: move,
+    findReplaceInFile: async (p: string, n: string, find: string, replacement: string) => {
+      const target = await path(p, n);
+      await Bun.write(target, (await Bun.file(target).text()).split(find).join(replacement));
+    },
     toUtf16LE: (text: string) => Buffer.from(text, 'utf16le').toString('hex'),
     toANSI: (text: string) => Buffer.from(text, 'latin1').toString('hex'),
     createHexFile: async (p: string, n: string, size: number, sections: {address: string; data: string}[]) => {
@@ -393,7 +414,11 @@ export function createFileRuntime(root: string, controller: string) {
       }
       await write(p, n, buffer);
     },
-    downloadServerConfig: async (_name: string, p: string, n: string, url: string) => downloadUpload(controller, url, await path(p, n)),
-    extractArchive: async (p: string, n: string, d: string) => extractZip(root, await path(p, n), await path(d)),
+    downloadServerConfig: async (_name: string, p: string, n: string, url: string) =>
+      downloadUpload(controller, url, await path(p, n)),
+    extractArchive: async (p: string, n: string, d: string) => {
+      const destination = await resolvePath(d);
+      await extractZip(destination.root, await path(p, n), destination.target);
+    },
   };
 }

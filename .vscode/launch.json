@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Agent: Debug",
+      "type": "bun",
+      "request": "launch",
+      "program": "${workspaceFolder}\\agent\\src\\index.ts",
+      "watchMode": "hot",
+      "args": [
+        "--server",
+        "${input:agentServerUrl}",
+        "--allow-insecure-execution"
+      ],
+      "cwd": "${workspaceFolder}\\agent"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "agentServerUrl",
+      "type": "promptString",
+      "description": "Controller URL (trusted LAN only: execution uses unencrypted HTTP)",
+      "default": "http://localhost:3000"
+    }
+  ]
+}

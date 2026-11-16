@@ -618,8 +618,9 @@ original payload snapshots; editing records does not rewrite queued commands.
 
 The agent executes saved generated JavaScript, never regenerates Blockly JSON,
 and rejects meaningful workspaces without generated code. Runtime execution targets
-native Linux and Windows with a subset of legacy helpers; native Windows
-verification is pending. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md).
+native Linux and Windows with a subset of legacy helpers. Windows smoke coverage
+does not establish deployed game-server compatibility or descendant cleanup.
+See [agent/LIFECYCLE.md](agent/LIFECYCLE.md).
 
 ### Auto-named servers
 
@@ -781,20 +782,13 @@ interception/modification. Administrator scripts are trusted code, not sandboxed
 run as a dedicated unprivileged account. See [agent/README.md](agent/README.md)
 and [agent/LIFECYCLE.md](agent/LIFECYCLE.md) for the runtime contract.
 
-Native Linux uses POSIX process groups; native Windows uses a Job Object
-supervisor. Native Windows compilation and execution remain unverified; Linux
-checks do not establish Windows runtime correctness. Build `agent/native/windows/owner.c`
-with `build.ps1` in that directory using MSVC and the Windows SDK; the output
-`lannexus-owner.exe` stays beside the source. Runtime needs that helper and its
-runtime dependencies, not a compiler. Missing/failed backend probes fail closed;
-there is no runtime build or PID-only fallback. Before private-state writes, the
-helper migrates the data directory and existing contents with one native startup
-`--protect-tree` traversal per initialized root per process. Routine
-`--protect-targets` calls recheck/restrict the root and exact paths, without
-recursive installed-tree walks. These apply account-specific ACLs and reject
-unsafe reparse paths or ACL failure. Protect the agent installation too;
-POSIX file modes are not Windows ACLs. There is no UAC
-elevation or Windows service installer.
+Native Linux uses POSIX process groups. Windows lifecycle execution runs directly
+under Bun and uses `taskkill /T /F` for process-tree cleanup; this is weaker than
+Job Object ownership, and detached descendants may escape cleanup. Windows
+smoke coverage does not establish compatibility with deployed game servers or
+guarantee cleanup of detached descendants. The agent applies Windows ACLs to
+private data; POSIX file modes are not equivalent. There is no UAC elevation or
+Windows service installer.
 
 ### Module layout (`agent/`)
 
@@ -812,16 +806,12 @@ agent/
       agent.ts          # lifecycle orchestration, timers, signals
       job-runner.ts     # durable authenticated queue, worker ownership, status reports
       lifecycle-commands.ts # command envelope validation and saved-workspace checks
-      platform.ts       # backend probe, private Windows ACLs, sanitized worker environment
-      windows-worker.ts # native supervisor launch and authenticated event pipe
+      platform.ts       # platform support, Windows ACLs/taskkill, sanitized worker environment
       script-worker.ts  # trusted JS execution in a separate credential-free environment
       script-runtime.ts # filesystem helpers, confined paths, downloads and ZIP extraction
       script-config.ts  # exact-key reads from the accepted server_config snapshot
       log-outbox.ts     # bounded durable log delivery with server acknowledgment
       jobs.ts           # legacy storage; never used to execute historical jobs
-  native/windows/
-    owner.c              # Job Object ownership, path/ACL checks, durable tree-empty receipt
-    build.ps1            # MSVC build producing lannexus-owner.exe beside owner.c
 ```
 
 ### Running the agent
@@ -838,9 +828,9 @@ with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600)
 opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
 for the same controller. A `409` means the name is taken; reuse the original
 token/data directory or choose another name. One writer per data directory.
-The `0600` mode describes POSIX permissions; Windows private state uses ACLs.
-See [native Windows setup](agent/README.md#native-windows-setup) for the required
-supervisor build before running on Windows.
+The `0600` mode describes POSIX permissions; Windows ACLs are applied by the
+agent. No native supervisor build is required. See
+[native Windows setup](agent/README.md#native-windows-setup).
 
 ### Agent identity and authentication
 
@@ -877,34 +867,28 @@ Status reports use a durable per-server FIFO outbox with retries capped at
 30-second backoff, independent of script execution. HTTP 401 retries; HTTP
 403/404, explicit reassignment, and retired identities archive undeliverable
 reports as metadata (latest 256). Recovery downgrades retained run reports to
-stopped and reconciles only the latest command per controller/agent/server,
-except while Windows ownership lacks a durable tree-empty receipt. Such servers
-remain blocked for lifecycle reuse and status reports across restart; uncertainty
-also consumes script capacity. Supervisor crash alone is not confirmation, even
-if Windows killed the job. Missing receipts require operator reconciliation;
-there is no automatic override or operator-clear command. Preserve ownership
-state rather than deleting records or trusting old PIDs.
-Both Linux and Windows retain per-server serialization and script capacity for
-unconfirmed cleanup and retry termination, blocking reuse and reports until
-confirmed. Every non-start operation confirms worker-tree cleanup before success;
-uninstall deletes its tree only after confirmation. Windows definitive
-no-supervisor-created failures release only the exact launch reservation;
-ambiguous launched work remains fail-closed. The native supervisor buffers bounded
-initial input, starts its independent parent-EOF monitor, then resumes/writes to
-the worker so input backpressure does not disable parent-death cleanup.
-Interrupted work fails closed on restart and is not replayed. Historical
-`jobs.jsonl` and `installed.json` never authorize execution. Saved generated JS is
+stopped and reconciles only the latest command per controller/agent/server.
+Interrupted scripts are not replayed; recovery does not kill persisted PIDs.
+On Windows, stopped reports and worker exit are not proof that all descendants
+are gone: termination can accept an already-exited worker or an exit after a
+failed `taskkill`, and restart has no durable tree-empty receipt. IPC disconnect
+only attempts cleanup of a still-live tracked managed process. Verify actual
+processes before reuse after interruption; do not rely on strict containment.
+Historical `jobs.jsonl` and `installed.json` never authorize execution. Saved generated JS is
 authoritative; registry helpers, `getOrStartServer`, and recursive `copyFolder`
 are unsupported. Managed processes must remain in the foreground. `run` launches
-executables directly (Windows requires `.exe`), without implicit batch-file
-handling; `runCommand` uses `/bin/sh -c` on Linux and `cmd.exe /d /s /c` on Windows.
-Saved Linux scripts, paths, and archives are never automatically converted for Windows.
-Workers disable automatic `.env` loading. Linux receives PATH and install-root
-HOME/TMPDIR plus LANG; Windows receives SystemRoot/WINDIR, system ComSpec,
-System32-only PATH, and install-root TEMP/TMP/USERPROFILE/HOME. Arbitrary parent
-variables and agent tokens are not forwarded. Windows events use an authenticated
-named pipe separate from stdout; its credentials are removed from the worker
-environment before scripts execute.
+through `cmd.exe` on Windows with literal argv and the install-root working
+directory, and directly on Linux, without implicit batch-file handling. `runCommand` passes
+command text to `/bin/sh -c` on Linux or `cmd.exe /d /s /c` on Windows. Saved
+Linux scripts, paths, and archives are never automatically converted for Windows.
+Workers disable automatic `.env` loading with `--no-env-file`. Linux receives
+PATH and install-root HOME/TMPDIR plus LANG; Windows receives SystemRoot/WINDIR,
+system ComSpec, System32-only PATH, install-root TEMP/TMP, and the agent account's
+profile as USERPROFILE/HOME. Arbitrary parent variables and agent tokens are not
+forwarded. Worker events use the fork IPC channel, separate from stdout.
+Helpers normally resolve paths inside the install tree, but explicitly support
+Windows `%USERPROFILE%` paths within that account's profile. Trusted scripts
+retain the account's permissions; these helpers are not a sandbox.
 
 Remote logs include debug independently of the local log level, rendered context,
 and bounded Error stacks. The durable controller-scoped outbox retains at most
@@ -945,8 +929,7 @@ HTTP behavior; it only enables commands on the configured controller WebSocket.
 
 `agent.json` (registration token, 0600), `authenticated-lifecycle.sqlite` (command
 journal and installed state), controller-scoped `log-outbox-*.sqlite`,
-`instances/` (controller/agent/server-scoped install trees), `ownership/` (Windows
-tree-empty receipts, paired with journal ownership records), and rotating
+`instances/` (controller/agent/server-scoped install trees), and rotating
 `logs/agent.log`. Legacy `jobs.jsonl`/`installed.json` are not executed or imported.
 Deleting `data/` also deletes installations and retained logs, not just identity.
 

@@ -43,19 +43,6 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck agent
         run: bun run typecheck
-      - name: Build Windows native supervisor with MSVC
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'MSVC x64 build tools are required' }
-          Import-Module "$installation\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          Get-Command cl.exe -ErrorAction Stop | Out-Null
-          & ./native/windows/build.ps1
-          if ($LASTEXITCODE -ne 0) { throw "Native supervisor build failed: $LASTEXITCODE" }
       - name: Run Linux runtime and lifecycle tests
         if: runner.os == 'Linux'
         shell: bash
@@ -69,17 +56,13 @@ jobs:
         run: |
           # POSIX execution/ZIP fixtures assume /tmp, chmod, symlinks and sh.
           # Keep those in the Linux suite; do not silently skip Windows coverage.
-          bun test --timeout 30000 ./tests/config.test.ts ./tests/jobs.test.ts ./tests/http-server.test.ts ./tests/logger.test.ts ./tests/server-client.test.ts ./tests/script-config.test.ts ./src/api/lifecycle-protocol.test.ts
+          bun test --timeout 30000 ./tests/config.test.ts ./tests/jobs.test.ts ./tests/http-server.test.ts ./tests/logger.test.ts ./tests/server-client.test.ts ./tests/script-config.test.ts ./src/api/lifecycle-protocol.test.ts ./src/core/script-runtime.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run Windows native backend tests
+      - name: Run Windows Bun lifecycle test
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # Discover both *windows*.test.ts and tests/windows/**/*.test.ts.
-          # Fail closed if backend tests are missing, instead of passing an empty suite.
-          $tests = @(Get-ChildItem tests, src -Recurse -Filter '*.test.ts' |
-            Where-Object { $_.FullName -match '[\\/]windows[\\/]|windows[^\\/]*\.test\.ts$' } |
-            ForEach-Object { $_.FullName })
-          if ($tests.Count -eq 0) { throw 'No Windows native backend tests found' }
-          bun test --timeout 30000 @tests
+          bun test --timeout 30000 --test-name-pattern="Windows Bun worker|Windows run launches" ./tests/lifecycle-integration.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun test --timeout 30000 --test-name-pattern="worker and launched executable share the account profile" ./tests/execution-runtime.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
