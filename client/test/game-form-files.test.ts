@@ -39,6 +39,48 @@ function form(game?: Record<string, unknown>) {
   };
 }
 
+test.each(['archive', 'custom'])('%s game type is selectable and stays lowercase on create and edit', (type) => {
+  const creator = form();
+  const option = creator.state.GAME_TYPES.find(({ value }: { value: string }) => value === type);
+  expect(option).toEqual({ value: type, label: type });
+  creator.state.form.value.type = option.value;
+  expect(creator.submit().type).toBe(type);
+  expect(form({ type }).submit().type).toBe(type);
+});
+
+test('new and legacy games default Platform to archive without changing Type', () => {
+  for (const game of [undefined, { type: 'custom' }, { type: 'FPS', steamAppId: '730' }]) {
+    const editor = form(game);
+    expect(editor.state.form.value.platform).toBe('archive');
+    expect(editor.submit()).toMatchObject({ platform: 'archive', type: game?.type ?? '' });
+  }
+});
+
+test('editing Steam preserves its selection and changing Platform leaves Type and archive intact', () => {
+  const editor = form({ type: 'custom', platform: 'steam', archive: '/uploads/games/archives/game.zip' });
+  expect(editor.state.form.value.platform).toBe('steam');
+  expect(editor.submit()).toMatchObject({ platform: 'steam', type: 'custom' });
+  editor.state.form.value.platform = 'archive';
+  expect(editor.submit()).toMatchObject({ platform: 'archive', type: 'custom', archive: '/uploads/games/archives/game.zip' });
+  editor.state.form.value.type = 'archive';
+  editor.state.form.value.platform = 'steam';
+  expect(editor.submit()).toMatchObject({ platform: 'steam', type: 'archive' });
+});
+
+test('platform defaults to archive for new and legacy games independently of type', () => {
+  expect(form().submit().platform).toBe('archive');
+  expect(form({ type: 'custom' }).submit()).toMatchObject({ type: 'custom', platform: 'archive' });
+});
+
+test.each(['steam', 'archive'])('platform %s is initialized and submitted explicitly', (platform) => {
+  const editor = form({ type: 'archive', platform });
+  expect(editor.state.form.value.platform).toBe(platform);
+  expect(editor.submit()).toMatchObject({ type: 'archive', platform });
+  const creator = form();
+  creator.state.form.value.platform = platform;
+  expect(creator.submit().platform).toBe(platform);
+});
+
 test('removing saved archive and every artwork field sends explicit null', () => {
   const saved = Object.fromEntries(fields.map((field) => [field, `/uploads/games/${field}.png`]));
   const editor = form(saved);

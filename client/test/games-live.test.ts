@@ -37,9 +37,9 @@ class TestSocket {
 
 function game(id: string, name = id): Game {
   return {
-    id, name, steamGridDbId: null, steamAppId: null, rawgId: null,
+    id, name, steamGridDbId: null, steamAppId: null, rawgId: null, igdbId: null,
     description: null, icon: null, logo: null, headerImage: null,
-    imageCard: null, heroImage: null, type: 'Game', status: 'Published',
+    imageCard: null, heroImage: null, type: 'Game', platform: 'archive', status: 'Published',
     needsKey: false, executable: null, executables: [], archive: null,
     sourceRepoId: null, sourceGameId: null, gamedigType: null, queryPort: null,
     install: null, uninstall: null, play: null, stop: null, query: null,

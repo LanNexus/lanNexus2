@@ -23,7 +23,9 @@ export class GameResource extends Resource<Game> {
       headerImage: this.data.headerImage,
       imageCard: this.data.imageCard,
       heroImage: this.data.heroImage,
-      type: this.data.type,
+      // ClientV2 selects archive installation only for the exact type "Custom".
+      type: this.data.archive?.trim() ? 'Custom' : this.data.type,
+      platform: this.data.platform,
       status: this.data.status,
       needsKey: this.data.needsKey,
       executable: this.data.executable,

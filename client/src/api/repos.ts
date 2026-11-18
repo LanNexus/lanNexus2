@@ -1,5 +1,5 @@
 import { api } from './axios';
-import type { Game } from './games';
+import type { Game, GamePlatform } from './games';
 import type { Server } from './servers';
 
 export interface Repo {
@@ -56,6 +56,7 @@ export interface RemoteGameSummary {
   id: string;
   name: string;
   type: string;
+  platform: GamePlatform;
   status: string;
   description: string | null;
   needsKey: boolean;

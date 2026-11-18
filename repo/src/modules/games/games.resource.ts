@@ -6,6 +6,7 @@ export interface GameSummary {
   id: string;
   name: string;
   type: string;
+  platform: 'steam' | 'archive';
   status: string;
   description: string | null;
   needsKey: boolean;
@@ -46,6 +47,7 @@ export function toSummary(row: GameRow, manifest: Manifest, publicUrl: string): 
     id: row.id,
     name: row.name,
     type: row.type,
+    platform: manifest.platform,
     status: row.status,
     description: row.description,
     needsKey: row.needs_key !== 0,

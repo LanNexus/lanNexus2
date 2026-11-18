@@ -1,0 +1,13 @@
+# Allow only runtime inputs; local databases, archives, secrets and dependencies
+# must never be sent to the builder.
+**
+!package.json
+!bun.lock
+!tsconfig.json
+!src/
+!src/**
+**/.env
+**/.env.*
+**/node_modules
+**/*.pem
+**/*.key

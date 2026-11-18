@@ -38,7 +38,7 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
       // The old sessions table does not have kind yet.
       existing.run("INSERT INTO users(id,email,role,created_at,updated_at) VALUES (1,'existing@example.test','admin',1,1)");
       existing.run("INSERT INTO sessions(id,user_id,expires_at) VALUES ('old-session',1,2000000000)");
-      old.insert(games).values({ id: 'existing-game', name: 'Existing', type: 'fps' }).run();
+      existing.run("INSERT INTO games(id,name,type,created_at,updated_at) VALUES ('existing-game','Existing','fps',1,1)");
       existing.run("INSERT INTO play_sessions(game_id,user_id,started_at,created_at,updated_at) VALUES ('existing-game',1,1,1,1)");
       old.insert(schema.oauthAccounts).values({ provider: 'discord', providerAccountId: 'existing-discord', userId: 1 }).run();
       old.insert(schema.gameKeys).values({ gameId: 'existing-game', key: 'existing-key', claimedBy: 1 }).run();

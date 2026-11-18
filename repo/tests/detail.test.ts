@@ -36,6 +36,21 @@ describe('GET /games/:id', () => {
     expect(await res.json()).toEqual({ message: 'Game not found', code: 'NOT_FOUND' });
   });
 
+  it('preserves explicit platforms and defaults legacy manifests in detail and summaries', async () => {
+    for (const platform of ['steam', 'archive', undefined]) {
+      const id = `platform-${platform ?? 'legacy'}`;
+      const response = await upload(makeGameZip({ id, name: id, type: 'rpg', ...(platform ? { platform } : {}) }));
+      expect(response.status).toBe(201);
+      const detail = await ctx.app.request(`/games/${id}`);
+      const game = await detail.json() as { platform: string };
+      expect(game.platform).toBe(platform ?? 'archive');
+    }
+    const list = await ctx.app.request('/games');
+    const body = await list.json() as { items: { id: string; platform: string }[] };
+    expect(body.items.find((game) => game.id === 'platform-steam')?.platform).toBe('steam');
+    expect(body.items.find((game) => game.id === 'platform-legacy')?.platform).toBe('archive');
+  });
+
   it('preserves manifest fields, including extras, and adds size and sha256', async () => {
     const zip = makeGameZip(
       {

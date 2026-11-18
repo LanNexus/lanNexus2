@@ -8,6 +8,17 @@ import {
 } from './games.validation';
 
 describe('createGameSchema', () => {
+  it('accepts platform metadata without defaulting omitted PATCH fields', () => {
+    for (const platform of ['steam', 'archive'] as const) {
+      expect(createGameSchema.parse({ name: 'Game', type: 'FPS', platform }).platform).toBe(platform);
+      expect(updateGameSchema.parse({ platform }).platform).toBe(platform);
+      expect(importGameSchema.parse({ rawgId: '1', overrides: { platform } }).overrides?.platform).toBe(platform);
+    }
+    expect(updateGameSchema.parse({ name: 'Renamed' })).not.toHaveProperty('platform');
+    expect(createGameSchema.safeParse({ name: 'Game', type: 'FPS', platform: 'other' }).success).toBe(false);
+    expect(updateGameSchema.safeParse({ platform: null }).success).toBe(false);
+  });
+
   describe('archive field', () => {
     it('accepts a valid local archive path', () => {
       const result = createGameSchema.safeParse({
@@ -88,6 +99,24 @@ describe('updateGameSchema', () => {
       expect(updateGameSchema.parse({})).not.toHaveProperty(field);
       expect(createGameSchema.parse({ name: 'Test', type: 'FPS', [field]: null })[field]).toBeNull();
     }
+  });
+});
+
+describe('game platform', () => {
+  it.each(['steam', 'archive'])('accepts %s independently of the legacy type', (platform) => {
+    expect(createGameSchema.parse({ name: 'Game', type: 'custom', platform }))
+      .toMatchObject({ type: 'custom', platform });
+    expect(updateGameSchema.parse({ platform })).toEqual({ platform });
+  });
+
+  it.each(['Steam', 'ARCHIVE', 'custom', '', null, 1])('rejects invalid platform %j on create and PATCH', (platform) => {
+    expect(createGameSchema.safeParse({ name: 'Game', type: 'FPS', platform }).success).toBe(false);
+    expect(updateGameSchema.safeParse({ platform }).success).toBe(false);
+  });
+
+  it('does not inject a platform into an unrelated PATCH', () => {
+    expect(updateGameSchema.parse({ name: 'Renamed' })).toEqual({ name: 'Renamed' });
+    expect(createGameSchema.safeParse({ name: 'Legacy client', type: 'archive' }).success).toBe(true);
   });
 });
 

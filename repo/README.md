@@ -22,6 +22,73 @@ On first run, an empty games table triggers a scan of `REPO_ZIPS_DIR` and an
 empty servers table triggers a scan of `REPO_SERVER_ZIPS_DIR`, so a fresh clone
 with archives already on disk is immediately usable.
 
+## Optional Docker setup (repo only)
+
+Requires Docker Engine and Docker Compose v2; Bun is included in the image.
+This starts only the repository API, not the main app, web client, or agent.
+Run from `repo/`:
+
+```bash
+cp .env.example .env
+# Edit .env before starting (see below).
+docker compose up -d --build
+```
+
+Set a strong, random `REPO_AUTH_TOKEN` in `.env`. **A blank token means public
+writes**, including uploads and deletion; reads are always public. Set
+`REPO_PUBLIC_URL` explicitly to the externally reachable repo URL, including
+the published port or reverse-proxy HTTPS address. For local-only use, set
+`REPO_PUBLIC_URL=http://localhost:4000`. Do not use a container hostname or
+`localhost` when remote consumers need to follow image/download URLs.
+
+Compose publishes `127.0.0.1:4000` by default. `PORT` in `.env` changes the
+**host** port; the container always listens on `4000`. To opt into trusted-LAN
+access, for example, set:
+
+```dotenv
+REPO_BIND_IP=0.0.0.0
+PORT=4000
+REPO_PUBLIC_URL=http://192.168.1.10:4000
+```
+
+Replace the example IP with your host's reachable address, restrict access with
+the host firewall, and rerun `docker compose up -d` after configuration changes.
+Use a TLS reverse proxy beyond a trusted LAN; a bearer token does not encrypt
+HTTP traffic. For large archives, provision disk headroom on the Docker volume's
+backing filesystem and configure proxy body limits, buffering, and timeouts;
+see [Large-transfer deployment](#large-transfer-deployment).
+
+### Container storage and recovery
+
+- The named `repo-storage` volume (normally prefixed by the Compose project
+  name) persists at `/storage` across container rebuilds and recreation.
+  Compose overrides `.env` storage settings with `/storage/data/repo.db`,
+  `/storage/zips`, `/storage/server-zips`, `/storage/images`, and `/storage/tmp`;
+  it also fixes `TMPDIR` to `/storage/tmp` and `NODE_ENV` to `production`.
+- The container runs as non-root `bun` (UID/GID `1000:1000`) with a read-only
+  root filesystem; `/storage` remains writable. A new named volume is initialized
+  with the image's ownership and private directory permissions. Existing volumes
+  or replacement bind mounts must already allow UID 1000 to write all storage
+  directories and files; the container does not repair ownership at startup.
+- Existing native storage is **not imported automatically**, and local data and
+  `.env` are excluded from the build context. To migrate or back up, stop every
+  writer first and copy the complete storage layout (including SQLite companion
+  files if present), preserving ownership and permissions. Back up the stopped
+  volume before changes. `docker compose down` keeps it;
+  **`docker compose down -v` destroys its data**.
+- Use only one writer per storage volume, including CLI scans and native
+  processes. The PID lock is not a cross-container coordination mechanism.
+  After an unclean shutdown, `/storage/tmp/repo.lock` can survive and its PID
+  can be reused in a new container, falsely reporting another running instance.
+  Only after confirming **all writers using this storage are stopped**, remove
+  that stale lock and restart:
+
+  ```bash
+  docker compose stop repo
+  docker compose run --rm --no-deps --entrypoint /bin/rm repo -f /storage/tmp/repo.lock
+  docker compose up -d
+  ```
+
 ## Re-indexing while the server is stopped
 
 The server holds an exclusive lockfile at `tmp/repo.lock` for its lifetime.

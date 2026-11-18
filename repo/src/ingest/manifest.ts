@@ -11,6 +11,7 @@ export const manifestSchema = z
     id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
     name: z.string().min(1).max(255),
     type: z.string().min(1).max(50),
+    platform: z.enum(['steam', 'archive']).default('archive'),
     status: z.string().max(50).optional(),
     description: z.string().nullable().optional(),
     needsKey: z.boolean().optional(),

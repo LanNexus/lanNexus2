@@ -162,6 +162,7 @@ export async function createGame(req: Request) {
     imageCard: input.imageCard ?? null,
     heroImage: input.heroImage ?? null,
     type: input.type,
+    platform: input.platform ?? 'archive',
     status: input.status ?? 'Draft',
     needsKey: input.needsKey ?? false,
     executable: input.executable ?? null,

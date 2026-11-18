@@ -5,6 +5,7 @@ import { initAgentWebSocketServer } from '@/ws/agent';
 import { installWebSocketUpgradeDispatcher } from '@/ws/upgrade';
 import { env } from '@/config';
 import { startUdpDiscovery } from '@/discovery/udp';
+import { startMdnsResponder } from '@/discovery/mdns';
 import { logger } from '@/shared/utils/logger';
 import { version } from '../package.json';
 import { getSignInBranding } from '@/modules/admin/branding';
@@ -67,6 +68,25 @@ server.listen(env.PORT, async () => {
       server.once('close', () => discovery.close());
     } catch (error) {
       logger.error('UDP discovery unavailable; HTTP server is still running', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (env.MDNS_ENABLED) {
+    try {
+      const mdns = await startMdnsResponder({
+        hostname: env.MDNS_HOSTNAME,
+        domain: env.MDNS_DOMAIN,
+        serviceName: env.MDNS_SERVICE_NAME,
+        servicePort: env.MDNS_SERVICE_PORT,
+        interfaceHint: env.MDNS_INTERFACE,
+      });
+      server.once('close', () => {
+        void mdns.close();
+      });
+    } catch (error) {
+      logger.warn('mDNS responder unavailable; HTTP server is still running', {
         error: error instanceof Error ? error.message : String(error),
       });
     }

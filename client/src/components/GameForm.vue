@@ -43,6 +43,8 @@ const GAME_TYPES = [
   { value: 'Adventure', label: 'Adventure' },
   { value: 'MMO', label: 'MMO' },
   { value: 'Other', label: 'Other' },
+  { value: 'archive', label: 'archive' },
+  { value: 'custom', label: 'custom' },
 ];
 
 // Core fields
@@ -50,6 +52,7 @@ const form = ref({
   name: props.game?.name ?? '',
   description: props.game?.description ?? '',
   type: props.game?.type ?? '',
+  platform: props.game?.platform ?? 'archive',
   status: props.game?.status ?? 'Draft',
   executable: props.game?.executable ?? '',
   executables: props.game?.executables?.join(', ') ?? '',
@@ -162,6 +165,7 @@ function onSubmit() {
     name: form.value.name,
     description: form.value.description || undefined,
     type: form.value.type,
+    platform: form.value.platform,
     status: form.value.status,
     executable: form.value.executable || undefined,
     executables: form.value.executables
@@ -236,6 +240,19 @@ function onSubmit() {
             name="type"
             variant="select"
             :options="GAME_TYPES"
+            required
+          />
+
+          <FormField
+            v-model="form.platform"
+            label="Platform"
+            id="platform"
+            name="platform"
+            variant="select"
+            :options="[
+              { value: 'steam', label: 'steam' },
+              { value: 'archive', label: 'archive' },
+            ]"
             required
           />
 

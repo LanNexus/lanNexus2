@@ -49,6 +49,7 @@ describe('exportGame', () => {
       id: 'test-uuid',
       name: 'Test Game',
       type: 'FPS',
+      platform: 'steam',
       status: 'Draft',
       description: 'A test game',
       icon: null,
@@ -94,6 +95,7 @@ describe('exportGame', () => {
     expect(manifest.id).toBe('test-uuid');
     expect(manifest.name).toBe('Test Game');
     expect(manifest.type).toBe('FPS');
+    expect(manifest.platform).toBe('steam');
   });
 
   it('includes image files in the zip', async () => {
@@ -104,6 +106,7 @@ describe('exportGame', () => {
       id: 'img-test',
       name: 'Image Game',
       type: 'RPG',
+      platform: 'archive',
       status: 'Draft',
       description: null,
       icon: iconUrl,
@@ -160,6 +163,7 @@ describe('exportGame', () => {
       id: 'archive-test',
       name: 'Archive Game',
       type: 'Action',
+      platform: 'archive',
       status: 'Draft',
       description: null,
       icon: null,
@@ -211,6 +215,7 @@ describe('exportGame', () => {
       id: 'dynamic-test',
       name: 'Dynamic Game',
       type: 'Strategy',
+      platform: 'archive',
       status: 'Draft',
       description: null,
       icon: null,
@@ -263,6 +268,7 @@ describe('exportGame', () => {
       id: 'missing-test',
       name: 'Missing File Game',
       type: 'Puzzle',
+      platform: 'archive',
       status: 'Draft',
       description: null,
       icon: '/uploads/games/nonexistent.png',
@@ -311,6 +317,7 @@ describe('exportGame', () => {
       id: 'traversal-test',
       name: 'Traversal Game',
       type: 'Other',
+      platform: 'archive',
       status: 'Draft',
       // Not a file column: must never be treated as a path.
       description: '/uploads/../../../../etc/passwd',
@@ -361,6 +368,7 @@ describe('exportGame', () => {
       id: 'sanitize-test',
       name: 'Game With Spaces & Special!@#Chars',
       type: 'Other',
+      platform: 'archive',
       status: 'Draft',
       description: null,
       icon: null,

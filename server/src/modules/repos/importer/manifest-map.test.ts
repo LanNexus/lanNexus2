@@ -12,6 +12,21 @@ function baseManifest(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe('repoManifestSchema', () => {
+  it('preserves platforms and defaults legacy imports to archive', () => {
+    const extracted: ExtractedMaps = { images: new Map(), archives: new Map() };
+    const source = { repoId: 1, newId: 'new-game' };
+    for (const platform of ['steam', 'archive'] as const) {
+      const manifest = repoManifestSchema.parse(baseManifest({ platform }));
+      expect(buildGameInsert(manifest, extracted, source).platform).toBe(platform);
+    }
+    expect(buildGameInsert(repoManifestSchema.parse(baseManifest()), extracted, source).platform).toBe('archive');
+    expect(repoManifestSchema.safeParse(baseManifest({ platform: 'other' })).success).toBe(false);
+    expect(repoManifestSchema.safeParse(baseManifest({ platform: null })).success).toBe(false);
+  });
+
+  it.each(['Steam', 'ARCHIVE', 'custom', '', null, 1])('rejects invalid platform %j rather than silently defaulting', (platform) => {
+    expect(repoManifestSchema.safeParse(baseManifest({ platform })).success).toBe(false);
+  });
   it('accepts a minimal manifest', () => {
     const result = repoManifestSchema.safeParse(baseManifest());
     expect(result.success).toBe(true);
@@ -154,6 +169,14 @@ describe('buildGameInsert', () => {
     ]),
     archives: new Map([['archive/game.zip', '/uploads/games/archives/new-game.zip']]),
   };
+
+  it.each([undefined, 'archive', 'steam'])('imports platform %s independently of type and provider IDs', (platform) => {
+    const manifest = repoManifestSchema.parse(baseManifest({
+      type: 'custom', steamAppId: '730', ...(platform === undefined ? {} : { platform }),
+    }));
+    const insert = buildGameInsert(manifest, extracted, { repoId: 7, newId: 'platform-copy' });
+    expect(insert).toMatchObject({ platform: platform ?? 'archive', type: 'custom', steamAppId: '730' });
+  });
 
   it('maps a validated manifest onto a fresh local row', () => {
     const manifest = repoManifestSchema.parse(

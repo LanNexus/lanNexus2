@@ -24,6 +24,33 @@ const optionalBoolean = z.preprocess(
   z.boolean().optional(),
 );
 
+const optionalString = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().trim().min(1).max(255).optional(),
+);
+
+// A single DNS label, used for the mDNS host name.
+const hostnameLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(63)
+  .regex(
+    /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/,
+    'must be a single DNS label (letters, digits, hyphens; no leading/trailing hyphen)',
+  );
+
+// A dotted DNS name, used for the mDNS domain.
+const dnsName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .regex(
+    /^(?:[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/,
+    'must be a dotted DNS name',
+  );
+
 const bytes = (defaultValue: number) => z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(defaultValue),
@@ -42,6 +69,17 @@ const envSchema = z.object({
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
   UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
+
+  // mDNS/DNS-SD responder. Advertises <MDNS_HOSTNAME>.<MDNS_DOMAIN> on the LAN
+  // so devices can reach the app at http://<MDNS_HOSTNAME>.local:<client port>.
+  MDNS_ENABLED: optionalBoolean.default(true),
+  MDNS_HOSTNAME: hostnameLabel.default('lannexus'),
+  MDNS_DOMAIN: dnsName.default('local'),
+  MDNS_INTERFACE: optionalString,
+  MDNS_SERVICE_NAME: z.string().trim().min(1).max(63)
+    .regex(/^[\x20-\x7E]+$/, 'must be printable ASCII')
+    .default('lanNexus2'),
+  MDNS_SERVICE_PORT: optionalNumber.default(5173),
   HTTP_TRANSFER_TIMEOUT_MS: transferTimeout(21600000),
   ARCHIVE_UPLOAD_MAX_BYTES: bytes(53687091200),
   SERVER_IMPORT_MAX_BYTES: bytes(68719476736),

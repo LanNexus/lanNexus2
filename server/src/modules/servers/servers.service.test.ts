@@ -67,6 +67,7 @@ function makeGame(overrides: Partial<Game> = {}): Game {
     imageCard: null,
     heroImage: null,
     type: 'FPS',
+    platform: 'archive',
     status: 'Draft',
     needsKey: false,
     executable: null,

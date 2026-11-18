@@ -18,6 +18,7 @@ export const games = sqliteTable('games', {
   imageCard: text('image_card'),
   heroImage: text('hero_image'),
   type: text('type').notNull(),
+  platform: text('platform', { enum: ['steam', 'archive'] }).notNull().default('archive'),
   status: text('status').notNull().default('Draft'),
   needsKey: integer('needs_key', { mode: 'boolean' }).notNull().default(false),
   executable: text('executable'),

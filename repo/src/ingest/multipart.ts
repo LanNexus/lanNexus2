@@ -63,6 +63,11 @@ export async function parseMultipart(
 
   bb.on('file', (fieldname, stream, filename, _transferEncoding, mimeType) => {
     if (fieldname !== 'file' || writer.uploaded) {
+      // Busboy forwards part-level parse errors to the current file stream;
+      // consume them here so they cannot become an unhandled 'error' event.
+      stream.on('error', () => {
+        /* failure is surfaced through the `failure` channel */
+      });
       stream.resume();
       fail(new ValidationError('Expected a single file in field "file"'));
       return;

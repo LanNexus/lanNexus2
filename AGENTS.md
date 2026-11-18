@@ -1087,6 +1087,20 @@ import { uploadImage, UPLOAD_BASE_URL } from '@/middleware/upload';
 - `UPLOAD_BASE_URL = '/uploads/games'`
 - Upload and static paths resolve against `APP_ROOT` (exported from `@/config`), not `process.cwd()`
 
+### Game platform
+
+`platform` is an independent game field: `steam` or `archive`, separate from
+`type`. Existing games and new games without an explicit platform default to
+`archive`. Create and PATCH accept it optionally; omitting it from PATCH leaves
+the stored value unchanged. Game responses, WebSocket payloads, exports, and repo
+round trips preserve it; older manifests without it default to `archive`.
+This is metadata only and does not change installation or launch behavior.
+
+For ClientV2 compatibility, `GameResource` API responses serialize `type` as exactly
+`"Custom"` when `archive` is nonblank. The stored `type` and singular `archive`
+field remain unchanged; script-only games preserve their stored type.
+`gamedigType` is unrelated and remains unchanged.
+
 ### Game file visibility and removal
 
 - By explicit product choice, archives at known upload URLs are public, including archives for Draft games. Draft status does not protect uploaded files; game metadata visibility rules remain unchanged.

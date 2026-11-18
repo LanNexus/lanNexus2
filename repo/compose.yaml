@@ -1,0 +1,28 @@
+services:
+  repo:
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      REPO_DB_PATH: /storage/data/repo.db
+      REPO_ZIPS_DIR: /storage/zips
+      REPO_SERVER_ZIPS_DIR: /storage/server-zips
+      REPO_IMAGES_DIR: /storage/images
+      REPO_TMP_DIR: /storage/tmp
+      TMPDIR: /storage/tmp
+    ports:
+      - "${REPO_BIND_IP:-127.0.0.1}:${PORT:-4000}:4000"
+    volumes:
+      - repo-storage:/storage
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  repo-storage:

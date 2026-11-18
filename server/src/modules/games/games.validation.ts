@@ -20,6 +20,7 @@ export const createGameSchema = z.object({
   imageCard: imageUrlSchema.nullable().optional(),
   heroImage: imageUrlSchema.nullable().optional(),
   type: z.string().min(1).max(50),
+  platform: z.enum(['steam', 'archive']).optional(),
   status: z.string().min(1).max(50).optional(),
   needsKey: z.boolean().optional(),
   executable: z.string().min(1).max(255).optional(),

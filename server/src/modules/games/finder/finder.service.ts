@@ -435,6 +435,7 @@ export async function importGame(input: ImportGameInput) {
           ? o.description
           : (details.description?.replace(/\r\n/g, '\n').replace(/\r/g, '\n') ?? null),
       type: o.type ?? mapGenreToType(details.genres),
+      platform: o.platform ?? 'archive',
       status: o.status ?? 'Draft',
       needsKey: o.needsKey ?? false,
       executable: o.executable ?? null,

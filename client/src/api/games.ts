@@ -1,6 +1,8 @@
 import { api } from './axios';
 import { downloadAttachment } from './download';
 
+export type GamePlatform = 'steam' | 'archive';
+
 export interface Game {
   id: string;
   steamGridDbId: string | null;
@@ -15,6 +17,7 @@ export interface Game {
   imageCard: string | null;
   heroImage: string | null;
   type: string;
+  platform: GamePlatform;
   status: string;
   needsKey: boolean;
   executable: string | null;
