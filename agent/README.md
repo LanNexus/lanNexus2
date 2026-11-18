@@ -62,7 +62,12 @@ checking surviving processes. See [platform behavior](LIFECYCLE.md#platform-beha
 Run under a dedicated
 non-administrator account. The agent restricts its private data directory with
 Windows ACLs; POSIX `0600` modes do not establish equivalent Windows access
-restrictions.
+restrictions. Each data directory is secured once per process: existing contents
+are reset in a single recursive ACL command to inherit from the private root,
+and new files and directories inherit those restrictions. Logger, journal, and
+identity saves reuse that initialization rather than reapplying permissions to
+every installed game file. Replacing the data directory requires initialization
+again.
 
 Review each saved server script and archive for its target OS. Linux commands
 such as `chmod`, Linux binaries, and POSIX shell syntax are not converted to

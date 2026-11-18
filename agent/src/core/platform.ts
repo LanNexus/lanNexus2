@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, lstatSync, readdirSync } from 'node:fs';
 import { resolve, join, dirname, win32 } from 'node:path';
 
+const protectedDirectories = new Map<string, { dev: number; ino: number; birthtimeMs: number }>();
+
 export function backendReady(): boolean {
   return process.platform === 'linux' || process.platform === 'win32';
 }
@@ -21,19 +23,27 @@ function currentWindowsSid(systemRoot: string): string {
   if (result.status !== 0 || !sid) throw new Error('Cannot determine the current Windows account SID');
   return `*${sid}`;
 }
-function protectWindowsPath(path: string, sid: string, systemRoot: string): void {
+function assertWindowsDataTree(path: string): void {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink()) throw new Error('Reparse paths cannot hold private agent data');
+  if (stat.isDirectory()) for (const name of readdirSync(path)) assertWindowsDataTree(join(path, name));
+}
+function protectWindowsPath(path: string, sid: string, systemRoot: string): void {
   const executable = join(systemRoot, 'System32', 'icacls.exe');
   const reset = spawnSync(executable, [path, '/reset'], { windowsHide: true, encoding: 'utf8' });
   if (reset.error) throw new Error(`Cannot reset Windows agent data directory ACL: ${reset.error.message}`);
   if (reset.status !== 0) throw new Error(`Cannot reset Windows agent data directory ACL (icacls exit ${reset.status})`);
-  const grant = stat.isDirectory() ? `${sid}:(OI)(CI)F` : `${sid}:F`;
   const result = spawnSync(executable,
-    [path, '/inheritance:r', '/grant:r', grant], { windowsHide: true, encoding: 'utf8' });
+    [path, '/inheritance:r', '/grant:r', `${sid}:(OI)(CI)F`], { windowsHide: true, encoding: 'utf8' });
   if (result.error) throw new Error(`Cannot secure Windows agent data directory ACL: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`Cannot secure Windows agent data directory ACL (icacls exit ${result.status})`);
-  if (stat.isDirectory()) for (const name of readdirSync(path)) protectWindowsPath(join(path, name), sid, systemRoot);
+  // Repair existing explicit ACLs in one process, inheriting only from the secured root.
+  if (readdirSync(path).length > 0) {
+    const children = spawnSync(executable, [join(path, '*'), '/reset', '/T', '/L', '/Q'],
+      { windowsHide: true, encoding: 'utf8' });
+    if (children.error) throw new Error(`Cannot secure Windows agent data contents ACL: ${children.error.message}`);
+    if (children.status !== 0) throw new Error(`Cannot secure Windows agent data contents ACL (icacls exit ${children.status})`);
+  }
 }
 export function protectDataDirectory(path: string): void {
   if (process.platform !== 'win32') return;
@@ -43,8 +53,16 @@ export function protectDataDirectory(path: string): void {
     if (ancestor === dirname(ancestor)) break;
   }
   mkdirSync(path, { recursive: true });
+  const root = resolve(path);
+  const stat = lstatSync(root);
+  const key = root.toLowerCase();
+  const protectedDirectory = protectedDirectories.get(key);
+  if (protectedDirectory?.dev === stat.dev && protectedDirectory.ino === stat.ino &&
+      protectedDirectory.birthtimeMs === stat.birthtimeMs) return;
+  assertWindowsDataTree(root);
   const systemRoot = windowsSystemRoot();
-  protectWindowsPath(resolve(path), currentWindowsSid(systemRoot), systemRoot);
+  protectWindowsPath(root, currentWindowsSid(systemRoot), systemRoot);
+  protectedDirectories.set(key, { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs });
 }
 export function terminateWindowsProcessTree(pid: number): void {
   if (process.platform !== 'win32') throw new Error('Windows process-tree termination requires a Windows agent');
