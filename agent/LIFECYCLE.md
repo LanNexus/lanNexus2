@@ -65,6 +65,16 @@ is never regenerated. A meaningful workspace without generated code is rejected.
   `toUtf16LE`, `toANSI`, and `log`.
 - `downloadServerConfig(configName, destPath, destName, configUrl)` and
   `extractArchive(srcPath, srcName, destPath)`.
+- `signBytes(bytes, { algorithm: 'HMAC-SHA1', keyHex })`: returns a lowercase
+  hexadecimal signature. `bytes` can be a hexadecimal string or a `Uint8Array`;
+  `keyHex` must be hexadecimal. Hexadecimal strings must have an even number of
+  digits. `hexToBytes(hex)` converts hexadecimal text to a `Uint8Array` and
+  rejects malformed input. This helper remains for existing HMAC scripts.
+  The Blockly Signing category now supplies a separate plain SHA-1 prefix-plus-data
+  block using `globalThis.crypto.subtle`; its result is hexadecimal text.
+  Set/Get Variable blocks retain values only within the current script, not
+  across lifecycle tabs or worker executions. Keys entered into blocks are saved
+  in the script and workspace; they are not secret storage.
 
 Script file paths, executable paths, and working directories normally resolve
 within the server install directory. On Windows, a path beginning with

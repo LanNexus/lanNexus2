@@ -55,9 +55,31 @@ export const BLOCK_TYPES = {
     TEXT_COMPOSE_ITEM: 'text_compose_item',
     LINE: 'line_literal',
     CREATE_HEX_FILE: 'create_hex_file',
+    CREATE_HEX_FILE_DYNAMIC: 'create_hex_file_dynamic',
+    HEX_BYTE_LENGTH: 'hex_byte_length',
     HEX_SECTION: 'hex_section',
     UTF16LE: 'utf16le_encode',
     ANSI_ENCODE: 'ansi_encode',
+    SIGN_BYTES: 'sign_bytes',
+    SHA1_PREFIX: 'sha1_prefix',
+    HEX_TO_BYTES: 'hex_to_bytes',
+    TEXT_HASH_48: 'text_hash_48',
+    NUMBER_VALUE: 'number_value',
+    BIGINT_VALUE: 'bigint_value',
+    TO_BIGINT: 'to_bigint',
+    BIGINT_AS_UINT_N: 'bigint_as_uint_n',
+    BIGINT_OPERATION: 'bigint_operation',
+    NUMBER_TO_STRING: 'number_to_string',
+    TEXT_UPPERCASE: 'text_uppercase',
+    TEXT_LOWERCASE: 'text_lowercase',
+    TEXT_PAD_START: 'text_pad_start',
+    TEXT_PAD_END: 'text_pad_end',
+    TEXT_LENGTH: 'text_length_value',
+    TEXT_IF_EQUAL: 'text_if_equal',
+    TEXT_CHAR_CODE: 'text_char_code',
+    ASSERT_TEXT_LENGTH: 'assert_text_length',
+    FOR_INDEX: 'for_index',
+    ASSIGN_VARIABLE: 'assign_variable',
     FIND_REPLACE_IN_FILE: 'find_replace_in_file',
     APPEND_FILE: 'append_file',
     DOWNLOAD_SERVER_CONFIG: 'download_server_config',
@@ -746,6 +768,33 @@ export const registerBlocks = (blockly: typeof Blockly) => {
         };
     }
 
+    if (!blockly.Blocks[BLOCK_TYPES.CREATE_HEX_FILE_DYNAMIC]) {
+        blockly.Blocks[BLOCK_TYPES.CREATE_HEX_FILE_DYNAMIC] = {
+            init() {
+                this.appendDummyInput().appendField('Create Hex File');
+                this.appendValueInput('PATH').setCheck('String').appendField('Path');
+                this.appendValueInput('NAME').setCheck('String').appendField('File Name');
+                this.appendValueInput('SIZE').setCheck('Number').appendField('Buffer Size');
+                this.appendStatementInput('SECTIONS').setCheck(BLOCK_TYPES.HEX_SECTION).appendField('Sections');
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#6c5292');
+                this.setTooltip('Create a binary file with a computed buffer size and hex sections.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.HEX_BYTE_LENGTH]) {
+        blockly.Blocks[BLOCK_TYPES.HEX_BYTE_LENGTH] = {
+            init() {
+                this.appendValueInput('HEX').setCheck('String').appendField('hex byte length');
+                this.setOutput(true, 'Number');
+                this.setColour('#6c5292');
+                this.setTooltip('Count bytes represented by valid hexadecimal text.');
+            },
+        };
+    }
+
     if (!blockly.Blocks[BLOCK_TYPES.HEX_SECTION]) {
         blockly.Blocks[BLOCK_TYPES.HEX_SECTION] = {
             init() {
@@ -1321,7 +1370,7 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                     .appendField(new blockly.FieldTextInput('MY_VAR'), 'VAR_NAME')
                     .appendField('=');
                 this.appendValueInput('VALUE')
-                    .setCheck('String');
+                    .setCheck(['String', 'Uint8Array', 'Number', 'BigInt']);
                 this.setInputsInline(true);
                 this.setPreviousStatement(true, 'COMMAND');
                 this.setNextStatement(true, 'COMMAND');
@@ -1353,7 +1402,10 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                     const pending = (block as any)._pendingVarName as string | undefined;
                     const wsVars: [string, string][] = [];
                     if (block.workspace) {
-                        const setBlocks = block.workspace.getBlocksByType(BLOCK_TYPES.SET_VARIABLE, false);
+                        const setBlocks = [
+                            ...block.workspace.getBlocksByType(BLOCK_TYPES.SET_VARIABLE, false),
+                            ...block.workspace.getBlocksByType(BLOCK_TYPES.FOR_INDEX, false),
+                        ];
                         for (const b of setBlocks) {
                             const n = b.getFieldValue('VAR_NAME')?.trim();
                             if (n) wsVars.push([n, n]);
@@ -1369,7 +1421,7 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                 this.appendDummyInput()
                     .appendField('get')
                     .appendField(new blockly.FieldDropdown(getOptions), 'VAR_NAME');
-                this.setOutput(true, 'String');
+                this.setOutput(true, ['String', 'Uint8Array', 'Number', 'BigInt']);
                 this.setColour('#c96a1a');
                 this.setTooltip('Get the value of a custom variable set earlier in the script.');
                 this.setHelpUrl('');
@@ -1381,6 +1433,182 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                 if (state?.varName) {
                     (this as any)._pendingVarName = state.varName;
                 }
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.TEXT_IF_EQUAL]) {
+        blockly.Blocks[BLOCK_TYPES.TEXT_IF_EQUAL] = {
+            init() {
+                this.appendValueInput('LEFT').setCheck('String').appendField('if text');
+                this.appendValueInput('RIGHT').setCheck('String').appendField('equals');
+                this.appendValueInput('THEN').setCheck('String').appendField('use');
+                this.appendValueInput('ELSE').setCheck('String').appendField('otherwise');
+                this.setOutput(true, 'String');
+                this.setColour('#7d6aaf');
+                this.setTooltip('Choose one of two text values based on exact text equality.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.ASSERT_TEXT_LENGTH]) {
+        blockly.Blocks[BLOCK_TYPES.ASSERT_TEXT_LENGTH] = {
+            init() {
+                this.appendValueInput('TEXT').setCheck('String').appendField('require text length');
+                this.appendDummyInput().appendField('minimum').appendField(new blockly.FieldNumber(0, 0, Infinity, 1), 'MIN')
+                    .appendField('maximum').appendField(new blockly.FieldNumber(11, 0, Infinity, 1), 'MAX');
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#7d6aaf');
+                this.setTooltip('Stop the script if the text length in UTF-16 code units is outside the specified range.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.FOR_INDEX]) {
+        blockly.Blocks[BLOCK_TYPES.FOR_INDEX] = {
+            init() {
+                this.appendDummyInput().appendField('for index')
+                    .appendField(new blockly.FieldTextInput('INDEX', (value: string) => /^[A-Za-z_$][\w$]*$/.test(value) ? value : null), 'VAR_NAME');
+                this.appendValueInput('END').setCheck('Number').appendField('from 0 while less than');
+                this.appendStatementInput('DO').setCheck('COMMAND').appendField('do');
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#7d6aaf');
+                this.setTooltip('Repeat with a zero-based index. The index exists only inside this loop.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.ASSIGN_VARIABLE]) {
+        blockly.Blocks[BLOCK_TYPES.ASSIGN_VARIABLE] = {
+            init() {
+                this.appendDummyInput().appendField('update variable')
+                    .appendField(new blockly.FieldTextInput('MY_VAR', (value: string) => /^[A-Za-z_$][\w$]*$/.test(value) ? value : null), 'VAR_NAME');
+                this.appendValueInput('VALUE').setCheck(['String', 'Uint8Array', 'Number', 'BigInt']).appendField('to');
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#c96a1a');
+                this.setTooltip('Update an existing variable in this script.');
+            },
+        };
+    }
+
+    const valueBlocks: Array<{ type: string; label: string; inputs: Array<[string, string, string | string[]]>; output: string; colour: string }> = [
+        { type: BLOCK_TYPES.TO_BIGINT, label: 'BigInt', inputs: [['VALUE', 'value', ['String', 'Number', 'BigInt']]], output: 'BigInt', colour: '#4772ad' },
+        { type: BLOCK_TYPES.BIGINT_AS_UINT_N, label: 'BigInt.asUintN', inputs: [['BITS', 'bits', 'Number'], ['VALUE', 'value', 'BigInt']], output: 'BigInt', colour: '#4772ad' },
+        { type: BLOCK_TYPES.NUMBER_TO_STRING, label: 'toString', inputs: [['VALUE', 'value', ['Number', 'BigInt']], ['RADIX', 'radix', 'Number']], output: 'String', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_UPPERCASE, label: 'toUpperCase', inputs: [['TEXT', 'text', 'String']], output: 'String', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_LOWERCASE, label: 'toLowerCase', inputs: [['TEXT', 'text', 'String']], output: 'String', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_PAD_START, label: 'padStart', inputs: [['TEXT', 'text', 'String'], ['LENGTH', 'length', 'Number'], ['PAD', 'fill', 'String']], output: 'String', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_PAD_END, label: 'padEnd', inputs: [['TEXT', 'text', 'String'], ['LENGTH', 'length', 'Number'], ['PAD', 'fill', 'String']], output: 'String', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_LENGTH, label: 'text length', inputs: [['TEXT', 'text', 'String']], output: 'Number', colour: '#d7c768' },
+        { type: BLOCK_TYPES.TEXT_CHAR_CODE, label: 'charCodeAt', inputs: [['TEXT', 'text', 'String'], ['INDEX', 'index', 'Number']], output: 'Number', colour: '#d7c768' },
+    ];
+    for (const definition of valueBlocks) {
+        if (blockly.Blocks[definition.type]) continue;
+        blockly.Blocks[definition.type] = {
+            init() {
+                this.appendDummyInput().appendField(definition.label);
+                for (const [name, label, check] of definition.inputs) this.appendValueInput(name).setCheck(check).appendField(label);
+                this.setOutput(true, definition.output);
+                this.setInputsInline(true);
+                this.setColour(definition.colour);
+                this.setTooltip(definition.label);
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.NUMBER_VALUE]) {
+        blockly.Blocks[BLOCK_TYPES.NUMBER_VALUE] = {
+            init() {
+                this.appendDummyInput().appendField('number').appendField(new blockly.FieldNumber(0), 'VALUE');
+                this.setOutput(true, 'Number');
+                this.setColour('#4772ad');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.BIGINT_VALUE]) {
+        blockly.Blocks[BLOCK_TYPES.BIGINT_VALUE] = {
+            init() {
+                this.appendDummyInput().appendField('BigInt literal')
+                    .appendField(new blockly.FieldTextInput('0', (value: string) => {
+                        const trimmed = value.trim();
+                        return /^(?:-?\d+|0[xX][\da-fA-F]+|0[bB][01]+|0[oO][0-7]+)n?$/.test(trimmed) ? trimmed : null;
+                    }), 'VALUE');
+                this.setOutput(true, 'BigInt');
+                this.setColour('#4772ad');
+                this.setTooltip('Exact integer in decimal, hexadecimal, binary, or octal, with an optional n suffix.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.BIGINT_OPERATION]) {
+        blockly.Blocks[BLOCK_TYPES.BIGINT_OPERATION] = {
+            init() {
+                this.appendValueInput('LEFT').setCheck('BigInt').appendField('BigInt');
+                this.appendValueInput('RIGHT').setCheck('BigInt')
+                    .appendField(new blockly.FieldDropdown([['XOR', '^'], ['AND', '&'], ['OR', '|'], ['multiply', '*'], ['add', '+'], ['subtract', '-']]), 'OP');
+                this.setOutput(true, 'BigInt');
+                this.setInputsInline(true);
+                this.setColour('#4772ad');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.SIGN_BYTES]) {
+        blockly.Blocks[BLOCK_TYPES.SIGN_BYTES] = {
+            init() {
+                this.appendDummyInput()
+                    .appendField('sign bytes using')
+                    .appendField(new blockly.FieldDropdown([['HMAC-SHA1', 'HMAC-SHA1']]), 'ALGORITHM');
+                this.appendValueInput('BYTES').setCheck(['String', 'Uint8Array']).appendField('data');
+                this.appendValueInput('KEY_HEX').setCheck('String').appendField('key hex');
+                this.setOutput(true, 'String');
+                this.setInputsInline(false);
+                this.setColour('#168978');
+                this.setTooltip('Sign hexadecimal text or a byte array and return the signature as hexadecimal text.');
+                this.setHelpUrl('');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.SHA1_PREFIX]) {
+        blockly.Blocks[BLOCK_TYPES.SHA1_PREFIX] = {
+            init() {
+                this.appendDummyInput().appendField('SHA-1 prefix + data');
+                this.appendValueInput('PREFIX').setCheck(['String', 'Uint8Array']).appendField('prefix');
+                this.appendValueInput('BYTES').setCheck(['String', 'Uint8Array']).appendField('data');
+                this.setOutput(true, 'String');
+                this.setInputsInline(false);
+                this.setColour('#168978');
+                this.setTooltip('Hash prefix bytes followed by data bytes and return a hexadecimal SHA-1 digest. Text inputs must be hexadecimal.');
+                this.setHelpUrl('');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.HEX_TO_BYTES]) {
+        blockly.Blocks[BLOCK_TYPES.HEX_TO_BYTES] = {
+            init() {
+                this.appendValueInput('HEX').setCheck('String').appendField('hex to bytes');
+                this.setOutput(true, 'Uint8Array');
+                this.setColour('#168978');
+                this.setTooltip('Convert hexadecimal text into a Uint8Array.');
+                this.setHelpUrl('');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.TEXT_HASH_48]) {
+        blockly.Blocks[BLOCK_TYPES.TEXT_HASH_48] = {
+            init() {
+                this.appendValueInput('TEXT').setCheck('String').appendField('Text hash (48-bit)');
+                this.setOutput(true, 'String');
+                this.setColour('#3da882');
+                this.setTooltip('Hash text as UTF-16 code units and return 12 uppercase hexadecimal digits.');
+                this.setHelpUrl('');
             },
         };
     }
@@ -2177,14 +2405,16 @@ export const registerGenerators = (Blockly: any) => {
         return `await createFile(${path}, ${name}, [${lines.join(', ')}]);\n`;
     });
 
-    register(BLOCK_TYPES.CREATE_HEX_FILE, (block: any) => {
+    const generateHexFile = (block: any, dynamic: boolean) => {
         const path =
             jsGenerator.valueToCode(block, 'PATH', jsGenerator.ORDER_ATOMIC) ||
             '""';
         const name =
             jsGenerator.valueToCode(block, 'NAME', jsGenerator.ORDER_ATOMIC) ||
             '""';
-        const bufferSize = Number(block.getFieldValue('BUFFER_SIZE') ?? 65536);
+        const bufferSize = dynamic
+            ? jsGenerator.valueToCode(block, 'SIZE', jsGenerator.ORDER_NONE) || '0'
+            : Number(block.getFieldValue('BUFFER_SIZE') ?? 65536);
 
         const sections: string[] = [];
         let sectionBlock = block.getInputTargetBlock('SECTIONS');
@@ -2203,6 +2433,12 @@ export const registerGenerators = (Blockly: any) => {
         }
 
         return `await createHexFile(${path}, ${name}, ${bufferSize}, [${sections.join(', ')}]);\n`;
+    };
+    register(BLOCK_TYPES.CREATE_HEX_FILE, (block: any) => generateHexFile(block, false));
+    register(BLOCK_TYPES.CREATE_HEX_FILE_DYNAMIC, (block: any) => generateHexFile(block, true));
+    register(BLOCK_TYPES.HEX_BYTE_LENGTH, (block: any) => {
+        const hex = jsGenerator.valueToCode(block, 'HEX', jsGenerator.ORDER_NONE) || '""';
+        return [`((hex) => { if (typeof hex !== "string" || !/^(?:[a-f\\d]{2})*$/i.test(hex)) throw new Error("Invalid hexadecimal data"); return hex.length / 2; })(${hex})`, jsGenerator.ORDER_FUNCTION_CALL];
     });
 
     register(BLOCK_TYPES.HEX_SECTION, () => {
@@ -2468,6 +2704,68 @@ export const registerGenerators = (Blockly: any) => {
     register(BLOCK_TYPES.GET_CONFIG_VALUE, (block: any) => {
         const key = block.getFieldValue('CONFIG_KEY') ?? '';
         return [`getConfigValue(${JSON.stringify(key)})`, jsGenerator.ORDER_FUNCTION_CALL];
+    });
+
+    const hexToBytesExpression = (value: string) =>
+        `((hex) => { if (typeof hex !== "string" || !/^(?:[a-f\\d]{2})*$/i.test(hex)) throw new Error("Invalid hexadecimal data"); return Uint8Array.from(hex.match(/../g) || [], (byte) => parseInt(byte, 16)); })(${value})`;
+
+    register(BLOCK_TYPES.HEX_TO_BYTES, (block: any) => {
+        const hex = jsGenerator.valueToCode(block, 'HEX', jsGenerator.ORDER_NONE) || '""';
+        return [hexToBytesExpression(hex), jsGenerator.ORDER_FUNCTION_CALL];
+    });
+
+    register(BLOCK_TYPES.SIGN_BYTES, (block: any) => {
+        const bytes = jsGenerator.valueToCode(block, 'BYTES', jsGenerator.ORDER_NONE) || '""';
+        const key = jsGenerator.valueToCode(block, 'KEY_HEX', jsGenerator.ORDER_NONE) || '""';
+        const algorithm = JSON.stringify(block.getFieldValue('ALGORITHM') ?? 'HMAC-SHA1');
+        const normalizedBytes = `((value) => typeof value === "string" ? ${hexToBytesExpression('value')} : value)(${bytes})`;
+        return [`(await signBytes(${normalizedBytes}, { algorithm: ${algorithm}, keyHex: ${key} }))`, jsGenerator.ORDER_ATOMIC];
+    });
+
+    register(BLOCK_TYPES.SHA1_PREFIX, (block: any) => {
+        const prefix = jsGenerator.valueToCode(block, 'PREFIX', jsGenerator.ORDER_NONE) || '""';
+        const bytes = jsGenerator.valueToCode(block, 'BYTES', jsGenerator.ORDER_NONE) || '""';
+        return [`(await (async (prefix, data) => { const toBytes = (value) => typeof value === "string" ? ${hexToBytesExpression('value')} : value; prefix = toBytes(prefix); data = toBytes(data); if (!(prefix instanceof Uint8Array) || !(data instanceof Uint8Array)) throw new TypeError("SHA-1 inputs must be hex text or Uint8Array"); if (!globalThis.crypto?.subtle) throw new Error("SHA-1 requires Web Crypto in the script runtime"); const combined = new Uint8Array(prefix.length + data.length); combined.set(prefix); combined.set(data, prefix.length); const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-1", combined)); return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""); })(${prefix}, ${bytes}))`, jsGenerator.ORDER_ATOMIC];
+    });
+
+    const expressionInput = (block: any, name: string, fallback: string) =>
+        jsGenerator.valueToCode(block, name, jsGenerator.ORDER_NONE) || fallback;
+
+    register(BLOCK_TYPES.NUMBER_VALUE, (block: any) => [String(Number(block.getFieldValue('VALUE'))), jsGenerator.ORDER_ATOMIC]);
+    register(BLOCK_TYPES.BIGINT_VALUE, (block: any) => {
+        const value = String(block.getFieldValue('VALUE') ?? '0').replace(/n$/, '');
+        return [`BigInt(${JSON.stringify(value)})`, jsGenerator.ORDER_FUNCTION_CALL];
+    });
+    register(BLOCK_TYPES.TO_BIGINT, (block: any) => [`BigInt(${expressionInput(block, 'VALUE', '"0"')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.BIGINT_AS_UINT_N, (block: any) => [`BigInt.asUintN(${expressionInput(block, 'BITS', '64')}, ${expressionInput(block, 'VALUE', '0n')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.BIGINT_OPERATION, (block: any) => {
+        const operator = block.getFieldValue('OP');
+        if (!['^', '&', '|', '*', '+', '-'].includes(operator)) throw new Error('Invalid BigInt operation');
+        return [`(${expressionInput(block, 'LEFT', '0n')} ${operator} ${expressionInput(block, 'RIGHT', '0n')})`, jsGenerator.ORDER_ATOMIC];
+    });
+    register(BLOCK_TYPES.NUMBER_TO_STRING, (block: any) => [`(${expressionInput(block, 'VALUE', '0')}).toString(${expressionInput(block, 'RADIX', '10')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_UPPERCASE, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).toUpperCase()`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_LOWERCASE, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).toLowerCase()`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_PAD_START, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).padStart(${expressionInput(block, 'LENGTH', '0')}, ${expressionInput(block, 'PAD', '" "')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_PAD_END, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).padEnd(${expressionInput(block, 'LENGTH', '0')}, ${expressionInput(block, 'PAD', '" "')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_LENGTH, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).length`, jsGenerator.ORDER_MEMBER]);
+    register(BLOCK_TYPES.TEXT_CHAR_CODE, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).charCodeAt(${expressionInput(block, 'INDEX', '0')})`, jsGenerator.ORDER_FUNCTION_CALL]);
+    register(BLOCK_TYPES.TEXT_IF_EQUAL, (block: any) => [`(${expressionInput(block, 'LEFT', '""')} === ${expressionInput(block, 'RIGHT', '""')} ? ${expressionInput(block, 'THEN', '""')} : ${expressionInput(block, 'ELSE', '""')})`, jsGenerator.ORDER_ATOMIC]);
+    register(BLOCK_TYPES.ASSERT_TEXT_LENGTH, (block: any) => {
+        const text = expressionInput(block, 'TEXT', '""');
+        const min = Number(block.getFieldValue('MIN'));
+        const max = Number(block.getFieldValue('MAX'));
+        return `((text) => { if (typeof text !== "string" || text.length < ${min} || text.length > ${max}) throw new Error("Text length must be between ${min} and ${max} UTF-16 code units"); })(${text});\n`;
+    });
+    register(BLOCK_TYPES.FOR_INDEX, (block: any) => {
+        const name = block.getFieldValue('VAR_NAME') || 'INDEX';
+        return `for (let ${name} = 0; ${name} < ${expressionInput(block, 'END', '0')}; ${name}++) {\n${jsGenerator.statementToCode(block, 'DO')}}\n`;
+    });
+    register(BLOCK_TYPES.ASSIGN_VARIABLE, (block: any) => `${block.getFieldValue('VAR_NAME') || 'MY_VAR'} = ${expressionInput(block, 'VALUE', '""')};\n`);
+
+    register(BLOCK_TYPES.TEXT_HASH_48, (block: any) => {
+        const text = jsGenerator.valueToCode(block, 'TEXT', jsGenerator.ORDER_NONE) || '""';
+        return [`((text) => { let hash = 1469598103934665603n; for (let index = 0; index < text.length; index++) { hash ^= BigInt(text.charCodeAt(index)); hash = BigInt.asUintN(64, hash * 1099511628211n); } return (hash & 0xffffffffffffn).toString(16).toUpperCase().padStart(12, "0"); })(${text})`, jsGenerator.ORDER_FUNCTION_CALL];
     });
 
     register(BLOCK_TYPES.UTF16LE, (block: any) => {

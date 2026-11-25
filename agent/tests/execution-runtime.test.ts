@@ -19,6 +19,22 @@ afterEach(async () => {
 async function temporary() { const root = await mkdtemp(join(tmpdir(), 'lifecycle-test-')); roots.push(root); return root; }
 const logger = { info() {}, error() {}, warn() {}, debug() {} } as unknown as AgentLogger;
 
+test('signBytes signs hex or byte data with HMAC-SHA1 and rejects malformed inputs', async () => {
+  const { signBytes, hexToBytes } = createFileRuntime('/unused', 'https://controller.test');
+  const options = { algorithm: 'HMAC-SHA1', keyHex: '0b'.repeat(20) };
+  const data = Buffer.from('Hi There');
+  const expected = 'b617318655057264e28bc0b6fb378c8ef146be00';
+  expect(await signBytes(data.toString('hex'), options)).toBe(expected);
+  expect(await signBytes(data, options)).toBe(expected);
+  expect(await signBytes(hexToBytes(data.toString('hex')), options)).toBe(expected);
+  expect(hexToBytes('')).toEqual(new Uint8Array());
+  expect(() => hexToBytes('abc')).toThrow('Invalid hexadecimal data');
+  expect(() => hexToBytes('zz')).toThrow('Invalid hexadecimal data');
+  await expect(signBytes('abc', options)).rejects.toThrow('Invalid hexadecimal signing data');
+  await expect(signBytes('', { ...options, keyHex: '0x00' })).rejects.toThrow('Invalid hexadecimal signing key');
+  await expect(signBytes('', { ...options, algorithm: 'HMAC-SHA256' })).rejects.toThrow('Unsupported signing algorithm');
+});
+
 test('download rejection identifies mismatched origins without exposing URL secrets', async () => {
   const controller = 'http://controller.invalid:3000';
   let message = '';
@@ -254,6 +270,9 @@ test('saved install script reads each command configuration snapshot in a creden
     await createFile(installPath, 'config.json', [JSON.stringify({
       port: getConfigValue('port'), enabled: getConfigValue('enabled'), nested: getConfigValue('nested')
     })]);
+    let data = hexToBytes('4869205468657265');
+    let signature = await signBytes(data, { algorithm: 'HMAC-SHA1', keyHex: '${'0b'.repeat(20)}' });
+    await createFile(installPath, 'signature.txt', [signature]);
   `;
   const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
   const instance = join(root, 'instances', namespace, '7', '1');
@@ -267,6 +286,7 @@ test('saved install script reads each command configuration snapshot in a creden
       expect(reports[index]).toMatchObject({ isInstalled: true, installStatus: 'idle' });
       expect(await Bun.file(join(instance, 'server.txt')).text()).toBe('installed');
       expect(await Bun.file(join(instance, 'config.json')).json()).toEqual(snapshot);
+      expect(await Bun.file(join(instance, 'signature.txt')).text()).toBe('b617318655057264e28bc0b6fb378c8ef146be00');
     }
   } finally { await runner.close(); controller.stop(true); }
 });

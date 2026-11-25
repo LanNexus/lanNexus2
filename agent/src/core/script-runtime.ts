@@ -4,6 +4,7 @@ import { resolve, relative, isAbsolute, dirname, join } from 'node:path';
 import { createInflateRaw } from 'node:zlib';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createHmac } from 'node:crypto';
 
 export const MAX_DOWNLOAD = 15 * 1024 * 1024 * 1024;
 export const MAX_EXPANDED = 30 * 1024 * 1024 * 1024;
@@ -404,6 +405,18 @@ export function createFileRuntime(root: string, controller: string, userProfile?
     },
     toUtf16LE: (text: string) => Buffer.from(text, 'utf16le').toString('hex'),
     toANSI: (text: string) => Buffer.from(text, 'latin1').toString('hex'),
+    hexToBytes: (hex: string): Uint8Array => {
+      if (typeof hex !== 'string' || !/^(?:[a-f\d]{2})*$/i.test(hex)) throw new Error('Invalid hexadecimal data');
+      return Uint8Array.from(Buffer.from(hex, 'hex'));
+    },
+    signBytes: async (bytes: string | Uint8Array, options: { algorithm: string; keyHex: string }) => {
+      if (options?.algorithm !== 'HMAC-SHA1') throw new Error('Unsupported signing algorithm');
+      if (typeof options.keyHex !== 'string' || !/^(?:[a-f\d]{2})*$/i.test(options.keyHex)) throw new Error('Invalid hexadecimal signing key');
+      if (typeof bytes === 'string' && !/^(?:[a-f\d]{2})*$/i.test(bytes)) throw new Error('Invalid hexadecimal signing data');
+      if (typeof bytes !== 'string' && !(bytes instanceof Uint8Array)) throw new Error('Invalid signing data');
+      return createHmac('sha1', Buffer.from(options.keyHex, 'hex'))
+        .update(typeof bytes === 'string' ? Buffer.from(bytes, 'hex') : bytes).digest('hex');
+    },
     createHexFile: async (p: string, n: string, size: number, sections: {address: string; data: string}[]) => {
       if (!Number.isInteger(size) || size < 0 || size > 16 * 1024 * 1024) throw new Error('Invalid hex buffer size');
       const buffer = Buffer.alloc(size);

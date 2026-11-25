@@ -80,6 +80,8 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
                     "kind": "block",
                     "type": "create_hex_file"
                 },
+                { "kind": "block", "type": "create_hex_file_dynamic" },
+                { "kind": "block", "type": "hex_byte_length" },
                 {
                     "kind": "block",
                     "type": "hex_section"
@@ -93,6 +95,12 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
                     "type": "ansi_encode"
                 }
             ]
+        },
+        {
+            "kind": "category",
+            "name": "Signing",
+            "colour": "#168978",
+            "contents": [{ "kind": "block", "type": "sha1_prefix" }, { "kind": "block", "type": "hex_to_bytes" }]
         },
         {
             "kind": "category",
@@ -170,6 +178,35 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
         },
         {
             "kind": "category",
+            "name": "Math",
+            "colour": "#4772ad",
+            "contents": [
+                { "kind": "block", "type": "number_value" },
+                { "kind": "block", "type": "bigint_value" },
+                { "kind": "block", "type": "to_bigint" },
+                { "kind": "block", "type": "bigint_as_uint_n" },
+                { "kind": "block", "type": "bigint_operation" },
+                { "kind": "block", "type": "number_to_string" }
+            ]
+        },
+        {
+            "kind": "category",
+            "name": "Control",
+            "colour": "#7d6aaf",
+            "contents": [{ "kind": "block", "type": "for_index" }, { "kind": "block", "type": "assert_text_length" }]
+        },
+        {
+            "kind": "category",
+            "name": "Custom Vars",
+            "colour": "#c96a1a",
+            "contents": [
+                { "kind": "block", "type": "set_variable" },
+                { "kind": "block", "type": "assign_variable" },
+                { "kind": "block", "type": "get_variable" }
+            ]
+        },
+        {
+            "kind": "category",
             "name": "Text",
             "colour": "#d7c768",
             "contents": [
@@ -180,7 +217,14 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
                 {
                     "kind": "block",
                     "type": "text_compose"
-                }
+                },
+                { "kind": "block", "type": "text_length_value" },
+                { "kind": "block", "type": "text_if_equal" },
+                { "kind": "block", "type": "text_char_code" },
+                { "kind": "block", "type": "text_uppercase" },
+                { "kind": "block", "type": "text_lowercase" },
+                { "kind": "block", "type": "text_pad_start" },
+                { "kind": "block", "type": "text_pad_end" }
             ]
         }
     ]
@@ -284,10 +328,18 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             colour: "#6c5292",
             contents: [
                 { kind: "block", type: "create_hex_file" },
+                { kind: "block", type: "create_hex_file_dynamic" },
+                { kind: "block", type: "hex_byte_length" },
                 { kind: "block", type: "hex_section" },
                 { kind: "block", type: "utf16le_encode" },
                 { kind: "block", type: "ansi_encode" }
             ]
+        },
+        {
+            kind: "category",
+            name: "Signing",
+            colour: "#168978",
+            contents: [{ kind: "block", type: "sha1_prefix" }, { kind: "block", type: "hex_to_bytes" }]
         },
         {
             kind: "category",
@@ -317,10 +369,30 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
         },
         {
             kind: "category",
+            name: "Math",
+            colour: "#4772ad",
+            contents: [
+                { kind: "block", type: "number_value" },
+                { kind: "block", type: "bigint_value" },
+                { kind: "block", type: "to_bigint" },
+                { kind: "block", type: "bigint_as_uint_n" },
+                { kind: "block", type: "bigint_operation" },
+                { kind: "block", type: "number_to_string" },
+            ]
+        },
+        {
+            kind: "category",
+            name: "Control",
+            colour: "#7d6aaf",
+            contents: [{ kind: "block", type: "for_index" }, { kind: "block", type: "assert_text_length" }]
+        },
+        {
+            kind: "category",
             name: "Custom Vars",
             colour: "#c96a1a",
             contents: [
                 { kind: "block", type: "set_variable" },
+                { kind: "block", type: "assign_variable" },
                 { kind: "block", type: "get_variable" }
             ]
         },
@@ -330,7 +402,14 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             colour: "#d7c768",
             contents: [
                 // { kind: "block", type: "text_literal" },
-                { kind: "block", type: "text_compose" }
+                { kind: "block", type: "text_compose" },
+                { kind: "block", type: "text_length_value" },
+                { kind: "block", type: "text_if_equal" },
+                { kind: "block", type: "text_char_code" },
+                { kind: "block", type: "text_uppercase" },
+                { kind: "block", type: "text_lowercase" },
+                { kind: "block", type: "text_pad_start" },
+                { kind: "block", type: "text_pad_end" }
             ]
         },
     ];

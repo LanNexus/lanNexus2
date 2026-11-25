@@ -22,6 +22,7 @@ import { agentsRouter } from './modules/agents/agents.routes';
 import { reposRouter } from './modules/repos/repos.routes';
 import { queryRouter } from './modules/query/query.routes';
 import { serversRouter } from './modules/servers/servers.routes';
+import { handleBlocklyMcp } from '@/modules/mcp/blockly-mcp';
 import { authenticate } from '@/middleware/auth';
 import { authorize } from '@/shared/permissions/authorize';
 import { role, ROLES } from '@/shared/permissions';
@@ -122,6 +123,7 @@ export function createApp() {
   }));
 
   // Routes
+  app.all(`${env.API_PREFIX}/mcp/blockly`, handleBlocklyMcp);
   app.use(env.API_PREFIX, authRouter);
   app.use(env.API_PREFIX, desktopAuthRouter);
   app.use(`${env.API_PREFIX}/games`, keysRouter);

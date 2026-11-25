@@ -1,7 +1,7 @@
 import * as Blockly from 'blockly';
 import { javascriptGenerator } from 'blockly/javascript';
 import { BLOCK_TYPES, registerBlocks, registerGenerators } from './blocks.js';
-import { toolboxConfig } from './toolboxes.js';
+import { createToolboxConfig, toolboxConfig } from './toolboxes.js';
 import { getServerToolboxContext, setWorkspaceServerContext } from './server-context';
 
 declare global {
@@ -795,6 +795,7 @@ export const generateJSON = (
 export const loadFromJSON = (
     workspace: Blockly.Workspace | null = activeWorkspace,
     jsonString: string | null,
+    throwOnError = false,
 ) => {
     if (!workspace || !jsonString) {
         return false;
@@ -824,12 +825,80 @@ export const loadFromJSON = (
         if (workspace instanceof Blockly.WorkspaceSvg) scheduleAutoCenter(workspace);
         return true;
     } catch (error) {
+        if (throwOnError) throw error;
         console.error('Error loading Blockly JSON:', error);
         workspace.clear();
         ensureDefaultChain(workspace);
         return false;
     }
 };
+
+export function generateHeadlessCode(
+    state: Record<string, unknown>,
+    context: { serverConfigs?: { name: string; url: string }[]; serverConfigFields?: { key: string }[] } = {},
+): string {
+    ensureRegistered(Blockly);
+    const workspace = new Blockly.Workspace();
+    Blockly.Events.disable();
+    try {
+        setWorkspaceServerContext(workspace, context);
+        if (!loadFromJSON(workspace, JSON.stringify(state), true)) throw new Error('Invalid Blockly workspace');
+        return generateCode(workspace);
+    } finally {
+        workspace.dispose();
+        Blockly.Events.enable();
+    }
+}
+
+export function getHeadlessBlockCatalog(editorType: 'game' | 'server') {
+    ensureRegistered(Blockly);
+    const workspace = new Blockly.Workspace();
+    Blockly.Events.disable();
+    try {
+        const toolbox = createToolboxConfig({ editorType }) as Blockly.utils.toolbox.ToolboxInfo;
+        const categories = [
+            { kind: 'category' as const, name: 'Workspace', contents: [
+                { kind: 'block' as const, type: 'start_block' },
+                { kind: 'block' as const, type: 'text_literal' },
+            ] },
+            ...toolbox.contents,
+        ];
+        return categories.flatMap((item) => {
+            if (!('contents' in item) || !Array.isArray(item.contents) || !('name' in item)) return [];
+            return item.contents.flatMap((entry) => {
+                if (!('type' in entry) || typeof entry.type !== 'string') return [];
+                const block = workspace.newBlock(entry.type);
+                const definition = {
+                    category: item.name,
+                    type: entry.type,
+                    hasOutput: Boolean(block.outputConnection),
+                    hasPrevious: Boolean(block.previousConnection),
+                    hasNext: Boolean(block.nextConnection),
+                    output: block.outputConnection?.getCheck() ?? null,
+                    previous: block.previousConnection?.getCheck() ?? null,
+                    next: block.nextConnection?.getCheck() ?? null,
+                    inputs: block.inputList.map((input) => ({
+                        name: input.name,
+                        kind: input.type === Blockly.inputs.inputTypes.VALUE ? 'value'
+                            : input.type === Blockly.inputs.inputTypes.STATEMENT ? 'statement' : 'dummy',
+                        accepts: input.connection?.getCheck() ?? null,
+                        fields: input.fieldRow.filter((field) => field.name).map((field) => ({
+                            name: field.name,
+                            value: field.getValue(),
+                            options: field instanceof Blockly.FieldDropdown ? field.getOptions(false) : undefined,
+                        })),
+                    })),
+                    defaultState: Blockly.serialization.blocks.save(block),
+                };
+                block.dispose();
+                return [definition];
+            });
+        });
+    } finally {
+        workspace.dispose();
+        Blockly.Events.enable();
+    }
+}
 
 export const resizeWorkspace = (
     workspace: Blockly.WorkspaceSvg | null = activeWorkspace,
