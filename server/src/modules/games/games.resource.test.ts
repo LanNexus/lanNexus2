@@ -19,25 +19,32 @@ function game(type: string, archive: string | null): Game {
 }
 
 describe('archive game serialization', () => {
-  it.each(['custom', 'archive', 'Other'])('serializes stored %s as exact Custom without changing the archive, scripts, or source', (type) => {
+  it.each(['FPS', 'custom', 'archive', 'Other', 'Legacy Arena'])('serializes stored %s as exact Custom without changing the archive, scripts, or source', (type) => {
     const source = game(type, '  /uploads/games/archives/fixture.zip  ');
     const original = structuredClone(source);
     Object.freeze(source);
 
     const serialized = GameResource.make(source);
 
-    expect(serialized).toEqual({ ...original, type: 'Custom' });
+    expect(serialized).toEqual({ ...original, type: 'Custom', storedType: type });
     expect(serialized.archive).toBe(original.archive);
     expect(serialized).not.toHaveProperty('archives');
     expect(source).toEqual(original);
   });
 
-  for (const type of ['custom', 'archive', 'Other']) {
+  for (const type of ['FPS', 'custom', 'archive', 'Other', 'Legacy Arena', '']) {
     it.each([null, '', ' \t\r\n '])(`retains stored ${type} when archive is %j`, (archive) => {
       const source = game(type, archive);
       const original = structuredClone(source);
-      expect(GameResource.make(source)).toEqual(original);
+      expect(GameResource.make(source)).toEqual({ ...original, storedType: type });
       expect(source).toEqual(original);
     });
   }
+
+  it('reveals the original classification again after removing an archive', () => {
+    const source = game('FPS', '/uploads/games/archives/fixture.zip');
+    expect(GameResource.make(source)).toMatchObject({ type: 'Custom', storedType: 'FPS' });
+    source.archive = null;
+    expect(GameResource.make(source)).toMatchObject({ type: 'FPS', storedType: 'FPS', archive: null });
+  });
 });

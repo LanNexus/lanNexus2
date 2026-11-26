@@ -48,11 +48,19 @@ const GAME_TYPES = [
   { value: 'custom', label: 'custom' },
 ];
 
+// Snapshot the saved classification, just like the editable fields below.
+const initialType = props.game?.storedType ?? props.game?.type ?? '';
+const gameTypeOptions = computed(() =>
+  initialType && !GAME_TYPES.some((option) => option.value === initialType)
+    ? [...GAME_TYPES, { value: initialType, label: initialType }]
+    : GAME_TYPES,
+);
+
 // Core fields
 const form = ref({
   name: props.game?.name ?? '',
   description: props.game?.description ?? '',
-  type: props.game?.type ?? '',
+  type: initialType,
   platform: props.game?.platform ?? 'archive',
   status: props.game?.status ?? 'Draft',
   executable: props.game?.executable ?? '',
@@ -240,7 +248,7 @@ function onSubmit() {
             id="type"
             name="type"
             variant="select"
-            :options="GAME_TYPES"
+            :options="gameTypeOptions"
             required
           />
 

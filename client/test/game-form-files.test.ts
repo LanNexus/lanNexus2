@@ -48,6 +48,48 @@ test.each(['archive', 'custom'])('%s game type is selectable and stays lowercase
   expect(form({ type }).submit().type).toBe(type);
 });
 
+test.each(['FPS', 'archive', 'custom', 'Legacy Arena'])('unchanged archive edits preserve stored classification %s rather than compatibility Custom', (storedType) => {
+  const archive = '/uploads/games/archives/game.zip';
+  const editor = form({ name: 'Before', type: 'Custom', storedType, archive });
+  expect(editor.state.form.value.type).toBe(storedType);
+  expect(editor.state.gameTypeOptions.value.filter(({ value }: { value: string }) => value === storedType))
+    .toEqual([{ value: storedType, label: storedType }]);
+  editor.state.form.value.name = 'After';
+  const payload = editor.submit();
+  expect(payload).toMatchObject({ name: 'After', type: storedType, archive });
+  expect(payload).not.toHaveProperty('storedType');
+});
+
+test('an explicit type change overrides storedType without changing archive or platform', () => {
+  const archive = '/uploads/games/archives/game.zip';
+  const editor = form({ type: 'Custom', storedType: 'Legacy Arena', archive, platform: 'steam' });
+  editor.state.form.value.type = 'RPG';
+  expect(editor.submit()).toMatchObject({ type: 'RPG', archive, platform: 'steam' });
+  expect(editor.submit()).not.toHaveProperty('storedType');
+});
+
+test.each(['FPS', 'custom', 'Custom', 'Legacy Arena'])('legacy responses without storedType fall back to %s without guessing from the archive', (type) => {
+  const editor = form({ type, archive: '/uploads/games/archives/game.zip' });
+  expect(editor.state.gameTypeOptions.value).toContainEqual({ value: type, label: type });
+  expect(editor.submit().type).toBe(type);
+  editor.state.removeArchive();
+  expect(editor.submit()).toMatchObject({ type, archive: null });
+});
+
+test('removing the archive preserves stored classification, and subsequent script-only edits retain it', () => {
+  const editor = form({ type: 'Custom', storedType: 'FPS', archive: '/uploads/games/archives/game.zip' });
+  editor.state.removeArchive();
+  expect(editor.submit()).toMatchObject({ type: 'FPS', archive: null });
+  const reopened = form({ type: 'FPS', storedType: 'FPS', archive: null });
+  reopened.state.scripts.value.play = 'await run(executable);';
+  expect(reopened.submit()).toMatchObject({ type: 'FPS', play: 'await run(executable);' });
+  expect(reopened.submit()).not.toHaveProperty('archive');
+});
+
+test('an explicitly empty stored classification is not replaced by compatibility type', () => {
+  expect(form({ type: 'Custom', storedType: '' }).submit().type).toBe('');
+});
+
 test('new and legacy games default Platform to archive without changing Type', () => {
   for (const game of [undefined, { type: 'custom' }, { type: 'FPS', steamAppId: '730' }]) {
     const editor = form(game);

@@ -94,7 +94,7 @@ if (process.env.GAME_ARCHIVE_RESOURCE_TEST_CHILD !== '1') {
     }
     expect(listed.map((item) => item.id).sort()).toEqual(rows.map((row) => row.id).sort());
     for (const item of listed) {
-      expect(item).toMatchObject({ type: 'Custom', archive, gamedigType: 'valve', play: 'await run(executable);' });
+      expect(item).toMatchObject({ type: 'Custom', storedType: rows.find((row) => row.id === item.id)!.type, archive, gamedigType: 'valve', play: 'await run(executable);' });
       expect(item).not.toHaveProperty('archives');
     }
     const stored = db.select().from(games).all();

@@ -1177,6 +1177,10 @@ This is metadata only and does not change installation or launch behavior.
 For ClientV2 compatibility, `GameResource` API responses serialize `type` as exactly
 `"Custom"` when `archive` is nonblank. The stored `type` and singular `archive`
 field remain unchanged; script-only games preserve their stored type.
+The additive, response-only `storedType` field exposes the actual stored
+classification in API responses and game WebSocket payloads. The web editor
+uses `storedType` (falling back to `type`) and submits the existing `type` input;
+the compatibility `type: "Custom"` behavior is unchanged.
 `gamedigType` is unrelated and remains unchanged.
 
 ### Game file visibility and removal

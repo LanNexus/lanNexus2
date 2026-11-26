@@ -23,6 +23,7 @@ export interface SerializedGame {
   imageCard: string | null;
   heroImage: string | null;
   type: string;
+  storedType: string;
   platform: 'steam' | 'archive';
   status: string;
   needsKey: boolean;

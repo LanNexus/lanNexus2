@@ -118,6 +118,32 @@ test('updated games refresh list membership and update the open detail immediate
   expect(store.meta.total).toBe(0);
 });
 
+test('HTTP and live updates retain storedType separately from archive compatibility type', async () => {
+  const store = useGamesStore();
+  const archived: Game = {
+    ...game('one'), type: 'Custom', storedType: 'FPS', archive: '/uploads/games/archives/game.zip',
+  };
+  respond = (config) => config.url === '/games/one' ? archived : page([archived]);
+  await store.fetchGames();
+  await store.fetchGame('one');
+  expect(store.current).toMatchObject({ type: 'Custom', storedType: 'FPS' });
+  expect(store.games[0]).toMatchObject({ type: 'Custom', storedType: 'FPS' });
+
+  const changed: Game = { ...archived, storedType: 'Legacy Arena' };
+  respond = () => page([changed]);
+  TestSocket.latest.sendEvent('game:updated', changed);
+  expect(store.current).toMatchObject({ type: 'Custom', storedType: 'Legacy Arena' });
+  await settle();
+  expect(store.games[0]).toMatchObject({ type: 'Custom', storedType: 'Legacy Arena' });
+
+  const removed: Game = { ...changed, type: 'Legacy Arena', archive: null };
+  respond = () => page([removed]);
+  TestSocket.latest.sendEvent('game:updated', removed);
+  expect(store.current).toMatchObject({ type: 'Legacy Arena', storedType: 'Legacy Arena', archive: null });
+  await settle();
+  expect(store.games[0]).toEqual(removed);
+});
+
 test('deletion clears the detail and moves an emptied last page back', async () => {
   const store = useGamesStore();
   respond = (config) => config.url === '/games/three' ? game('three') : page([game('three')], 3, 2, 2);

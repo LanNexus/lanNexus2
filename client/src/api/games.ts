@@ -17,6 +17,8 @@ export interface Game {
   imageCard: string | null;
   heroImage: string | null;
   type: string;
+  /** Response-only classification before compatibility serialization of type. */
+  storedType?: string;
   platform: GamePlatform;
   status: string;
   needsKey: boolean;
