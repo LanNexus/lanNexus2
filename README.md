@@ -452,6 +452,45 @@ Docker multicast does not cross the default bridge network. Run the app with
 responder logs a warning when it selects a container bridge interface. On
 macOS, `mDNSResponder` may already own UDP `5353` and prevent binding.
 
+## Blockly MCP
+
+The main API optionally provides a Streamable HTTP MCP endpoint at
+`/api/v1/mcp/blockly` (or under the configured `API_PREFIX`). It is disabled
+unless `MCP_BLOCKLY_TOKEN` is configured in `server/.env`. Use a unique,
+cryptographically random token of at least 32 characters and restart the API.
+Requests use `Authorization: Bearer <token>`; browser-origin requests are denied.
+There is no OAuth login, per-user identity, or per-tool authorization.
+
+The token grants authority to modify saved game-client and dedicated-server
+scripts. Those scripts can run with the permissions of the desktop user or agent
+account. Keep the token secret, approve tool calls carefully, rotate it by
+changing the environment value and restarting, and restrict access at the
+firewall. For remote use, terminate HTTPS at a trusted reverse proxy and prevent
+direct network access to the API's unencrypted HTTP listener. The application
+does not enforce TLS itself. Do not send the token over untrusted HTTP or place it
+in a shared configuration file.
+
+The MCP tools are `list_script_targets`, `list_block_types`,
+`get_blockly_script`, and `update_blockly_script`. Read a script first and pass
+its revision when updating; a changed script or server config context causes a
+conflict. Updates generate JavaScript from the supplied Blockly workspace using
+the same generator as the web editor and save both together. Open unsaved web
+forms are not merged and may later overwrite changes; coordinate edits before
+saving. Reviewing generated code is still important, and game-client runtime
+compatibility depends on the external client.
+
+For source deployments, install both server and client dependencies before
+using Blockly MCP; the standalone build bundles the Blockly compiler. The
+editor-managed [.vscode/mcp.json](.vscode/mcp.json) reads `LANNEXUS_MCP_URL`
+and `LANNEXUS_MCP_TOKEN` from the VS Code process environment. Set the URL to
+the HTTPS endpoint and the token to the same secret before starting VS Code.
+For the Copilot harness, configure a native MCP server in Copilot's user
+configuration with `type: "http"`, your HTTPS URL, and an `Authorization`
+header referencing an environment variable; see the
+[VS Code MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+Do not commit the token. The editor-managed configuration is not the native
+Copilot configuration and may require forwarding support.
+
 ## Scripts
 
 `server/package.json`:

@@ -87,6 +87,10 @@ const envSchema = z.object({
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
   UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
+  MCP_BLOCKLY_TOKEN: z.preprocess(
+    (value) => value === '' ? undefined : value,
+    z.string().min(32).max(512).optional(),
+  ),
 
   // mDNS/DNS-SD responder. Advertises <MDNS_HOSTNAME>.<MDNS_DOMAIN> on the LAN
   // so devices can reach the app at http://<MDNS_HOSTNAME>.local:<client port>.
