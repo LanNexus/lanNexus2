@@ -29,3 +29,12 @@ export const RATE_LIMIT_REFILL_PER_SECOND = 4;
 export const RATE_LIMIT_GLOBAL_PER_SECOND = 30;
 
 export const MAX_PACKET_BYTES = 4096;
+
+// Response bounding. mDNS responses should fit one MTU; more importantly a
+// query must not be able to force an unbounded reply.
+export const MAX_ANSWERED_QUESTIONS = 4;
+export const MAX_ANSWERS = 8;
+export const MAX_RESPONSE_BYTES = 1232;
+
+// Legacy unicast (source port != 5353) is a one-shot DNS query, not mDNS.
+export const LEGACY_TTL_SECONDS = 10;

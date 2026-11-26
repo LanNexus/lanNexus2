@@ -74,16 +74,19 @@ server.listen(env.PORT, async () => {
   }
 
   if (env.MDNS_ENABLED) {
+    // Register the shutdown hook before awaiting so a close during interface
+    // selection or socket setup cannot leak the responder.
+    let mdns: Awaited<ReturnType<typeof startMdnsResponder>> | undefined;
+    server.once('close', () => {
+      void mdns?.close();
+    });
     try {
-      const mdns = await startMdnsResponder({
+      mdns = await startMdnsResponder({
         hostname: env.MDNS_HOSTNAME,
         domain: env.MDNS_DOMAIN,
         serviceName: env.MDNS_SERVICE_NAME,
         servicePort: env.MDNS_SERVICE_PORT,
         interfaceHint: env.MDNS_INTERFACE,
-      });
-      server.once('close', () => {
-        void mdns.close();
       });
     } catch (error) {
       logger.warn('mDNS responder unavailable; HTTP server is still running', {

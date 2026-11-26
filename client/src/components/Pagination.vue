@@ -13,6 +13,7 @@ const emit = defineEmits<{
   <div class="flex justify-center mt-6">
     <div class="join">
       <button
+        type="button"
         v-for="p in totalPages"
         :key="p"
         class="join-item btn btn-sm"

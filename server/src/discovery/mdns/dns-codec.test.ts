@@ -80,6 +80,7 @@ describe('dns-codec', () => {
     expect(message!.questions).toEqual([
       { name: 'lannexus.local', type: DNS_TYPES.A, class: DNS_CLASS_IN },
     ]);
+    expect(message!.answerSection).toEqual([]);
     expect(message!.answers).toEqual([]);
   });
 
@@ -101,6 +102,7 @@ describe('dns-codec', () => {
     const decoded = decodeMessage(response);
     expect(decoded).not.toBeNull();
     expect(decoded!.answers).toHaveLength(1);
+    expect(decoded!.answerSection).toHaveLength(1);
     expect(decoded!.answers[0]!.type).toBe(DNS_TYPES.A);
     expect(decoded!.answers[0]!.data).toEqual(Buffer.from([192, 168, 1, 20]));
   });

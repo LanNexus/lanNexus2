@@ -17,6 +17,7 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
   let sessionsRequest = 0;
   let statsRequest = 0;
   let loadedGameId: string | null = null;
+  let gameSessionsRequest = 0;
 
   // WebSocket subscriptions
   function refreshGameSessions(payload: unknown) {
@@ -70,14 +71,16 @@ export const usePlaySessionsStore = defineStore('playSessions', () => {
   }
 
   async function fetchGameSessions(gameId: string, active?: boolean) {
+    const request = ++gameSessionsRequest;
     loadedGameId = gameId;
     loading.value = true;
     try {
-      gameSessions.value = await sessionsApi.getGameSessions(gameId, active);
+      const result = await sessionsApi.getGameSessions(gameId, active);
+      if (request === gameSessionsRequest) gameSessions.value = result;
     } catch {
-      gameSessions.value = [];
+      if (request === gameSessionsRequest) gameSessions.value = [];
     } finally {
-      loading.value = false;
+      if (request === gameSessionsRequest) loading.value = false;
     }
   }
 

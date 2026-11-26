@@ -166,28 +166,40 @@ describe('POST /games', () => {
     expect(countAll(ctx.db)).toBe(0);
   });
 
-  it('skips zip-slip entries instead of writing outside the images directory', async () => {
+  it('rejects zip-slip entries without storing any part of the export', async () => {
     const zip = makeZip({
       'manifest.json': manifestJson({ id: 'game-1' }),
       'images/../../evil.png': PNG_BYTES,
     });
     const res = await upload(zip);
-    expect(res.status).toBe(201);
-
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty('code', 'VALIDATION_ERROR');
+    expect(countAll(ctx.db)).toBe(0);
+    expect((await ctx.app.request('/games/game-1')).status).toBe(404);
+    expect((await ctx.app.request('/games/game-1/download')).status).toBe(404);
+    expect(readdirSync(ctx.config.REPO_ZIPS_DIR)).toEqual([]);
+    expect(readdirSync(ctx.config.REPO_IMAGES_DIR)).toEqual([]);
+    expect(readdirSync(ctx.config.REPO_TMP_DIR)).toEqual([]);
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'evil.png'))).toBe(false);
     expect(existsSync(path.join(ctx.dir, 'evil.png'))).toBe(false);
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'evil.png'))).toBe(false);
   });
 
-  it('skips absolute and backslash entry names', async () => {
+  it('rejects absolute and backslash entry names without storing any part of the export', async () => {
     const zip = makeZip({
       'manifest.json': manifestJson({ id: 'game-1' }),
       '/absolute.png': PNG_BYTES,
       'images\\..\\evil.png': PNG_BYTES,
     });
     const res = await upload(zip);
-    expect(res.status).toBe(201);
-
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty('code', 'VALIDATION_ERROR');
+    expect(countAll(ctx.db)).toBe(0);
+    expect((await ctx.app.request('/games/game-1')).status).toBe(404);
+    expect((await ctx.app.request('/games/game-1/download')).status).toBe(404);
+    expect(readdirSync(ctx.config.REPO_ZIPS_DIR)).toEqual([]);
+    expect(readdirSync(ctx.config.REPO_IMAGES_DIR)).toEqual([]);
+    expect(readdirSync(ctx.config.REPO_TMP_DIR)).toEqual([]);
     expect(existsSync(path.join(ctx.dir, 'absolute.png'))).toBe(false);
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'evil.png'))).toBe(false);
   });

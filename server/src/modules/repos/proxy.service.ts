@@ -1,10 +1,10 @@
-import path from 'node:path';
-import { stat } from 'node:fs/promises';
-import { APP_ROOT, env } from '../../config';
+import { env } from '../../config';
 import type { Game, Repo } from '../../db/schema';
 import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
-import { exportGame, GAME_FILE_FIELDS, resolveUploadPath } from '../games/games.export';
+import { withPreparedGameExport } from '../games/games.export';
+import { zipPlanBytes } from '@/shared/utils/zip-export';
 import { uploadZip } from './multipart-upload';
+import type { TransferLease } from '@/shared/utils/transfer-admission';
 import {
   normalizeBaseUrl,
   readJsonWithLimit,
@@ -13,25 +13,6 @@ import {
 } from './importer/remote-fetch';
 
 const UPLOAD_RESPONSE_MAX_BYTES = 10_000_000;
-const UPLOADS_DIR = path.join(APP_ROOT, 'public', 'uploads');
-
-/**
- * Fail fast on known oversized exports before staging them to disk.
- */
-async function sumGameFileBytes(game: Game): Promise<number> {
-  let total = 0;
-  for (const [key, value] of Object.entries(game)) {
-    if (!GAME_FILE_FIELDS.has(key) || typeof value !== 'string') continue;
-    const filePath = resolveUploadPath(value, UPLOADS_DIR);
-    if (!filePath) continue;
-    try {
-      total += (await stat(filePath)).size;
-    } catch {
-      // Missing files are skipped by exportGame; ignore them here too.
-    }
-  }
-  return total;
-}
 
 export function requireToken(repo: Repo): string {
   if (!repo.authToken) {
@@ -57,23 +38,21 @@ export async function uploadLocalGameToRepo(
   repo: Repo,
   game: Game,
   signal?: AbortSignal,
+  options: { lease?: TransferLease; onPhase?: (phase: 'uploading' | 'finalizing') => void } = {},
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
 
-  const totalBytes = await sumGameFileBytes(game);
-  if (totalBytes > env.REPO_UPLOAD_MAX_BYTES) {
-    throw new BadRequestError(
-      `Game files total ${totalBytes} bytes, which exceeds the upload limit of ${env.REPO_UPLOAD_MAX_BYTES} bytes`,
-    );
-  }
-
-  const response = await uploadZip(`${baseUrl}/games`, exportGame(game, { uploadsDir: UPLOADS_DIR }), authHeaders(token), signal).catch((err) => {
+  const response = await withPreparedGameExport(game, (plan, cancel) => {
+    zipPlanBytes(plan);
+    return uploadZip(`${baseUrl}/games`, plan, authHeaders(token), cancel, true, () => options.onPhase?.('uploading'));
+  }, signal, options.lease).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
     // the real reason; only network failures are "unreachable".
     if (err instanceof AppError) throw err;
     throw new BadGatewayError('Repository is unreachable');
   });
+  options.onPhase?.('finalizing');
 
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
@@ -93,7 +72,7 @@ export async function uploadLocalGameToRepo(
     typeof data !== 'object' ||
     Array.isArray(data) ||
     typeof data.id !== 'string' ||
-    data.id.length === 0 ||
+    data.id !== game.id ||
     typeof data.name !== 'string'
   ) {
     throw new BadGatewayError('Repository returned an invalid upload response');

@@ -82,9 +82,16 @@ describe('isPrivateAddress', () => {
     // Public IPv6
     ['2001:4860:4860::8888', false],
     ['2606:4700:4700::1111', false],
-    ['fb00::1', false],
+    ['fb00::1', true],
     ['fec0::1', true],
-    ['fe00::1', false],
+    ['fe00::1', true],
+    ['fed0::1', true],
+    ['224.0.0.1', true],
+    ['239.255.255.255', true],
+    ['241.0.0.1', true],
+    ['192.0.0.1', true],
+    ['2001:db8::1', true],
+    ['2002:7f00:1::', true],
     // Malformed / unparseable
     ['999.0.0.1', false],
     ['abc', false],

@@ -59,6 +59,12 @@ export async function parseEditForm(
     throw new ValidationError('Expected multipart/form-data');
   }
 
+  // Cheap early rejection when the declared length already exceeds the ceiling.
+  const declaredLength = Number(request.headers.get('content-length') ?? '');
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_FORM_BODY_BYTES) {
+    throw new ValidationError('Request body is too large');
+  }
+
   let bb: ReturnType<typeof Busboy> | undefined;
   let state: ParserState | null = null;
   let uploadDir: string | null = null;
@@ -105,7 +111,9 @@ export async function parseEditForm(
     };
 
     parser.on('field', (fieldname, value) => {
-      // Keep the first name field; duplicates are ignored.
+      // Keep the first value of each expected field; duplicates are ignored.
+      // fieldSize equals the body ceiling, so a field this long trips the
+      // total-body check before busboy can truncate it.
       if (fieldname === 'name' && result.name === undefined) {
         result.name = value;
       }
@@ -182,36 +190,55 @@ export async function parseEditForm(
     state.reader = reader;
     let total = 0;
 
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+      bb?.destroy(new ValidationError('Request cancelled'));
+    };
+    request.signal.addEventListener('abort', onAbort, { once: true });
+
     try {
+      let overCeiling = false;
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        total += value?.byteLength ?? 0;
+        // Reject before buffering when the icon itself is already known to be
+        // oversized; otherwise allow one chunk through so busboy can expose
+        // the truncation evidence, then decide.
+        const nextTotal = total + (value?.byteLength ?? 0);
+        const iconEvidence = () =>
+          !!state &&
+          state.haveIcon &&
+          (state.fileStream?.truncated === true ||
+            (state.fileStream?.bytesRead ?? 0) > MAX_ICON_BYTES);
+
+        if (nextTotal > MAX_FORM_BODY_BYTES && iconEvidence()) {
+          throw new ValidationError('Icon must be 5 MB or less');
+        }
+        overCeiling = nextTotal > MAX_FORM_BODY_BYTES;
+        total = nextTotal;
+
         try {
           parser.write(value);
         } catch (err) {
           throw err instanceof AppError ? err : new ValidationError('Invalid multipart body');
         }
 
-        // Flush pending stream events so a file-limit signal is observed
-        // before the total-body ceiling is evaluated below.
+        // Flush pending stream events so a file-limit signal is observed.
         await new Promise<void>((resolve) => setImmediate(resolve));
 
         if (state.truncated) {
           throw new ValidationError('Icon must be 5 MB or less');
         }
-        if (total > MAX_FORM_BODY_BYTES) {
-          const iconOversized =
-            state.haveIcon &&
-            (state.fileStream?.truncated === true ||
-              (state.fileStream?.bytesRead ?? 0) > MAX_ICON_BYTES);
-          throw iconOversized
+        if (overCeiling) {
+          throw iconEvidence()
             ? new ValidationError('Icon must be 5 MB or less')
             : new ValidationError('Request body is too large');
         }
       }
     } finally {
+      request.signal.removeEventListener('abort', onAbort);
       try {
         reader.releaseLock();
       } catch {

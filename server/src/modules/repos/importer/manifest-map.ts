@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NewGame } from '../../../db/schema';
+import { libraryFilesBundleSchema } from '@/modules/library-files/library-files.bundle';
 
 const imageFieldSchema = z.string().max(2000).nullable().optional();
 // Keep text fields well below SQLite's practical limits so a valid manifest
@@ -15,6 +16,7 @@ const scriptFieldSchema = textFieldSchema;
 export const repoManifestSchema = z
   .object({
     id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+    libraryFiles: libraryFilesBundleSchema.optional(),
     name: z.string().min(1).max(255),
     type: z.string().min(1).max(50),
     platform: z.enum(['steam', 'archive']).optional(),
@@ -62,7 +64,7 @@ export interface ExtractedMaps {
 export function buildGameInsert(
   manifest: RepoManifest,
   extracted: ExtractedMaps,
-  source: { repoId: number; newId: string },
+  source: { repoId?: number; newId: string },
 ): NewGame {
   const resolveImage = (value: string | null | undefined): string | null => {
     if (!value) return null;
@@ -71,8 +73,8 @@ export function buildGameInsert(
 
   return {
     id: source.newId,
-    sourceRepoId: source.repoId,
-    sourceGameId: manifest.id,
+    sourceRepoId: source.repoId ?? null,
+    sourceGameId: source.repoId === undefined ? null : manifest.id,
     name: manifest.name,
     description: manifest.description ?? null,
     type: manifest.type,

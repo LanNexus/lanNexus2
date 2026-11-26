@@ -5,7 +5,13 @@ import { z } from 'zod';
 // absent so derived defaults can take over.
 const optionalUrl = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-  z.string().url().optional(),
+  z
+    .string()
+    .url()
+    .refine((value) => value.startsWith('http://') || value.startsWith('https://'), {
+      message: 'Must be an http(s) URL',
+    })
+    .optional(),
 );
 
 const optionalNonEmpty = z.preprocess(
@@ -34,15 +40,17 @@ const envSchema = z.object({
   REPO_SERVER_ZIPS_DIR: z.string().min(1).default('./server-zips'),
   REPO_TMP_DIR: z.string().min(1).default('./tmp'),
 
-  // When set, write endpoints (POST/PATCH/DELETE /games) require
-  // `Authorization: Bearer <token>`. Reads stay public.
+  // When set, JSON write endpoints (/games and /servers) require
+  // `Authorization: Bearer <token>` and the HTML admin surface uses HTTP
+  // Basic against the same token. Reads stay public.
   REPO_AUTH_TOKEN: optionalSecret,
 
   // Hard limits for uploads and zip extraction. The extraction limits defend
   // against zip bombs (highly compressed entries that expand without bound).
   // Leave room for the HTTP listener's 1 MiB multipart envelope allowance.
   REPO_MAX_UPLOAD_BYTES: positiveInt(68719476736, Number.MAX_SAFE_INTEGER - 1048576),
-  // Only images are extracted; large nested archives stay in the outer ZIP.
+  // Selected-byte limits cover metadata, images, and opaque library ZIP entries.
+  // Unrelated nested game/server archives stay uninflated in the outer ZIP.
   REPO_ZIP_MAX_ENTRY_BYTES: positiveInt(536870912),
   REPO_ZIP_MAX_TOTAL_BYTES: positiveInt(2147483648),
   REPO_ZIP_MAX_ENTRIES: positiveInt(1000),
@@ -55,7 +63,7 @@ const envSchema = z.object({
   // Canonical public URL. REPO_PUBLIC_URL is derived from it (port 4000) when
   // it is not set explicitly.
   APP_URL: optionalUrl,
-  REPO_PUBLIC_URL: optionalNonEmpty,
+  REPO_PUBLIC_URL: optionalUrl,
   REPO_CORS_ORIGIN: z.string().optional(),
 
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),

@@ -1,4 +1,5 @@
 import type { ServerConfigField } from '@/modules/servers/servers.config';
+import type { RepoUploadJob } from '@/modules/repos/upload-jobs.service';
 
 /**
  * All WebSocket event types broadcast to clients.
@@ -162,6 +163,7 @@ export interface SerializedEvent {
 }
 
 export type WSEvent =
+  | { type: 'repo:upload:updated'; payload: { instanceId: string; job: RepoUploadJob } }
   | { type: 'connection:ready'; payload: Record<string, never> }
   | { type: 'game:created'; payload: SerializedGame }
   | { type: 'game:updated'; payload: SerializedGame }

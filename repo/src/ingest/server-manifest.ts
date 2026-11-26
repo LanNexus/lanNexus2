@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ValidationError } from '@/shared/errors';
+import { libraryFilesSchema } from './library-files';
 
 /**
  * The manifest is the server record produced by lanNexus2's export endpoint
@@ -34,6 +35,7 @@ export const serverManifestSchema = z
       .optional(),
     createdAt: z.string().nullable().optional(),
     updatedAt: z.string().nullable().optional(),
+    libraryFiles: libraryFilesSchema.optional(),
   })
   .passthrough();
 

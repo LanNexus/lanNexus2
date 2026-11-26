@@ -48,18 +48,19 @@ export function normalizeBaseUrl(raw: string): string {
 
 function isPrivateIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((part) => Number.isNaN(part))) return false;
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
   const [a, b, c] = parts as [number, number, number, number];
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true; // link-local
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // protocol assignments and TEST-NET-1
+  if (a === 192 && b === 88 && c === 99) return true; // deprecated 6to4 relay
   if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
   if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
   if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
-  if (a === 240 || a === 255) return true; // reserved / broadcast
+  if (a >= 224) return true; // multicast, reserved / broadcast
   return false;
 }
 
@@ -106,8 +107,14 @@ function isPrivateIpv6(ip: string): boolean {
   if (value.startsWith('fe8') || value.startsWith('fe9') || value.startsWith('fea') || value.startsWith('feb')) {
     return true; // link-local fe80::/10
   }
-  if (value.startsWith('fec')) return true; // site-local fec0::/10
+  if (/^fe[c-f]/.test(value)) return true; // site-local fec0::/10
   if (value.startsWith('fc') || value.startsWith('fd')) return true; // ULA fc00::/7
+  // Only global unicast is eligible; exclude special-use transition/documentation ranges.
+  const [firstRaw, secondRaw] = value.split(':');
+  const first = Number.parseInt(firstRaw ?? '', 16);
+  const second = Number.parseInt(secondRaw || '0', 16);
+  if (first < 0x2000 || first > 0x3fff || first === 0x2002 || first === 0x3fff) return true;
+  if (first === 0x2001 && (second <= 0x1ff || second === 0xdb8)) return true;
   return false;
 }
 
@@ -116,8 +123,16 @@ export function isPrivateAddress(ip: string): boolean {
   return ip.includes(':') ? isPrivateIpv6(ip) : isPrivateIpv4(ip);
 }
 
-async function assertPublicHost(hostname: string): Promise<void> {
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
+async function assertPublicHost(hostname: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let abort: () => void = () => {};
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  const addresses = await Promise.race([
+    lookup(hostname.replace(/^\[|\]$/g, ''), { all: true, verbatim: true }), cancelled,
+  ]).finally(() => signal.removeEventListener('abort', abort));
   for (const address of addresses) {
     if (isPrivateAddress(address.address)) {
       throw new BadRequestError('Repository host resolves to a private or reserved address');
@@ -140,8 +155,12 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Re
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const parsed = new URL(current);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      throw new BadRequestError('Remote URL must use HTTP(S) without credentials');
+    }
+    signal.throwIfAborted();
     if (opts.denyPrivate) {
-      await assertPublicHost(parsed.hostname);
+      await assertPublicHost(parsed.hostname, signal);
     }
 
     const attempt = method === 'GET' || method === 'HEAD' ? undefined : opts.bodyFactory?.();

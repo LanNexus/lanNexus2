@@ -6,6 +6,7 @@ import { readZip } from '@/shared/utils/zip-reader';
 import { env } from '@/config';
 import { acquireTransferLease, assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
 import { z } from 'zod';
+import { prepareLibraryFiles, emptyLibraryFilesBundle, libraryFilesBundleSchema, extractLibraryFile, validateExtractedLibraryFiles, assertLibraryFilesMatch, insertLibraryFiles, type PreparedLibraryFiles, type ExtractedLibraryFile, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
@@ -37,6 +38,7 @@ export function exportServer(
   server: Server,
   game: { id: string; name: string } | undefined,
   configs: ServerConfig[],
+  libraryFiles: PreparedLibraryFiles = emptyLibraryFilesBundle(),
 ): ServerExport {
   const entries: ZipPlan['entries'] = [];
 
@@ -46,6 +48,7 @@ export function exportServer(
 
   const manifest: Record<string, unknown> = {
     ...server,
+    libraryFiles: libraryFiles.manifest,
     game_name: game?.name ?? null,
     archive_filename: archiveFilename,
     configs: configs.map((config) => ({
@@ -56,6 +59,7 @@ export function exportServer(
     })),
   };
   entries.push({ name: 'game-server.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
+  entries.push(...libraryFiles.entries);
 
   if (server.archive && archiveFilename) {
     const filePath = serverArchiveUrlToPath(server.archive);
@@ -78,6 +82,7 @@ export function exportServer(
 export const serverManifestSchema = z
   .object({
     name: z.string().min(1).max(255),
+    libraryFiles: libraryFilesBundleSchema.optional(),
     nameAuto: z.boolean().optional(),
     // Optional so a manifest that only carries game_name can still be imported.
     gameId: z.string().max(64).optional(),
@@ -133,6 +138,7 @@ export interface ImportServerOptions {
   maxTotalBytes?: number;
   signal?: AbortSignal;
   lease?: TransferLease;
+  expectedLibraryFiles?: LibraryFilesBundle;
 }
 
 /**
@@ -156,11 +162,14 @@ export async function importServerFromPath(
   try {
     if ((await fs.promises.stat(filePath)).size > env.SERVER_IMPORT_MAX_BYTES) throw new BadRequestError('Import ZIP exceeds the transfer size limit');
     let raw: unknown;
+    const libraryFiles: ExtractedLibraryFile[] = [];
     const extracted: Array<{ name: string; destination: string; filename: string; size: number; checksum: string }> = [];
     await fs.promises.mkdir(SERVER_ARCHIVE_UPLOAD_DIR, { recursive: true });
     await fs.promises.mkdir(SERVER_CONFIG_UPLOAD_DIR, { recursive: true });
     await readZip(filePath, { maxEntryBytes, maxTotalBytes, maxEntries: MAX_ENTRIES, signal }, async (source) => {
       const name = source.entry.fileName;
+      const libraryFile = await extractLibraryFile(source, writtenFiles);
+      if (libraryFile) { libraryFiles.push(libraryFile); return; }
       if (name === 'game-server.json') {
         if (source.entry.uncompressedSize > MANIFEST_MAX_BYTES) throw new BadRequestError('game-server.json is too large');
         const buffer = await source.readSmall(MANIFEST_MAX_BYTES);
@@ -172,8 +181,7 @@ export async function importServerFromPath(
         const ext = isArchive ? 'zip' : path.extname(name).toLowerCase().replace(/[^a-z0-9]/g, '');
         const filename = `${crypto.randomUUID()}${ext ? `.${ext}` : ''}`;
         const destination = path.join(isArchive ? SERVER_ARCHIVE_UPLOAD_DIR : SERVER_CONFIG_UPLOAD_DIR, filename);
-        writtenFiles.push(destination);
-        const result = await source.extract(destination, isArchive ? Math.min(maxEntryBytes, env.ARCHIVE_UPLOAD_MAX_BYTES) : maxEntryBytes);
+        const result = await source.extract(destination, isArchive ? Math.min(maxEntryBytes, env.ARCHIVE_UPLOAD_MAX_BYTES) : maxEntryBytes, () => writtenFiles.push(destination));
         extracted.push({ name, filename, destination, ...result });
       }
     });
@@ -184,6 +192,8 @@ export async function importServerFromPath(
       throw new ValidationError('Invalid game-server.json', parsed.error.flatten().fieldErrors);
     }
     const data = parsed.data;
+    if (opts.expectedLibraryFiles !== undefined) assertLibraryFilesMatch(data.libraryFiles, opts.expectedLibraryFiles);
+    await validateExtractedLibraryFiles(data.libraryFiles, libraryFiles, signal);
 
     // Resolve the game by id, then by name.
     let game: Game | undefined;
@@ -269,6 +279,7 @@ export async function importServerFromPath(
         .returning().all();
 
       // Commit config metadata with the server, only after every stream closed.
+      insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, libraryFiles);
       for (const entry of extracted) {
         if (!entry.name.startsWith('configs/')) continue;
         const original = path.basename(entry.name);
@@ -286,6 +297,7 @@ export async function importServerFromPath(
       }
       return created!;
     });
+    writtenFiles.length = 0;
     return created;
   } catch (err) {
     // The metadata transaction rolls back independently of filesystem cleanup.
@@ -319,6 +331,7 @@ export async function loadServerForExport(id: number): Promise<{
   server: Server;
   game?: { id: string; name: string };
   configs: ServerConfig[];
+  libraryFiles: PreparedLibraryFiles;
 }> {
   const [server] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
   if (!server) throw new NotFoundError('Server not found');
@@ -333,5 +346,6 @@ export async function loadServerForExport(id: number): Promise<{
     server,
     game: game ? { id: game.id, name: game.name } : undefined,
     configs,
+    libraryFiles: await prepareLibraryFiles('server', id),
   };
 }

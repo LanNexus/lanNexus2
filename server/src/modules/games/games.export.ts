@@ -1,8 +1,13 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
+import { ARTWORK_FIELDS, downloadArtwork } from './artwork-storage';
+import { BadRequestError } from '@/shared/errors';
+import { acquireTransferLease, assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
 import type { ZipPlan } from '@/shared/utils/zip-export';
-import { APP_ROOT } from '@/config';
+import { APP_ROOT, env } from '@/config';
 import type { Game } from '../../db/schema';
+import { prepareLibraryFiles, emptyLibraryFilesBundle, type PreparedLibraryFiles } from '@/modules/library-files/library-files.bundle';
 
 const UPLOADS_DIR = path.join(APP_ROOT, 'public', 'uploads');
 
@@ -46,6 +51,39 @@ export type GameExport = ZipPlan;
 export interface ExportOptions {
   /** Base directory for resolving upload URLs to filesystem paths */
   uploadsDir?: string;
+  artworkPaths?: Partial<Record<typeof ARTWORK_FIELDS[number], string>>;
+  libraryFiles?: PreparedLibraryFiles;
+}
+
+/** Own admission and temporary artwork until the last ZIP consumer has finished. */
+export async function withPreparedGameExport<T>(game: Game, consume: (plan: GameExport, signal: AbortSignal) => Promise<T>, signal?: AbortSignal, existingLease?: TransferLease): Promise<T> {
+  const lease = existingLease ?? acquireTransferLease();
+  assertTransferLease(lease);
+  let directory: string | undefined;
+  const timeout = AbortSignal.timeout(env.REPO_UPLOAD_TIMEOUT_MS);
+  const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const artworkPaths: ExportOptions['artworkPaths'] = {};
+    const downloads = new Map<string, string>();
+    for (const field of ARTWORK_FIELDS) {
+      const value = game[field];
+      if (!value || !/^https?:\/\//i.test(value)) continue;
+      let file = downloads.get(value);
+      if (!file) {
+        directory ??= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-artwork-'));
+        file = (await downloadArtwork(value, { directory, signal: cancel })).path;
+        downloads.set(value, file);
+      }
+      artworkPaths[field] = file;
+    }
+    cancel.throwIfAborted();
+    const libraryFiles = await prepareLibraryFiles('game', game.id);
+    cancel.throwIfAborted();
+    return await consume(exportGame(game, { artworkPaths, libraryFiles }), cancel);
+  } finally {
+    try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
+    finally { if (!existingLease) lease.release(); }
+  }
 }
 
 /**
@@ -68,9 +106,10 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
   const manifest: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(game)) {
-    if (isLocalFileField(key, value)) {
+    const stagedPath = options.artworkPaths?.[key as typeof ARTWORK_FIELDS[number]];
+    if (isLocalFileField(key, value) || stagedPath) {
       const url = value as string;
-      const localPath = resolveUploadPath(url, uploadsDir);
+      const localPath = stagedPath ?? resolveUploadPath(url, uploadsDir);
 
       if (localPath && fs.existsSync(localPath)) {
         const ext = path.extname(localPath);
@@ -88,15 +127,20 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
           manifest[key] = `${imagesDir}/${imageName}`;
         }
       } else {
-        // File referenced in DB but missing from disk — keep original URL
-        manifest[key] = value;
+        throw new BadRequestError(`Export source file is missing: ${key}`);
       }
     } else {
+      if (ARTWORK_FIELDS.includes(key as typeof ARTWORK_FIELDS[number]) && value) {
+        throw new BadRequestError(`Artwork must be prepared before export: ${key}`);
+      }
       // Non-file field — include directly (dynamic: new columns are auto-included)
       manifest[key] = value;
     }
   }
 
+  const libraryFiles = options.libraryFiles ?? emptyLibraryFilesBundle();
+  manifest.libraryFiles = libraryFiles.manifest;
+  entries.push(...libraryFiles.entries);
   // Add manifest to zip
   entries.push({ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
 

@@ -24,9 +24,17 @@ const optionalBoolean = z.preprocess(
   z.boolean().optional(),
 );
 
+const emptyToUndefined = (value: unknown) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 const optionalString = z.preprocess(
-  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  emptyToUndefined,
   z.string().trim().min(1).max(255).optional(),
+);
+
+const optionalPort = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(1).max(65535).optional(),
 );
 
 // A single DNS label, used for the mDNS host name.
@@ -51,6 +59,16 @@ const dnsName = z
     'must be a dotted DNS name',
   );
 
+// The DNS-SD instance name becomes one DNS label, so it must not produce an
+// empty label (leading/trailing/consecutive dots).
+const serviceInstanceName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(63)
+  .regex(/^[^.].*[^.]$|^[^.]$/, 'must not start or end with a dot')
+  .refine((value) => !value.includes('..'), 'must not contain empty labels');
+
 const bytes = (defaultValue: number) => z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(defaultValue),
@@ -73,13 +91,11 @@ const envSchema = z.object({
   // mDNS/DNS-SD responder. Advertises <MDNS_HOSTNAME>.<MDNS_DOMAIN> on the LAN
   // so devices can reach the app at http://<MDNS_HOSTNAME>.local:<client port>.
   MDNS_ENABLED: optionalBoolean.default(true),
-  MDNS_HOSTNAME: hostnameLabel.default('lannexus'),
-  MDNS_DOMAIN: dnsName.default('local'),
+  MDNS_HOSTNAME: z.preprocess(emptyToUndefined, hostnameLabel).default('lannexus'),
+  MDNS_DOMAIN: z.preprocess(emptyToUndefined, dnsName).default('local'),
   MDNS_INTERFACE: optionalString,
-  MDNS_SERVICE_NAME: z.string().trim().min(1).max(63)
-    .regex(/^[\x20-\x7E]+$/, 'must be printable ASCII')
-    .default('lanNexus2'),
-  MDNS_SERVICE_PORT: optionalNumber.default(5173),
+  MDNS_SERVICE_NAME: z.preprocess(emptyToUndefined, serviceInstanceName).default('lanNexus2'),
+  MDNS_SERVICE_PORT: optionalPort.default(5173),
   HTTP_TRANSFER_TIMEOUT_MS: transferTimeout(21600000),
   ARCHIVE_UPLOAD_MAX_BYTES: bytes(53687091200),
   SERVER_IMPORT_MAX_BYTES: bytes(68719476736),
@@ -139,6 +155,9 @@ const envSchema = z.object({
   AGENT_ACCESS_URL: optionalUrl,
   // Timeout for outbound install/start/stop triggers.
   AGENT_HTTP_TIMEOUT_MS: optionalNumber.default(5000),
+  // An agent with no contact (WebSocket message, protocol pong, or
+  // agent-authenticated HTTP request) for this long is marked offline.
+  AGENT_HEARTBEAT_TIMEOUT_MS: optionalNumber.default(90000),
   // A server stuck in "starting" longer than this is reset by get-or-start.
   SERVER_STARTING_TIMEOUT_MS: optionalNumber.default(120000),
 });

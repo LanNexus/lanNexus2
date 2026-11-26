@@ -139,6 +139,12 @@ export const uploadServerImport = multer({
   limits: { fileSize: env.SERVER_IMPORT_MAX_BYTES },
 });
 
+// Direct game imports reuse the bounded repo outer-ZIP cap and temporary storage.
+export const uploadGameImport = multer({
+  storage: serverImportStorage,
+  limits: { fileSize: env.REPO_IMPORT_MAX_BYTES, files: 1, fields: 0, parts: 1 },
+});
+
 /**
  * Middleware to handle multer errors and convert them to BadRequestError.
  * Multer calls next(err) on errors (e.g., file too large) which bypasses the global error handler.

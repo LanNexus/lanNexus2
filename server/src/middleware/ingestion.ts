@@ -14,7 +14,7 @@ export function commitIngestion(req: Request): void {
   if (state) state.committed = true;
 }
 
-interface IngestionOptions { directory: string; maxBytes: number }
+interface IngestionOptions { directory: string; maxBytes: number | null }
 type Work = (req: Request, res: Response) => Promise<unknown>;
 
 /** Own parsing AND terminal work: response close alone never releases an active writer/hash. */
@@ -47,10 +47,14 @@ export function ingestUpload(options: IngestionOptions, parse: RequestHandler, w
         controller.signal.throwIfAborted();
         // Do not trust Content-Length to reduce the reservation: unknown/chunked
         // and small declared uploads must pass the same conservative volume check.
-        const disk = await statfs(options.directory);
-        if (options.maxBytes > disk.bavail * disk.bsize) throw new ServiceUnavailableError('Insufficient free disk space for an upload');
-        const declared = Number(req.headers['content-length']);
-        if (declared > options.maxBytes + 1024 * 1024) throw new BadRequestError('Upload exceeds the transfer size limit');
+        // Explicitly uncapped uploads retain admission, deadlines and cleanup,
+        // but have no maximum from which to derive a disk reservation or size cap.
+        if (options.maxBytes !== null) {
+          const disk = await statfs(options.directory);
+          if (options.maxBytes > disk.bavail * disk.bsize) throw new ServiceUnavailableError('Insufficient free disk space for an upload');
+          const declared = Number(req.headers['content-length']);
+          if (declared > options.maxBytes + 1024 * 1024) throw new BadRequestError('Upload exceeds the transfer size limit');
+        }
         controller.signal.throwIfAborted();
         await new Promise<void>((resolve, reject) => {
           // Three-argument middleware reports failures via next(err), not rejection.

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { libraryFilesBundleSchema } from '@/modules/library-files/library-files.bundle';
 
 /**
  * The remote server manifest fetched from a repo before downloading the export
@@ -9,6 +10,7 @@ import { z } from 'zod';
 export const remoteServerManifestSchema = z
   .object({
     id: z.union([z.string(), z.number()]),
+    libraryFiles: libraryFilesBundleSchema.optional(),
     name: z.string().min(1).max(255),
   })
   .passthrough();

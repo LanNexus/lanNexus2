@@ -332,6 +332,8 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | `GET` | `/api/v1/repos/:id/health` | Probe remote `/health`; never throws on network failure |
 | `GET` | `/api/v1/repos/:id/games` | Forward page/perPage/search/type/status to the remote repo; rewrite image URLs to the local proxy |
 | `POST` | `/api/v1/repos/:id/games/upload` | Upload a local game to the repo; body `{ gameId }`; returns the remote game detail; registered before `/:id/games/:gameId` |
+| `POST` | `/api/v1/repos/:id/games/upload-jobs` | Start a background game upload; body `{ gameId }`; returns `202` with `{ instanceId, job }` |
+| `GET` | `/api/v1/repos/:id/games/upload-jobs` | Snapshot of retained game upload jobs for this repo; returns `{ instanceId, items }` |
 | `DELETE` | `/api/v1/repos/:id/games/:gameId` | Remove a game from the repo |
 | `GET` | `/api/v1/repos/:id/games/:gameId` | Remote game detail |
 | `GET` | `/api/v1/repos/:id/games/:gameId/images/:file` | Admin-only image proxy |
@@ -344,6 +346,25 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 
 `baseUrl` must be http(s), carry no credentials/query/hash, and has trailing slashes stripped.
 
+### Background game uploads
+
+Accepted game uploads continue after browser navigation, refresh, or closure.
+The repository game list shows pending uploads and reloads the job snapshot on
+reconnect. Admin-only `repo:upload:updated` WebSocket events carry
+`{ instanceId, job }`. Jobs have status `running`, `succeeded`, or `failed`, with
+phases `preparing`, `uploading`, and `finalizing`; no percentage is reported.
+
+Admission is immediate against the shared two-transfer limit (`503` when full),
+with active uploads deduplicated by repo/game. There is no queue or automatic
+retry. Up to 100 jobs are retained in process memory. An API restart loses job
+history and does not resume uploads; the remote commit may be uncertain, so
+check the repository before retrying.
+
+This removes the long browser-request coupling for game uploads, not a proven
+fix for a literal browser crash. The synchronous `/games/upload` endpoint,
+imports, and server uploads are unchanged, as are streaming, temporary-disk
+requirements, size caps, and deadlines.
+
 ### Import flow
 
 1. Fetch and validate `GET {baseUrl}/games/{id}/manifest` (Zod, 1 MB cap); the manifest id must match the requested game.
@@ -351,6 +372,14 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 3. Stream-extract `images/*` and `archive/*` entries with `yauzl`; all other entries are ignored and nothing is buffered in memory.
 4. Insert a fresh `games` row with a new UUID, mapping remote file names to local upload URLs.
 5. On any failure, delete the partially written files and the temp zip.
+
+Game exports and game repo uploads bundle every referenced artwork file under
+`images/`, including downloads of legacy external artwork references. Missing
+local artwork or unfetchable external artwork fails the operation rather than
+leaving an external image dependency in the manifest. Importing older repo
+archives downloads external artwork references into local uploads before saving
+the new game; download failures fail the import. This does not bulk-repair
+existing imports or rewrite archives already uploaded to a repo.
 
 ### Server import and upload flow
 
@@ -464,7 +493,7 @@ The body requires `rawgId` or `igdbId` (at least one) and accepts optional `sgdb
 1. Reject duplicate imports by checking `games.rawgId` and `games.igdbId`.
 2. Fetch details from RAWG when available, falling back to IGDB.
 3. Download selected (or top) SteamGridDB artwork when `sgdbId` is present and the provider is configured. Artwork failures do not block the import.
-4. Apply user overrides, insert the `games` row with a new UUID, and broadcast `game:created`.
+4. Apply user overrides, downloading supplied external artwork URLs to local uploads; failures in explicitly supplied artwork fail the import. Insert the `games` row with a new UUID and broadcast `game:created`.
 5. On any failure, delete partially downloaded artwork.
 
 ### Circuit breaker
@@ -490,8 +519,40 @@ IGDB requires a Twitch developer application. Create one at https://dev.twitch.t
 
 1. **Provider IDs are strings** — IGDB IDs are numeric upstream but stored and compared as strings (`z.string().max(50)`).
 2. **Legacy details route stays RAWG-only** — `/finder/details/:externalId` validates a numeric RAWG ID; use `/finder/details/:provider/:externalId` for IGDB.
-3. **Artwork is optional** — SteamGridDB outages are swallowed during import, and downloaded artwork that is later overridden is deleted.
+3. **Provider artwork is optional** — SteamGridDB outages are swallowed during import, and downloaded artwork that is later overridden is deleted. Explicit artwork URL overrides must download successfully; they are not silently ignored.
 4. **Circuit state is in-process** — restarting the server clears the cooldown.
+
+## mDNS/DNS-SD Responder
+
+The API advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`) on the LAN with a pure-Bun `node:dgram` responder — no Avahi, systemd-resolved, separate service, or shelling out. Enabled by default; `MDNS_ENABLED=false` opts out.
+
+### Module layout (`server/src/discovery/mdns/`)
+
+```
+dns-codec.ts     # DNS message encode/decode and record builders
+interface.ts     # interface enumeration/selection and container detection
+constants.ts     # port, group, TTL, announce, rate-limit, and size limits
+responder.ts     # socket lifecycle, query handling, announcements, conflicts
+index.ts         # public exports
+```
+
+`server/src/server.ts` starts the responder after the HTTP listener and closes it on server shutdown. Startup failures are logged as a warning; the HTTP API keeps running.
+
+### Behavior
+
+- Binds UDP `0.0.0.0:5353` with `reuseAddr`, joins multicast `224.0.0.251` on the selected interface, and sends three startup announcements one second apart (TTL 120) plus a best-effort TTL-0 goodbye on close.
+- Selects the physical LAN interface: the default-route interface is preferred only when it is physical, so a VPN/tunnel default route is deprioritized. `MDNS_INTERFACE` overrides by name or IPv4 address; invalid values warn and fall back to auto-selection.
+- Answers A/PTR/SRV/TXT queries only for its own names, including the optional `_http._tcp` DNS-SD records. Known-answer suppression, per-source and global rate limits, and caps on answered questions (4), answers (8), and response size (1232 bytes) bound replies.
+- Non-`local` `MDNS_DOMAIN` values warn because OS mDNS resolvers only resolve `.local`.
+
+### Gotchas
+
+1. **IPv4 only** — no AAAA records, and there is no TCP `5353` listener.
+2. **No full RFC 6762 state machine** — no probe/announce conflict resolution; two instances with the same `MDNS_HOSTNAME` both answer. Passive conflict detection only logs a warning.
+3. **macOS may already own UDP 5353** — `mDNSResponder` can prevent binding.
+4. **Docker bridge networks block multicast** — use `network_mode: host` or a macvlan network, or set `MDNS_INTERFACE`; the responder warns when it selects a container bridge interface.
+5. **`MDNS_SERVICE_PORT` is the advertised SRV port** — set it to the Vite port (`5173`) for a dev client, or to `PORT` when the packaged build serves the client from the API.
+6. **Firewall** — allow inbound UDP `5353` on the server's private/LAN profile.
 
 ## Game Servers
 
@@ -748,6 +809,7 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 | `AGENT_API_PORT` | 3001 | Legacy agent-port fallback; lifecycle execution uses WebSocket |
 | `AGENT_ACCESS_URL` | `http://localhost:3000` | Archive URL base; must match the agent's configured controller origin |
 | `AGENT_HTTP_TIMEOUT_MS` | 5000 | Timeout awaiting lifecycle command acknowledgment (legacy variable name) |
+| `AGENT_HEARTBEAT_TIMEOUT_MS` | 90000 | Agent liveness timeout; an agent with no contact (WebSocket message, pong, or agent-authenticated HTTP request) for this long is marked offline. Keep above the contact cadences (agent heartbeat 15s default, server ping 30s) — smaller values flap healthy agents offline/online and are intended for tests |
 | `SERVER_STARTING_TIMEOUT_MS` | 120000 | Startup readiness budget; expiry requests managed stop, not an unconfirmed stopped reset |
 | `GAMEDIG_SSRF_DENY_PRIVATE` | true | Reject private/reserved GameDig targets, including readiness; explicitly disable only for administrator-approved trusted LAN use |
 
@@ -769,7 +831,7 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 - `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, lifecycle buttons, live status). Config uploads belong on the existing server's Edit page, not detail.
 - **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to the separate `/servers/:id/configs/:configId/edit` page, not an embedded editor or upload/delete controls. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The page move changes no APIs or schema.
 - The dedicated config contents editor fills the viewport with a compact toolbar and a single CodeMirror scrolling area. Do not add a second page scrollbar; background page scrolling must be restored when leaving the editor.
-- Routes and the "Servers" entry live in the Admin dropdown in `client/src/config/navigation.ts`.
+- The "Servers" entry lives in the main navigation in `client/src/config/navigation.ts`. List and detail pages are publicly readable; management controls and create/edit pages are admin-only.
 
 ## Agent Service
 
@@ -850,7 +912,7 @@ Agent to server messages (`{ type, payload }`):
 | `agent:hello` / `agent:info` | `{ name?, os?, hostname?, version?, ip?, apiPort?, capabilities? }` | Update fields and socket capabilities; broadcast `agent:updated` |
 | `agent:log` | `{ eventId?, level, message, timestamp? }` | Insert into `agent_logs` (100/10s rate limit, 10000-char clamp); acknowledge persisted event IDs and broadcast `agent:log` |
 | `agent:command:ack` | `{ version, commandId, agentId, accepted, code?, message? }` | Resolve delivery on the originating socket only |
-| `agent:heartbeat` | `{}` | Update `lastSeen` only |
+| `agent:heartbeat` | `{}` | Counts as contact; `lastSeen` persists throttled |
 
 Server to agent: `agent:hello` (`{ agentId }`), `agent:command` (versioned lifecycle
 envelope), and `agent:log:ack` (`{ eventId }`). The agent accepts commands only
@@ -912,6 +974,8 @@ Worker stdout/stderr is prefixed by server/job/operation/stream and capped at
 
 Agent events are broadcast to admin clients only, matching the admin-only REST endpoints. Connecting marks the agent online and broadcasts `agent:online`; the last socket closing marks it offline and broadcasts `agent:offline`. Invalid tokens are rejected with close code `4001`, which makes the agent clear its saved token and re-register.
 
+Beyond socket open/close, status follows contact recency. Contact is anything from the agent: opening the socket, answering a protocol ping (pong), any WebSocket message, or an agent-authenticated HTTP request (the reporting routes in `servers.lifecycle.ts` call `noteAgentContact`). A liveness sweep runs every `min(15s, max(250ms, AGENT_HEARTBEAT_TIMEOUT_MS/4))` over agents marked online in the DB, comparing now against the most recent of the in-memory per-agent contact timestamp and the persisted `lastSeen`; the DB fallback gives agents one full timeout window of grace after a server restart. The sweep skips agents holding a tracked open socket — the 30s ping/pong sweep owns dead-socket detection (terminate on a missed pong → close handler → offline, within ~60s) and always fires before the liveness timeout for connected agents — so the liveness sweep is only the backstop for agents online in the DB with no connected socket. `lastSeen` means "last contact over any agent channel", persisted at most once per 30s per agent; in-memory contact is tracked per event and the throttle bounds DB writes. Contact is symmetric: any contact from an offline agent marks it online (same persist throttle) and broadcasts `agent:online`. `markAgentOffline` is guarded, so an already-offline (or deleted) agent produces no write and no duplicate `agent:offline`.
+
 ### Agent HTTP API
 
 Unauthenticated health listener on `0.0.0.0:3001` (configurable); restrict access
@@ -946,6 +1010,7 @@ Deleting `data/` also deletes installations and retained logs, not just identity
 4. **Registration is public but throttled** — self-registration is a deliberate LAN workflow; the endpoint is rate-limited per address and validates the reported IP. Treat the LAN as trusted.
 5. **HTTP never executes jobs** — health is public; all legacy lifecycle paths return 410. Execution requires the authenticated controller socket, HTTPS or explicit insecure opt-in, and durable command acceptance. Helpers provide safety guards, not a sandbox for malicious administrator JS.
 6. **`--server 192.168.1.10` assumes port 3000** — pass a full URL for any other port. `https://` URLs keep their default port.
+7. **Agent status is contact-driven, never polled** — online/offline derives purely from contact recency (socket open, pongs, WebSocket messages, agent-authenticated HTTP reports); the controller never probes the agent's HTTP health listener for liveness. `AGENT_HEARTBEAT_TIMEOUT_MS` below ~60s risks flapping healthy agents given the 30s ping cadence.
 
 ## Permission System
 
@@ -1087,6 +1152,19 @@ import { uploadImage, UPLOAD_BASE_URL } from '@/middleware/upload';
 - `UPLOAD_BASE_URL = '/uploads/games'`
 - Upload and static paths resolve against `APP_ROOT` (exported from `@/config`), not `process.cwd()`
 
+### Game artwork URLs
+
+Game create/PATCH and finder import overrides download external URLs supplied for
+`icon`, `logo`, `headerImage`, `imageCard`, and `heroImage` into local uploads;
+saved values are local URLs, not ongoing dependencies on the artwork host.
+User-supplied artwork failures return an error rather than silently retaining an
+external URL. Shared artwork downloads accept PNG, JPEG, GIF, and WebP up to
+5 MiB (5,242,880 bytes) per image and reject hosts resolving to private/reserved
+addresses. DNS validation is not connection-pinned; do not treat it as a complete
+network isolation boundary. Use image uploads for artwork hosted only on a
+private LAN. Omitted PATCH image fields remain unchanged; this is not a bulk
+repair of legacy rows.
+
 ### Game platform
 
 `platform` is an independent game field: `steam` or `archive`, separate from
@@ -1107,6 +1185,135 @@ field remain unchanged; script-only games preserve their stored type.
 - `PATCH /api/v1/games/:id` accepts `null` to clear `archive`, `icon`, `logo`, `headerImage`, `imageCard`, or `heroImage`. Omitted fields remain unchanged. For example, `{ "archive": null, "icon": null }` clears only those two fields.
 - **Remove** in the game form takes effect when **Save** succeeds, not immediately.
 - Replaced or removed local files are cleaned up only when no game, server archive, or server config still references them.
+
+## File Library
+
+`/files` is a public library for ZIP downloads, separate from game archives and
+server configs. Admins upload a file with name, description, and OS metadata;
+`os` is required and accepts `windows`, `linux`, `macos`, or `any`. There is no
+edit/delete feature. Public files are not secret storage.
+
+| Method | Path | Access / behavior |
+|---|---|---|
+| `GET` | `/api/v1/library-files` | Public paginated list; supports `search` and `os` |
+| `POST` | `/api/v1/library-files` | Admin session; multipart `file`, `name`, `description`, `os` |
+| `GET`, `HEAD` | `/api/v1/library-files/:id/download` | Public streamed attachment; byte-range support |
+
+### Shared game and server attachments
+
+Admins link existing library files from the **Files** section on an existing
+game or server's **Edit** page; create the record first. One library file can
+be linked to many games and servers. Detail pages offer downloads. Attach and
+detach changes take effect immediately, independently of **Save** / **Save Changes**.
+Detaching removes only the association, not the library entry or bytes, and
+does not revoke public download access.
+
+The following paths use `/api/v1/games/:id/library-files`; replace `games` with
+`servers` for server associations:
+
+| Method | Path suffix | Access / behavior |
+|---|---|---|
+| `GET` | (none) | Returns `{ items }`; game visibility rules apply (Draft: admin web access only); server associations follow public server-detail access |
+| `PUT` | `/:fileId` | Admin session; idempotent attach; `200` with the library-file resource |
+| `DELETE` | `/:fileId` | Admin session; idempotent detach; `204` |
+
+The library and its download endpoints remain public, including files attached
+to Draft games. Deleting a game or server cascades its associations, never the
+shared library bytes. Associations have no inheritance, runtime, agent-install,
+or config-file integration. Association join tables are created by a
+generated database migration, applied automatically at server startup.
+
+### Attachment export and import
+
+Game and server exports include only that record's linked library ZIPs and their
+metadata, not unattached library entries or another record's attachments. Direct
+imports and registered-repo round trips create fresh library rows, stored copies,
+and links to the new parent. There is no deduplication or sharing across separate
+imports/exports; source library IDs and download URLs are not portable. Detaching
+an imported file still leaves its public library download available.
+
+The optional `libraryFiles` extension in `manifest.json` / `game-server.json` is:
+
+```json
+{
+  "libraryFiles": {
+    "version": 1,
+    "items": [{
+      "path": "library-files/12345678-1234-4234-8234-123456789abc.zip",
+      "name": "Tools",
+      "description": "Optional tools",
+      "os": "any",
+      "originalFilename": "tools.zip",
+      "size": 12345
+    }]
+  }
+}
+```
+
+Paths use `library-files/<lowercaseUUID>.zip`; `os` accepts `windows`, `linux`,
+`macos`, or `any`, and `size` is the nested ZIP's byte size. New exports always
+include the extension, with `items: []` when empty. Legacy manifests without it
+remain valid; malformed extensions or unsupported versions are rejected. The
+maximum is 256 attachments, still subject to the overall 1,000 ZIP-record and
+1,000,000-byte manifest limits. Nested library ZIPs remain opaque: no recursive
+extraction or malware scanning.
+
+Admin multipart `POST /api/v1/games/import` accepts field `file` and returns
+`201` with the new `GameResource`; there is no frontend game-import page.
+Server direct import remains `POST /api/v1/servers/import`, field `file`.
+Direct game import uses `REPO_IMPORT_MAX_BYTES` (64 GiB default) for both
+multipart ingestion and the import helper, plus the existing
+`REPO_IMPORT_MAX_ENTRY_BYTES`, `REPO_IMPORT_MAX_TOTAL_BYTES`, and
+`REPO_IMPORT_MAX_ENTRIES` extraction budgets. Direct HTTP ingestion uses
+`HTTP_TRANSFER_TIMEOUT_MS`; remote imports retain `REPO_IMPORT_TIMEOUT_MS`.
+Parent, library rows, and links commit in one database transaction; failures
+before commit clean up newly written files. This is compensating filesystem
+cleanup, not crash-atomic storage.
+
+The repo retains the original outer ZIP and preserves this manifest extension;
+it adds no separate library-file browse API or library schema. Repo name/icon
+edits may make ordinary served metadata differ from the embedded manifest, but
+all attachment descriptors/metadata must match the ZIP's embedded `libraryFiles`.
+
+Linked library source files must be complete; missing attachments fail the whole
+export. This does not change legacy server-export behavior that skips missing
+raw server archives/config files. Restart the main app and repo to load the new
+code; this extension requires no new database migration.
+
+Attachments consume main-app outer/export and aggregate extraction budgets
+(64 GiB defaults), deadlines, disk headroom, and shared transfer admission; they
+are not raw game/server archives subject to the separate 50 GiB archive cap.
+An uncapped library upload can be too large to export or ingest: the whole
+operation fails rather than omitting or truncating attachments.
+
+### Storage and transfers
+
+**The repo's selected-entry caps are independent of its 64 GiB outer ZIP cap.**
+In `repo/.env`, `REPO_ZIP_MAX_ENTRY_BYTES=536870912` defaults to 512 MiB per
+attachment/image and `REPO_ZIP_MAX_TOTAL_BYTES=2147483648` to 2 GiB combined
+selected metadata, images, and library attachments. Opaque nested library ZIPs
+count as decompressed outer-entry content even though their contents are not
+recursively extracted. Larger files require explicitly raising these existing
+repo settings as well as satisfying main-app limits, proxy limits, disk space,
+and deadlines. There are no automatic overrides or new environment variables;
+exceeding a limit fails the whole operation without dropping attachments.
+
+Store bytes privately under `server/data/library-files`, not a static mount.
+Private filesystem storage does not make the public download endpoint private.
+ZIP validation is container sanity only: no extraction, full CRC verification,
+or malware scanning.
+
+Uploads are disk-streamed without full-file buffering or an application upload
+byte cap. They use shared two-transfer process-local admission and the existing
+`HTTP_TRANSFER_TIMEOUT_MS` (default `21600000`, six hours), not the game/server
+archive byte caps. Filesystem/storage/proxy limits still apply; uncapped admin
+uploads can exhaust disk. Uploads are browser-request-bound, not background or
+resumable; a failed/lost response may follow persistence, so inspect the list
+before retrying.
+
+No new environment setting is required. Operators should ensure proxy body
+limits, buffering, and timeouts suit large files and consider a dedicated volume,
+quota, and monitoring. Do not claim very large uploads have been verified end to end.
 
 ## Client (Vue 3 + Pinia)
 
@@ -1173,6 +1380,8 @@ Vite proxy in `vite.config.ts`:
 - `/uploads` → `http://localhost:3000`
 - `/ws` → `ws://localhost:3000`
 
+`server.allowedHosts: ['.local']` lets the Vite dev server accept the mDNS `<name>.local` Host header.
+
 ## Running the App
 
 The project runs as plain processes — no containers.
@@ -1201,6 +1410,12 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 |---|---|---|
 | `PORT` | 3000 | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
+| `MDNS_ENABLED` | `true` | Enable the built-in mDNS/DNS-SD responder |
+| `MDNS_HOSTNAME` | `lannexus` | Single DNS label advertised as `<hostname>.<domain>` |
+| `MDNS_DOMAIN` | `local` | Dotted DNS domain; non-`local` values warn because OS mDNS resolvers only resolve `.local` |
+| `MDNS_INTERFACE` | unset | Optional interface name or IPv4 address override; invalid values fall back to auto-selection |
+| `MDNS_SERVICE_NAME` | `lanNexus2` | DNS-SD instance name; no leading/trailing/consecutive dots |
+| `MDNS_SERVICE_PORT` | `5173` | Advertised SRV port; set to the API `PORT` when the packaged build serves the client |
 | `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` | Raw game/server archive upload limit (50 GiB); agent install limit is unchanged |
 | `SERVER_IMPORT_MAX_BYTES` | `68719476736` | Server export ZIP import limit (64 GiB) |
 | `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
@@ -1246,7 +1461,7 @@ Open `http://localhost:5173`.
 
 The API runs a native client UDP discovery responder on `0.0.0.0:50000`. It accepts only `lannexus://get_ip` and unicasts JSON (`protocol`, `port`, `serverName`, `version`, `maintenance`) to the sender's IP and source port. The native client binds port `0` for an OS-assigned reply port. It advertises HTTP on `PORT`, not the Vite port. `SERVER_NAME` defaults to `LAN Nexus Server`; set `UDP_DISCOVERY_ENABLED=false` to disable discovery. Allow server UDP `50000`, client application UDP replies, and the API's TCP port through LAN firewalls. Startup/socket failures are logged without stopping HTTP.
 
-There is no mDNS/Avahi responder. Vite binds to `0.0.0.0`, so other devices on the LAN reach the app at `http://<host-ip>:5173` (the client proxy then talks to the API on `localhost:3000` of the host). `.local` hostnames are no longer advertised; use the host's IP address.
+The API runs a built-in mDNS/DNS-SD responder (no Avahi or systemd-resolved) that advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`), so other devices on the LAN reach the app at `http://lannexus.local:5173` (the client proxy then talks to the API on `localhost:3000` of the host). Set `MDNS_INTERFACE` when the host has multiple LAN interfaces and `MDNS_ENABLED=false` to opt out. The advertised `MDNS_SERVICE_PORT` defaults to the Vite port (`5173`); set it to the API `PORT` when a packaged build serves the client from the API.
 
 When using Discord login, register the callback URL that matches how you reach the server, e.g. `http://<host-ip>:3000/api/v1/auth/discord/callback` in the Discord Developer Portal.
 

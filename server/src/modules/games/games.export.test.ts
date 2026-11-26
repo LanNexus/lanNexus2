@@ -96,6 +96,7 @@ describe('exportGame', () => {
     expect(manifest.name).toBe('Test Game');
     expect(manifest.type).toBe('FPS');
     expect(manifest.platform).toBe('steam');
+    expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
   });
 
   it('includes image files in the zip', async () => {
@@ -263,7 +264,7 @@ describe('exportGame', () => {
     expect(manifest.anotherNewField).toBe(42);
   });
 
-  it('handles missing files gracefully — keeps original URL', async () => {
+  it('fails when a referenced file is missing', async () => {
     const game = {
       id: 'missing-test',
       name: 'Missing File Game',
@@ -302,14 +303,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = await exportTest(game);
-    const zip = new AdmZip(buffer);
-
-    const manifestEntry = zip.getEntry('manifest.json');
-    const manifest = JSON.parse(manifestEntry!.getData().toString());
-
-    // Missing file — original URL preserved
-    expect(manifest.icon).toBe('/uploads/games/nonexistent.png');
+    expect(() => exportTest(game)).toThrow('Export source file is missing: icon');
   });
 
   it('never reads files outside the uploads directory', async () => {
@@ -352,15 +346,7 @@ describe('exportGame', () => {
       updatedAt: new Date(),
     } satisfies Game;
 
-    const { buffer } = await exportTest(game);
-    const zip = new AdmZip(buffer);
-    const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
-
-    // Non-file columns are preserved verbatim; file columns that escape the
-    // uploads directory keep their original URL instead of being read.
-    expect(manifest.description).toBe('/uploads/../../../../etc/passwd');
-    expect(manifest.icon).toBe('/uploads/../secret.png');
-    expect(zip.getEntries().filter((e) => e.entryName.startsWith('images/'))).toHaveLength(0);
+    expect(() => exportTest(game)).toThrow('Export source file is missing: icon');
   });
 
   it('sanitizes game name in filename', async () => {

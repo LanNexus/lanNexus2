@@ -97,6 +97,13 @@ bun run dev
 
 Serves the repo API on `http://localhost:4000` under `/games` and `/servers`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` and `REPO_SERVER_ZIPS_DIR` so archives already on disk are indexed immediately. Set `REPO_AUTH_TOKEN` in `repo/.env` to require a bearer token on write endpoints; reads stay public. Admins can upload local games and servers to a registered repository and remove them from the client's repository pages. See `repo/README.md` for details.
 
+Game uploads run in the background after acceptance: closing or refreshing the
+browser does not cancel them. Pending uploads appear in the repository game
+list, with status restored on reconnect (no percentage or automatic retry).
+An API restart loses upload history and does not resume work; check the remote
+repository before retrying an uncertain upload. This applies only to game
+uploads, not imports or server uploads.
+
 The main app accepts raw game/server archives up to 50 GiB by default; outer
 export ZIP transfers have a 64 GiB budget and six-hour deadlines. Exports stream
 as ZIP64, even for small files, directly to browser downloads without a Blob; repo uploads stage a
@@ -119,6 +126,77 @@ bun run dev -- --server http://localhost:3000 --name "Living Room PC"
 ```
 
 The agent registers itself with the API, streams logs and host info over a WebSocket, and serves the lifecycle HTTP API the central server calls for game-server installs and start/stop triggers. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. See `agent/README.md` for details.
+
+## File Library
+
+Open `/files` to browse and download public files, with search and an OS filter.
+Admins can upload ZIP files with a name, description, and required OS selection:
+`windows`, `linux`, `macos`, or `any`. OS is descriptive metadata, not a
+compatibility check. Editing and deleting library entries are not supported.
+Files are public, not secret storage. ZIP validation checks container sanity
+only; it does not extract files, fully verify CRCs, or scan for malware.
+
+Admins can link existing library files to multiple games and servers using
+**Files** on each existing record's **Edit** page. Create the record first;
+detail pages provide downloads. Linking and detaching take effect immediately,
+independently of saving the form. Detach removes only the link: it does not
+delete the file or revoke public downloads. Files remain public even when linked
+to a Draft game. Deleting a game or server removes its links, not shared files.
+Game and server exports include their linked library ZIPs and metadata. Direct
+imports and repository round trips restore fresh library entries and links;
+each import makes independent copies, without deduplication or shared source
+IDs. Unattached files are not exported. Attachments are not inherited and do not
+affect installation, launch, agents, or server configs.
+
+Admins can directly import a game export with multipart
+`POST /api/v1/games/import` (field `file`, returns `201` with the new game).
+There is no frontend game-import page. Server exports use the existing
+`POST /api/v1/servers/import` endpoint with the same field.
+Direct game import uses the existing `REPO_IMPORT_MAX_BYTES` outer ZIP cap
+(64 GiB default) and repo-import extraction budgets. Its HTTP deadline is
+`HTTP_TRANSFER_TIMEOUT_MS`; remote imports keep `REPO_IMPORT_TIMEOUT_MS`.
+
+Exports carry a versioned `libraryFiles` manifest extension, including an empty
+list when no files are linked. Older exports without it remain importable;
+malformed or unsupported extensions are rejected. Up to 256 attachments fit
+within the existing 1,000 ZIP-record and 1,000,000-byte manifest limits. Nested
+library ZIPs are copied, not recursively extracted or scanned for malware.
+See the [archive contract](repo/README.md#linked-library-files).
+Missing linked library source files fail export; this does not change legacy
+server-export skipping of missing raw archives/config files. Restart the main
+app and repo after updating; no new database migration is needed for this extension.
+
+Uploads stream to disk without a full-file memory buffer or an application byte
+cap. They share the API's two-transfer, process-local admission limit and existing
+`HTTP_TRANSFER_TIMEOUT_MS` deadline (six hours by default). Storage, filesystem,
+and reverse-proxy limits still apply; uncapped admin uploads can exhaust disk.
+Uploads remain browser-request-bound, not background or resumable transfers.
+After a failed or lost response, inspect the list before retrying: the file may
+already have been saved. Downloads stream as attachments and support byte ranges.
+
+**Repo attachment limits are lower than the outer ZIP limit:** in `repo/.env`,
+`REPO_ZIP_MAX_ENTRY_BYTES` defaults to `536870912` (512 MiB per attachment/image)
+and `REPO_ZIP_MAX_TOTAL_BYTES` to `2147483648` (2 GiB combined selected metadata,
+images, and library attachments). An opaque nested ZIP still counts as selected
+outer-entry decompressed content; its contents are not recursively extracted.
+The repo's `REPO_MAX_UPLOAD_BYTES` (64 GiB) is a separate outer ZIP cap.
+Larger attachments require explicitly raising these existing repo settings;
+there are no automatic overrides or new environment variables.
+
+Attachments also consume main-app outer/export and aggregate import budgets
+(64 GiB defaults), not the separate 50 GiB raw game/server archive cap. An
+uncapped library upload may be too large to export or ingest: the whole operation
+fails instead of dropping or truncating attachments. Main-app limits, proxy
+limits, deadlines, disk requirements, and transfer admission still apply.
+Imports commit the parent, library rows,
+and links together, cleaning up newly written files on pre-commit failure;
+filesystem cleanup is not crash-atomic.
+
+No File Library-specific environment change is required. Ensure proxy request
+body limits, buffering, and timeouts suit large files; a dedicated storage volume,
+quota, and disk monitoring are recommended. Library bytes live in
+`server/data/library-files`, outside static uploads, and are served only through
+the public download endpoint. Very large uploads have not been verified end to end.
 
 ## Server configuration
 
@@ -349,11 +427,30 @@ options rather than retaining stale URLs per player.
 
 ## LAN access
 
-There is no mDNS/Avahi responder. Vite binds to `0.0.0.0`, so devices on the same network can reach the web client at `http://<host-ip>:5173`. Use the host's IP address in place of `localhost` in `APP_URL`, `CORS_ORIGIN`, and the Discord redirect URI when serving a LAN.
+The API includes a built-in mDNS/DNS-SD responder (no Avahi or
+systemd-resolved). It advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>`, default
+`lannexus.local`, so devices on the same network can reach the web client at
+`http://lannexus.local:5173`. Configure `MDNS_HOSTNAME`, `MDNS_DOMAIN`, and
+`MDNS_SERVICE_PORT` in `server/.env`, and set `MDNS_INTERFACE` when the host
+has more than one LAN interface. Set `MDNS_ENABLED=false` to opt out.
+
+Vite binds to `0.0.0.0` and its dev server allowlists the `.local` Host header
+(`server.allowedHosts: ['.local']`), so the advertised name resolves in the
+browser. Use the host's IP address in place of `localhost` in `APP_URL`,
+`CORS_ORIGIN`, and the Discord redirect URI when serving a LAN.
 
 The API also listens on UDP `50000` for the native client's `lannexus://get_ip` broadcast. It replies directly to the sender's IP and source port with JSON containing `protocol`, `port`, `serverName`, `version`, and `maintenance`. The native client binds an OS-assigned reply port rather than reserving `50001`. The advertised endpoint is HTTP on the API's configured `PORT`, not the Vite port or `APP_URL`; the client uses the reply's source IP to reach it. Older clients using `lanlauncher://get_ip` must be updated; that address is no longer accepted.
 
-Allow inbound UDP `50000` and TCP `3000` (or your configured API port) on the server's private/LAN firewall profile, and allow UDP replies for the native client application. Both devices must be on a network that permits LAN broadcasts. No `.local` DNS setup is needed. Set `UDP_DISCOVERY_ENABLED=false` to opt out. Discovery failures are logged without stopping the HTTP API.
+Allow inbound UDP `50000`, UDP `5353`, and TCP `3000` (or your configured API
+port) on the server's private/LAN firewall profile, and allow UDP replies for
+the native client application. Both devices must be on a network that permits
+LAN broadcasts and multicast. Set `UDP_DISCOVERY_ENABLED=false` to opt out of
+UDP discovery; discovery failures are logged without stopping the HTTP API.
+
+Docker multicast does not cross the default bridge network. Run the app with
+`network_mode: host` or a macvlan network, or set `MDNS_INTERFACE`; the
+responder logs a warning when it selects a container bridge interface. On
+macOS, `mDNSResponder` may already own UDP `5353` and prevent binding.
 
 ## Scripts
 

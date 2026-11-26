@@ -8,17 +8,18 @@ import { steamgridDbProvider } from './providers/steamgriddb';
 import type { FinderAssets } from './types';
 
 const assets: FinderAssets = {
-  grids: [{ id: 1, url: 'https://cdn.example/card.png', thumb: '', score: 1, style: '' }],
-  heroes: [{ id: 2, url: 'https://cdn.example/hero.png', thumb: '', score: 1, style: '' }],
-  logos: [{ id: 3, url: 'https://cdn.example/logo.png', thumb: '', score: 1, style: '' }],
-  icons: [{ id: 4, url: 'https://cdn.example/icon.png', thumb: '', score: 1, style: '' }],
+  grids: [{ id: 1, url: 'https://8.8.8.8/card.png', thumb: '', score: 1, style: '' }],
+  heroes: [{ id: 2, url: 'https://8.8.8.8/hero.png', thumb: '', score: 1, style: '' }],
+  logos: [{ id: 3, url: 'https://8.8.8.8/logo.png', thumb: '', score: 1, style: '' }],
+  icons: [{ id: 4, url: 'https://8.8.8.8/icon.png', thumb: '', score: 1, style: '' }],
 };
+const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
 const paths: string[] = [];
 const restores: (() => void)[] = [];
 
 function setup() {
   const provider = spyOn(steamgridDbProvider, 'getAssets').mockResolvedValue(assets);
-  const fetchMock = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('image'));
+  const fetchMock = spyOn(globalThis, 'fetch').mockImplementation((async () => new Response(image)) as unknown as typeof fetch);
   const randomUUID = crypto.randomUUID;
   const uuidMock = spyOn(crypto, 'randomUUID').mockImplementation(() => {
     const id = randomUUID();
@@ -36,7 +37,7 @@ afterEach(async () => {
 
 test('downloads only selected artwork as local full-resolution images', async () => {
   const { provider, fetchMock } = setup();
-  fetchMock.mockResolvedValueOnce(new Response('card')).mockResolvedValueOnce(new Response('icon'));
+  fetchMock.mockResolvedValueOnce(new Response(image)).mockResolvedValueOnce(new Response(image));
   const result = await downloadFinderArtwork({ sgdbId: '123', assets: { grid: 1, icon: 4 } });
   expect(provider).toHaveBeenCalledWith('123');
   expect(Object.keys(result)).toEqual(['imageCard', 'icon']);
@@ -46,7 +47,7 @@ test('downloads only selected artwork as local full-resolution images', async ()
   for (const [field, url] of Object.entries(result)) {
     expect(url).toMatch(/^\/uploads\/games\/[\w-]+\.png$/);
     const file = path.join(UPLOAD_DIR, path.basename(url));
-    expect(await Bun.file(file).text()).toBe(field === 'icon' ? 'icon' : 'card');
+    expect(Buffer.from(await Bun.file(file).arrayBuffer())).toEqual(image);
   }
 });
 
@@ -59,13 +60,12 @@ test('rejects stale or wrong-category asset IDs before downloading anything', as
 
 test('surfaces download failure and removes earlier downloads', async () => {
   const { fetchMock } = setup();
-  fetchMock.mockResolvedValueOnce(new Response('image'))
+  fetchMock.mockResolvedValueOnce(new Response(image))
     .mockResolvedValueOnce(new Response('unavailable', { status: 502 }));
   await expect(downloadFinderArtwork({ sgdbId: '123', assets: { grid: 1, hero: 2 } }))
     .rejects.toThrow('Failed to download heroImage artwork');
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(paths).toHaveLength(1);
-  expect(await Bun.file(paths[0]!).exists()).toBe(false);
+  for (const file of paths) expect(await Bun.file(file).exists()).toBe(false);
 });
 
 test('surfaces provider failures without downloading anything', async () => {

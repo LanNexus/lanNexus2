@@ -5,6 +5,7 @@ import { agents, games, servers, serverReadiness, type Agent, type Game, type Se
 import { isUniqueConstraintError } from '../../db/errors';
 import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../../shared/errors';
 import { broadcast } from '../../ws';
+import { noteAgentContact } from '../../ws/agent';
 import { ROLES } from '../../shared/permissions';
 import { ServerResource } from './servers.resource';
 import { parseServerId } from './parse-id';
@@ -303,7 +304,10 @@ export async function updateInstallStatus(req: Request) {
     installStatus: input.installStatus ?? (input.isInstalled ? 'idle' : 'failed'),
   }, { agentId: req.agent?.id });
 
-  if (req.agent) await markAgentOnline(req.agent.id);
+  if (req.agent) {
+    noteAgentContact(req.agent.id);
+    await markAgentOnline(req.agent.id);
+  }
 
   // Atomically consume the one-shot request so a retried success report cannot
   // start the same server twice. Persist before scheduling the command.
@@ -356,7 +360,10 @@ export async function updateRunStatus(req: Request) {
     ...(input.status === 'running' ? { isInstalled: true, installStatus: 'idle' } : {}),
   }, { agentId: req.agent?.id });
 
-  if (req.agent) await markAgentOnline(req.agent.id);
+  if (req.agent) {
+    noteAgentContact(req.agent.id);
+    await markAgentOnline(req.agent.id);
+  }
 
   if (row.status === 'starting' && configured) {
     beginReadiness({ ...context, server: row });
@@ -388,7 +395,10 @@ export async function heartbeat(req: Request) {
   }
 
   const row = await persistStatus(id, updates, { agentId: req.agent?.id });
-  if (req.agent) await markAgentOnline(req.agent.id);
+  if (req.agent) {
+    noteAgentContact(req.agent.id);
+    await markAgentOnline(req.agent.id);
+  }
   if (row.status === 'starting' && configured) {
     beginReadiness({ ...context, server: row });
     void checkReadiness(id).catch((error) => logger.error('Readiness check failed', { serverId: id, error: String(error) }));

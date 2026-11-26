@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import path from 'node:path';
 import { unlink } from 'node:fs/promises';
-import { UPLOAD_BASE_URL, UPLOAD_DIR } from '@/middleware/upload';
+import { UPLOAD_DIR } from '@/middleware/upload';
+import { downloadArtwork } from '@/modules/games/artwork-storage';
 import { BadRequestError, BadGatewayError } from '@/shared/errors';
 import { steamgridDbProvider } from '@/modules/games/finder/providers/steamgriddb';
 import type { DownloadArtworkInput } from '@/modules/games/games.validation';
@@ -9,13 +9,11 @@ import type { FinderAsset } from '@/modules/games/finder/types';
 
 export async function downloadAsset(asset: FinderAsset | undefined): Promise<string | null> {
   if (!asset) return null;
-  const res = await fetch(asset.url);
-  if (!res.ok) return null;
-  const ext = asset.url.split('.').pop()?.split('?')[0] || 'png';
-  const filename = `${crypto.randomUUID()}.${ext}`;
-  const blob = await res.blob();
-  await Bun.write(path.join(UPLOAD_DIR, filename), blob);
-  return `${UPLOAD_BASE_URL}/${filename}`;
+  try {
+    return (await downloadArtwork(asset.url.startsWith('//') ? `https:${asset.url}` : asset.url)).url;
+  } catch {
+    return null;
+  }
 }
 
 const ARTWORK_FIELDS = [

@@ -7,7 +7,7 @@ import { useReposStore } from '../stores/repos';
 import { useAuthStore } from '../stores/auth';
 import { listGames } from '../api/games';
 import type { Game } from '../api/games';
-import type { RemoteGameSummary } from '../api/repos';
+import type { RemoteGameSummary, RepoUploadJob } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import { formatBytes, formatDate } from '../utils/format';
@@ -32,6 +32,45 @@ const importError = ref('');
 const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
+const uploadRestartNotice = ref(false);
+let remoteLoadRequest = 0;
+
+const repoUploadJobs = computed(() => store.uploadJobs
+  .filter((job) => job.repoId === repoId.value && !store.dismissedUploadIds.includes(job.id))
+  .sort((a, b) => b.createdAt.localeCompare(a.createdAt) ||
+    Number(b.status === 'running') - Number(a.status === 'running') ||
+    b.updatedAt.localeCompare(a.updatedAt)));
+
+// One representation per game: an active/failed upload takes the place of its
+// existing remote card. Successful uploads use normal cards after reconciliation.
+const visibleUploadJobs = computed(() => {
+  const seen = new Set<string>();
+  return repoUploadJobs.value.filter((job) => {
+    if (seen.has(job.gameId)) return false;
+    seen.add(job.gameId);
+    if (job.status === 'succeeded') {
+      return !remoteGames.value.some((game) => game.id === job.gameId);
+    }
+    return true;
+  });
+});
+const visibleRemoteGames = computed(() => remoteGames.value.filter(
+  (game) => !visibleUploadJobs.value.some((job) => job.gameId === game.id),
+));
+
+function uploadStatus(job: RepoUploadJob): string {
+  if (job.status === 'succeeded') return 'Uploaded';
+  if (job.status === 'failed') return job.error?.outcomeUnknown ? 'Upload outcome uncertain' : 'Upload failed';
+  if (job.phase === 'preparing') return 'Preparing archive';
+  if (job.phase === 'finalizing') return 'Finalizing upload';
+  return 'Uploading';
+}
+
+function uploadImage(job: RepoUploadJob): string | null {
+  const game = remoteGames.value.find((item) => item.id === job.gameId) ||
+    uploadGames.value.find((item) => item.id === job.gameId);
+  return game ? imageFor(game) : null;
+}
 
 // Write access is gated on the repo having a stored upload token.
 const canWrite = computed(() => Boolean(repo.value?.hasAuthToken));
@@ -60,20 +99,26 @@ let uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let uploadRequestId = 0;
 
 async function loadRemoteGames() {
+  const request = ++remoteLoadRequest;
+  const id = repoId.value;
   remoteError.value = '';
   try {
-    await store.fetchRemoteGames(repoId.value, { page: currentPage.value });
+    await store.fetchRemoteGames(id, { page: currentPage.value });
   } catch (e: any) {
+    if (request !== remoteLoadRequest || id !== repoId.value) return;
     remoteError.value = e?.response?.data?.message || 'Failed to load games from this repository.';
   }
 }
 
 async function loadRepo() {
+  const id = repoId.value;
   repoLoading.value = true;
   repoError.value = '';
   store.clearRemoteGames();
+  void store.fetchUploadJobs(id);
   try {
-    const loaded = await store.fetchRepo(repoId.value);
+    const loaded = await store.fetchRepo(id);
+    if (id !== repoId.value) return;
     if (!loaded) {
       repoError.value = 'Repository not found.';
       return;
@@ -83,7 +128,7 @@ async function loadRepo() {
   } catch (e: any) {
     repoError.value = e?.response?.data?.message || 'Failed to load repository.';
   } finally {
-    repoLoading.value = false;
+    if (id === repoId.value) repoLoading.value = false;
   }
 }
 
@@ -103,7 +148,7 @@ function handlePageChange(page: number) {
   loadRemoteGames();
 }
 
-function imageFor(game: RemoteGameSummary): string | null {
+function imageFor(game: Pick<RemoteGameSummary, 'imageCard' | 'headerImage' | 'logo' | 'icon'>): string | null {
   return game.imageCard || game.headerImage || game.logo || game.icon || null;
 }
 
@@ -194,19 +239,43 @@ function closeUpload() {
 async function confirmUpload() {
   const game = selectedLocalGame.value;
   if (!game || store.isUploading(repoId.value, game.id)) return;
+  const id = repoId.value;
   uploadError.value = '';
   try {
-    await store.uploadGameToRepo(repoId.value, game.id);
+    await store.uploadGameToRepo(id, game.id);
+    if (id !== repoId.value || auth.user?.role !== 'admin') return;
     closeUpload();
-    successMessage.value = `"${game.name}" was uploaded to the repository.`;
-    // New uploads sort to the top of the remote list, so return to page 1.
-    currentPage.value = 1;
-    await loadRemoteGames();
   } catch (e: any) {
+    if (id !== repoId.value || auth.user?.role !== 'admin') return;
     uploadError.value =
-      e?.response?.data?.message || 'Failed to upload game to the repository.';
+      e?.response?.data?.message ||
+      'Could not confirm the upload was accepted. Check upload status and the repository before trying again.';
   }
 }
+
+watch(
+  () => repoUploadJobs.value.filter((job) => job.status === 'succeeded')
+    .map((job) => `${job.id}:${job.revision}`).sort().join(','),
+  (completed, previous) => {
+    if (completed && completed !== previous && auth.user?.role === 'admin') {
+      void loadRemoteGames();
+    }
+  },
+);
+
+watch(() => store.uploadInstanceId, (instance, previous) => {
+  if (instance && previous && instance !== previous) {
+    uploadRestartNotice.value = true;
+    void loadRemoteGames();
+  }
+});
+
+watch(() => auth.user?.role, (role) => {
+  if (role === 'admin') return;
+  closeUpload();
+  uploadGames.value = [];
+  uploadRestartNotice.value = false;
+});
 
 // ── Remove flow ───────────────────────────────────────────────────────────
 
@@ -263,6 +332,7 @@ watch(
     searchInput.value = '';
     store.setRemoteSearch('');
     successMessage.value = '';
+    uploadRestartNotice.value = false;
     closeDetails();
     closeUpload();
     closeRemove();
@@ -271,6 +341,7 @@ watch(
 );
 
 onUnmounted(() => {
+  remoteLoadRequest++;
   if (debounceTimer) clearTimeout(debounceTimer);
   if (uploadDebounceTimer) clearTimeout(uploadDebounceTimer);
 });
@@ -321,6 +392,17 @@ onUnmounted(() => {
         {{ successMessage }}
       </div>
 
+      <div v-if="uploadRestartNotice" class="alert alert-warning text-sm py-2 mb-4" role="status">
+        Upload history was reset after an API restart. Check this repository before retrying an upload.
+      </div>
+      <div v-if="store.uploadSyncErrors[repoId]" class="alert alert-warning text-sm py-2 mb-4" role="status">
+        <span>{{ store.uploadSyncErrors[repoId] }}</span>
+        <button class="btn btn-sm btn-ghost" @click="store.fetchUploadJobs(repoId)">Refresh status</button>
+      </div>
+      <p v-if="!store.uploadConnected && repoUploadJobs.some((job) => job.status === 'running')" class="text-sm opacity-70 mb-4" role="status">
+        Live upload updates disconnected. Status will refresh when the connection returns.
+      </p>
+
       <!-- Write access requires a stored upload token -->
       <div v-if="!canWrite" class="alert alert-info text-sm py-2 mb-4">
         This repository has no upload token configured.
@@ -342,16 +424,43 @@ onUnmounted(() => {
       </div>
 
       <!-- Loading -->
-      <div v-if="remoteLoading && remoteGames.length === 0" class="flex justify-center py-12">
+      <div v-if="remoteLoading && remoteGames.length === 0 && visibleUploadJobs.length === 0" class="flex justify-center py-12">
         <span class="loading loading-spinner loading-lg"></span>
       </div>
 
       <!-- Remote games grid -->
       <div
-        v-else-if="remoteGames.length > 0"
+        v-else-if="remoteGames.length > 0 || visibleUploadJobs.length > 0"
         class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
       >
-        <div v-for="game in remoteGames" :key="game.id" class="card bg-base-100 shadow-md flex flex-col">
+        <div v-for="job in visibleUploadJobs" :key="`upload:${job.id}`" class="card bg-base-100 shadow-md flex flex-col">
+          <figure class="bg-base-300 h-40 overflow-hidden flex items-center justify-center">
+            <img v-if="uploadImage(job)" :src="uploadImage(job)!" :alt="job.gameName" class="w-full h-full object-cover" />
+            <Upload v-else class="w-10 h-10 opacity-20" aria-hidden="true" />
+          </figure>
+          <div class="card-body p-4 flex flex-col gap-2 flex-1">
+            <h3 class="font-semibold text-sm leading-snug line-clamp-2">{{ job.gameName }}</h3>
+            <p class="text-sm flex items-center gap-2" role="status" aria-live="polite">
+              <span v-if="job.status === 'running'" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+              <span :class="{ 'text-error': job.status === 'failed' }">{{ uploadStatus(job) }}</span>
+            </p>
+            <p v-if="job.status === 'running'" class="text-xs opacity-70">
+              You can leave this page. The upload continues in the background.
+            </p>
+            <p v-if="job.error" class="text-sm break-words">{{ job.error.message }}</p>
+            <p v-if="job.error?.outcomeUnknown" class="text-xs opacity-70">
+              Check the repository before uploading again.
+            </p>
+            <p v-if="job.status === 'succeeded'" class="text-xs opacity-70">
+              Upload completed. The game is not in the current page or search results.
+            </p>
+            <div v-if="job.status !== 'running'" class="mt-auto pt-2 flex justify-end">
+              <button class="btn btn-sm btn-ghost" @click="store.dismissUpload(job.id)">Dismiss</button>
+              <button v-if="job.status === 'succeeded'" class="btn btn-sm btn-ghost" @click="loadRemoteGames">Refresh list</button>
+            </div>
+          </div>
+        </div>
+        <div v-for="game in visibleRemoteGames" :key="game.id" class="card bg-base-100 shadow-md flex flex-col">
           <figure v-if="imageFor(game)" class="bg-base-300 h-40 overflow-hidden">
             <img :src="imageFor(game)!" :alt="game.name" class="w-full h-full object-cover" />
           </figure>
@@ -537,12 +646,13 @@ onUnmounted(() => {
                 ? 'border-primary bg-primary/10'
                 : 'border-base-300 hover:bg-base-200'
             "
+            :disabled="store.isUploading(repoId, game.id)"
             @click="selectedLocalGame = game"
           >
             <span class="flex-1 min-w-0">
               <span class="block font-medium truncate">{{ game.name }}</span>
               <span class="block text-xs opacity-60">
-                {{ game.type || 'Other' }} · {{ game.status || 'Unknown' }}
+                {{ store.isUploading(repoId, game.id) ? 'Upload in progress' : `${game.type || 'Other'} · ${game.status || 'Unknown'}` }}
               </span>
             </span>
             <Check

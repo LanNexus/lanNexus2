@@ -40,7 +40,7 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
     _defineComponent: defineComponent, ref, computed, onMounted: () => {}, onUnmounted: () => {}, watch, nextTick,
     useRouter: () => ({ push() {}, replace() {} }), useRoute: () => route,
     useServersStore: () => store, useAuthStore: () => ({ user: { role: 'admin' } }),
-    listGames: () => {}, listAgents: () => {}, PageLayout: {}, FormField: {}, RunScripts: {},
+    listGames: () => {}, listAgents: () => {}, PageLayout: {}, FormField: {}, RunScripts: {}, LibraryFileAttachments: {},
     configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes, confirm: () => controls.confirm,
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));

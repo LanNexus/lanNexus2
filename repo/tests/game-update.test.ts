@@ -1,10 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { getGameById, updateGame } from '@/db/games.repository';
 import { createIngestService } from '@/ingest/ingest.service';
 import { parseManifest } from '@/ingest/manifest';
-import { updateGameName } from '@/modules/games/game-update';
+import { updateGameName, updateGameNameAndIcon } from '@/modules/games/game-update';
 import { InternalError, NotFoundError, ValidationError } from '@/shared/errors';
 import { createTestContext, TestContext, uploadForm } from './helpers/app';
 import { makeGameZip, PNG_BYTES } from './helpers/zip';
@@ -32,6 +32,7 @@ describe('updateGame repository', () => {
 
     const result = updateGame(ctx.db, id, {
       name: 'Edited',
+      icon: before?.icon ?? null,
       manifest: '{"id":"game-1"}',
       updatedAt,
     });
@@ -50,6 +51,7 @@ describe('updateGame repository', () => {
   it('returns false for an unknown id', () => {
     const result = updateGame(ctx.db, 'missing', {
       name: 'Edited',
+      icon: null,
       manifest: '{}',
       updatedAt: '2026-02-02T00:00:00.000Z',
     });
@@ -222,5 +224,93 @@ describe('IngestService.runExclusive', () => {
 
     const next = await ingest.runExclusive('game-1', async () => 'ok');
     expect(next).toBe('ok');
+  });
+});
+
+describe('updateGameNameAndIcon', () => {
+  let ctx: TestContext;
+  const id = 'game-1';
+
+  beforeEach(() => {
+    ctx = createTestContext();
+  });
+
+  afterEach(() => {
+    ctx.cleanup();
+  });
+
+  async function seed(images: Record<string, Uint8Array> = {}): Promise<void> {
+    const res = await ctx.app.request('/games', {
+      method: 'POST',
+      body: uploadForm(makeGameZip({ id, name: 'Game One' }, images)),
+    });
+    expect(res.status).toBe(201);
+  }
+
+  function iconEntries(): string[] {
+    try {
+      return readdirSync(path.join(ctx.config.REPO_IMAGES_DIR, id));
+    } catch {
+      return [];
+    }
+  }
+
+  it('uploads an icon, updates both representations, and removes the old icon', async () => {
+    await seed({ 'icon.png': PNG_BYTES });
+
+    const result = await updateGameNameAndIcon({ config: ctx.config, db: ctx.db }, id, {
+      icon: new Blob([PNG_BYTES]),
+    });
+
+    expect(result.row.name).toBe('Game One');
+    expect(result.row.icon).toMatch(/^images\/icon-[A-Za-z0-9_-]+\.png$/);
+    expect(result.manifest.icon).toBe(result.row.icon);
+    expect(iconEntries()).not.toContain('icon.png');
+    expect(iconEntries().some((name) => name.startsWith('icon-'))).toBe(true);
+  });
+
+  it('preserves the supplied name/icon counterpart', async () => {
+    await seed({ 'icon.png': PNG_BYTES });
+
+    const nameOnly = await updateGameNameAndIcon({ config: ctx.config, db: ctx.db }, id, {
+      name: 'Renamed',
+    });
+    expect(nameOnly.row.name).toBe('Renamed');
+    expect(nameOnly.row.icon).toBe('images/icon.png');
+
+    const iconOnly = await updateGameNameAndIcon({ config: ctx.config, db: ctx.db }, id, {
+      icon: new Blob([PNG_BYTES]),
+    });
+    expect(iconOnly.manifest.name).toBe('Renamed');
+  });
+
+  it('rejects an empty update', async () => {
+    await seed();
+    const err = await updateGameNameAndIcon(
+      { config: ctx.config, db: ctx.db },
+      id,
+      {},
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ValidationError);
+  });
+
+  it('rolls back a staged icon when the database write fails', async () => {
+    await seed();
+    ctx.db
+      .query(
+        `CREATE TRIGGER fail_icon_update BEFORE UPDATE ON games
+         WHEN NEW.name = 'Trigger Fail'
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END;`,
+      )
+      .run();
+
+    const err = await updateGameNameAndIcon({ config: ctx.config, db: ctx.db }, id, {
+      name: 'Trigger Fail',
+      icon: new Blob([PNG_BYTES]),
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(InternalError);
+    expect(getGameById(ctx.db, id)?.name).toBe('Game One');
+    expect(iconEntries().some((name) => name.startsWith('icon-'))).toBe(false);
   });
 });

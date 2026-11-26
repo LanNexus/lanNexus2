@@ -1,50 +1,14 @@
-import { stat } from 'node:fs/promises';
 import { env } from '../../config';
 import type { Repo, Server, ServerConfig } from '../../db/schema';
 import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
 import { exportServer } from '../servers/servers.export';
-import { serverArchiveUrlToPath, serverConfigUrlToPath } from '../../middleware/upload';
+import { prepareLibraryFiles, type PreparedLibraryFiles } from '@/modules/library-files/library-files.bundle';
+import { zipPlanBytes } from '@/shared/utils/zip-export';
 import { authHeaders, rejectToken, requireToken } from './proxy.service';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
 import { uploadZip } from './multipart-upload';
 
 const UPLOAD_RESPONSE_MAX_BYTES = 10_000_000;
-
-/**
- * Sum the on-disk size of the server archive plus its config files.
- * Fail fast before staging the streaming export to disk.
- */
-async function sumServerFileBytes(server: Server, configs: ServerConfig[]): Promise<number> {
-  let total = 0;
-
-  if (server.archive) {
-    const filePath = serverArchiveUrlToPath(server.archive);
-    if (filePath) {
-      try {
-        total += (await stat(filePath)).size;
-      } catch {
-        // Missing files are skipped by exportServer; ignore them here too.
-      }
-    }
-  }
-
-  for (const config of configs) {
-    const filePath = serverConfigUrlToPath(config.url);
-    if (filePath) {
-      try {
-        total += (await stat(filePath)).size;
-        continue;
-      } catch {
-        // Fall through to the recorded size when the file cannot be stat-ed.
-      }
-    }
-    // Fail closed: a missing file is still counted at its recorded size so a
-    // stale row cannot smuggle an upload past the cap.
-    if (typeof config.size === 'number') total += config.size;
-  }
-
-  return total;
-}
 
 /**
  * Export a local server and upload it to the repository. Returns the remote
@@ -56,18 +20,14 @@ export async function uploadLocalServerToRepo(
   game: { id: string; name: string } | undefined,
   configs: ServerConfig[],
   signal?: AbortSignal,
+  libraryFiles?: PreparedLibraryFiles,
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
 
-  const totalBytes = await sumServerFileBytes(server, configs);
-  if (totalBytes > env.REPO_UPLOAD_MAX_BYTES) {
-    throw new BadRequestError(
-      `Server files total ${totalBytes} bytes, which exceeds the upload limit of ${env.REPO_UPLOAD_MAX_BYTES} bytes`,
-    );
-  }
-
-  const response = await uploadZip(`${baseUrl}/servers`, exportServer(server, game, configs), authHeaders(token), signal).catch((err) => {
+  const plan = exportServer(server, game, configs, libraryFiles ?? await prepareLibraryFiles('server', server.id));
+  zipPlanBytes(plan);
+  const response = await uploadZip(`${baseUrl}/servers`, plan, authHeaders(token), signal).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
     // the real reason; only network failures are "unreachable".
     if (err instanceof AppError) throw err;

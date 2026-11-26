@@ -4,7 +4,14 @@ const IMAGE_FIELDS = ['icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] a
 
 // Accepts absolute URLs or relative paths (e.g. /uploads/games/abc.jpg)
 const imageUrlSchema = z.union([
-  z.string().url(),
+  z.string().url().refine((value) => {
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }, 'Artwork URL must use HTTP(S) without credentials'),
   z.string().regex(/^\/uploads\/games\/[a-zA-Z0-9._-]+$/),
 ]);
 

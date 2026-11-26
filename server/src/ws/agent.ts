@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { WebSocketServer, WebSocket } from 'ws';
+import { env } from '../config';
 import { db } from '../db/client';
 import { agents, type Agent } from '../db/schema';
 import { isUniqueConstraintError } from '../db/errors';
@@ -23,6 +24,15 @@ const socketsByAgent = new Map<number, Set<AgentSocket>>();
 
 /** Rolling log timestamps per agent id, used for the 100-per-10s rate limit. */
 const logTimestamps = new Map<number, number[]>();
+
+/** Last contact (connect, pong, or any message) per agent id, ms epoch. */
+const lastContactByAgent = new Map<number, number>();
+
+/** Last time lastSeen was persisted per agent id (throttle for DB writes). */
+const lastSeenPersistedAt = new Map<number, number>();
+
+/** Persist lastSeen at most this often per agent, no matter how chatty it is. */
+const LAST_SEEN_PERSIST_INTERVAL_MS = 30_000;
 
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 const LOG_RATE_LIMIT = 100;
@@ -51,7 +61,7 @@ function send(socket: AgentSocket, message: unknown): void {
   socket.send(JSON.stringify(message));
 }
 
-function markAgentOnline(agent: Agent): void {
+function markAgentOnline(agent: { id: number }): void {
   db.update(agents)
     .set({ status: 'online', lastSeen: new Date() })
     .where(eq(agents.id, agent.id))
@@ -59,12 +69,93 @@ function markAgentOnline(agent: Agent): void {
     .catch(() => { /* best effort */ });
 }
 
-function markAgentOffline(agent: Agent): void {
-  db.update(agents)
-    .set({ status: 'offline' })
+function markAgentOffline(agent: { id: number }): void {
+  db.select({ status: agents.status })
+    .from(agents)
     .where(eq(agents.id, agent.id))
-    .then(() => broadcast({ type: 'agent:offline', payload: { id: agent.id } }, { roles: [ROLES.ADMIN] }))
+    .limit(1)
+    .then(([current]) => {
+      // Already offline (or deleted): nothing to do, no duplicate broadcast.
+      if (!current || current.status === 'offline') return;
+      return db
+        .update(agents)
+        .set({ status: 'offline' })
+        .where(eq(agents.id, agent.id))
+        .then(() => broadcast({ type: 'agent:offline', payload: { id: agent.id } }, { roles: [ROLES.ADMIN] }));
+    })
     .catch(() => { /* best effort */ });
+}
+
+/**
+ * Record contact from an agent. Anything the agent does counts: connecting,
+ * answering a protocol ping (pong), sending a message, or calling an
+ * agent-authenticated HTTP route (via servers.lifecycle.ts). Persists
+ * lastSeen — and revives an agent currently marked offline — at most once
+ * per LAST_SEEN_PERSIST_INTERVAL_MS per agent.
+ */
+export function noteAgentContact(agentId: number, now = Date.now()): void {
+  lastContactByAgent.set(agentId, now);
+  const persistedAt = lastSeenPersistedAt.get(agentId) ?? 0;
+  if (now - persistedAt < LAST_SEEN_PERSIST_INTERVAL_MS) return;
+  lastSeenPersistedAt.set(agentId, now);
+  db.select({ status: agents.status })
+    .from(agents)
+    .where(eq(agents.id, agentId))
+    .limit(1)
+    .then(([current]) => {
+      if (!current) return; // Agent deleted.
+      if (current.status === 'online') {
+        return db.update(agents).set({ lastSeen: new Date(now) }).where(eq(agents.id, agentId));
+      }
+      return db
+        .update(agents)
+        .set({ status: 'online', lastSeen: new Date(now) })
+        .where(eq(agents.id, agentId))
+        .then(() => broadcast({ type: 'agent:online', payload: { id: agentId } }, { roles: [ROLES.ADMIN] }));
+    })
+    .catch(() => { /* best effort */ });
+}
+
+/**
+ * Ids of agents whose most recent known contact — the in-memory map, falling
+ * back to the persisted lastSeen — is older than the timeout. Pure; exported
+ * for tests.
+ */
+export function findTimedOutAgents(
+  rows: Pick<Agent, 'id' | 'lastSeen'>[],
+  lastContact: Map<number, number>,
+  now: number,
+  timeoutMs: number,
+): number[] {
+  const timedOut: number[] = [];
+  for (const row of rows) {
+    const last = Math.max(lastContact.get(row.id) ?? 0, row.lastSeen?.getTime() ?? 0);
+    if (now - last > timeoutMs) timedOut.push(row.id);
+  }
+  return timedOut;
+}
+
+/**
+ * Mark agents with no contact within AGENT_HEARTBEAT_TIMEOUT_MS offline.
+ * Agents with a tracked socket are skipped: the ping/pong sweep owns
+ * dead-transport detection for them (it fires well before the timeout), and
+ * skipping avoids racing a reconnecting agent's markAgentOnline. This sweep
+ * is the backstop for agents ping/pong cannot see — online in the DB with no
+ * connected socket, e.g. after a server restart. Exported for tests.
+ */
+export async function sweepTimedOutAgents(now = Date.now()): Promise<void> {
+  const rows = await db
+    .select({ id: agents.id, lastSeen: agents.lastSeen })
+    .from(agents)
+    .where(eq(agents.status, 'online'));
+
+  for (const id of findTimedOutAgents(rows, lastContactByAgent, now, env.AGENT_HEARTBEAT_TIMEOUT_MS)) {
+    const sockets = socketsByAgent.get(id);
+    if (sockets !== undefined && sockets.size > 0) continue;
+    lastContactByAgent.delete(id);
+    lastSeenPersistedAt.delete(id);
+    markAgentOffline({ id });
+  }
 }
 
 async function handleInfoMessage(socket: AgentSocket, payload: unknown): Promise<void> {
@@ -191,6 +282,8 @@ async function handleMessage(socket: AgentSocket, data: WebSocket.RawData): Prom
   const { type, payload } = parsed as { type?: unknown; payload?: unknown };
   if (typeof type !== 'string') return;
 
+  noteAgentContact(agent.id);
+
   switch (type) {
     case 'agent:hello':
     case 'agent:info':
@@ -204,7 +297,7 @@ async function handleMessage(socket: AgentSocket, data: WebSocket.RawData): Prom
       await handleLogMessage(socket, agent, payload);
       return;
     case 'agent:heartbeat': {
-      await db.update(agents).set({ lastSeen: new Date() }).where(eq(agents.id, agent.id));
+      // lastSeen persistence is handled (throttled) by noteAgentContact.
       // Sweep the rate-limit bucket once it is older than the window.
       const timestamps = logTimestamps.get(agent.id);
       if (timestamps !== undefined && timestamps.length > 0) {
@@ -220,6 +313,10 @@ async function handleMessage(socket: AgentSocket, data: WebSocket.RawData): Prom
 
 /** Close every open socket for an agent (used when its row is deleted). */
 export function closeAgentSockets(agentId: number): void {
+  // Liveness entries exist even without a socket (HTTP reports stamp them),
+  // and the sweep never fires for a deleted row, so clean them up first.
+  lastContactByAgent.delete(agentId);
+  lastSeenPersistedAt.delete(agentId);
   const sockets = socketsByAgent.get(agentId);
   if (!sockets) return;
   for (const socket of sockets) {
@@ -243,11 +340,19 @@ function handleConnection(socket: AgentSocket, agent: Agent): void {
   }
   sockets.add(socket);
 
-  markAgentOnline(agent);
+  // Connecting counts as contact. markAgentOnline persists lastSeen, so
+  // stamp the throttle to avoid an immediate rewrite.
+  const now = Date.now();
+  lastContactByAgent.set(agent.id, now);
+  lastSeenPersistedAt.set(agent.id, now);
+
+  markAgentOnline({ id: agent.id });
   send(socket, { type: 'agent:hello', payload: { agentId: agent.id } });
 
   socket.on('pong', () => {
     socket.isAlive = true;
+    // A pong proves the agent is still there; keep its contact fresh.
+    noteAgentContact(agent.id);
   });
 
   socket.on('message', (data) => {
@@ -261,7 +366,9 @@ function handleConnection(socket: AgentSocket, agent: Agent): void {
     tracked.delete(socket);
     if (tracked.size === 0) {
       socketsByAgent.delete(agent.id);
-      markAgentOffline(agent);
+      lastContactByAgent.delete(agent.id);
+      lastSeenPersistedAt.delete(agent.id);
+      markAgentOffline({ id: agent.id });
     }
   });
 
@@ -321,8 +428,23 @@ export function initAgentWebSocketServer(): WebSocketServer {
     });
   }, 30_000);
 
+  // Liveness: mark agents with no contact (message, pong, or
+  // agent-authenticated HTTP) within AGENT_HEARTBEAT_TIMEOUT_MS offline.
+  // The cadence derives from the timeout: often enough to catch a silent
+  // agent promptly, capped so tests can use a small timeout without making
+  // the sweep hot in production.
+  const livenessIntervalMs = Math.min(
+    15_000,
+    Math.max(250, Math.floor(env.AGENT_HEARTBEAT_TIMEOUT_MS / 4)),
+  );
+  const livenessInterval = setInterval(() => {
+    sweepTimedOutAgents().catch(() => { /* best effort */ });
+  }, livenessIntervalMs);
+  livenessInterval.unref();
+
   wss.on('close', () => {
     clearInterval(interval);
+    clearInterval(livenessInterval);
     clearInterval(logCleanupInterval);
   });
 

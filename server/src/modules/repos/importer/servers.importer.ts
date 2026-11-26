@@ -140,6 +140,7 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
       maxTotalBytes: env.REPO_IMPORT_MAX_TOTAL_BYTES,
       signal,
       lease,
+      expectedLibraryFiles: parsed.data.libraryFiles ?? { version: 1, items: [] },
     });
 
     const resource = ServerResource.make(server);

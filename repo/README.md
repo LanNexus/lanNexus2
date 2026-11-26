@@ -1,8 +1,9 @@
 # lanNexus2 Repo
 
 A standalone Bun + Hono + SQLite service that ingests lanNexus2 game-export
-and game-server export archives, indexes their manifest metadata, and serves a
-REST API for browsing and downloading them.
+and game-server export archives, indexes their manifest metadata, serves a
+REST API for browsing and downloading them, and provides a minimal plain-HTML
+admin surface for renaming games and replacing icons.
 
 ## Requirements
 
@@ -25,7 +26,8 @@ with archives already on disk is immediately usable.
 ## Optional Docker setup (repo only)
 
 Requires Docker Engine and Docker Compose v2; Bun is included in the image.
-This starts only the repository API, not the main app, web client, or agent.
+This starts only the repository service (JSON API and admin UI), not the main
+app, web client, or agent.
 Run from `repo/`:
 
 ```bash
@@ -35,9 +37,11 @@ docker compose up -d --build
 ```
 
 Set a strong, random `REPO_AUTH_TOKEN` in `.env`. **A blank token means public
-writes**, including uploads and deletion; reads are always public. Set
-`REPO_PUBLIC_URL` explicitly to the externally reachable repo URL, including
-the published port or reverse-proxy HTTPS address. For local-only use, set
+writes and an open admin UI**; reads are always public. When set, the JSON write
+endpoints require a bearer token and the admin pages require HTTP Basic auth
+with the same token. Set `REPO_PUBLIC_URL` explicitly to the externally
+reachable repo URL, including the published port or reverse-proxy HTTPS
+address. For local-only use, set
 `REPO_PUBLIC_URL=http://localhost:4000`. Do not use a container hostname or
 `localhost` when remote consumers need to follow image/download URLs.
 
@@ -53,10 +57,11 @@ REPO_PUBLIC_URL=http://192.168.1.10:4000
 
 Replace the example IP with your host's reachable address, restrict access with
 the host firewall, and rerun `docker compose up -d` after configuration changes.
-Use a TLS reverse proxy beyond a trusted LAN; a bearer token does not encrypt
-HTTP traffic. For large archives, provision disk headroom on the Docker volume's
-backing filesystem and configure proxy body limits, buffering, and timeouts;
-see [Large-transfer deployment](#large-transfer-deployment).
+Use a TLS reverse proxy beyond a trusted LAN; bearer tokens and Basic
+credentials do not encrypt HTTP traffic. For large archives, provision disk
+headroom on the Docker volume's backing filesystem and configure proxy body
+limits, buffering, and timeouts; see
+[Large-transfer deployment](#large-transfer-deployment).
 
 ### Container storage and recovery
 
@@ -119,12 +124,12 @@ missing or invalid.
 | `REPO_SERVER_ZIPS_DIR` | `./server-zips` | Directory where ingested game-server export archives are stored as `<server-id>.zip`. |
 | `REPO_IMAGES_DIR` | `./images` | Directory where extracted game export images are stored as `<game-id>/<file>`. |
 | `REPO_TMP_DIR` | `./tmp` | Scratch directory for uploads and staged ingest files. |
-| `REPO_PUBLIC_URL` | `http://localhost:4000` | Public base URL used to build absolute image and download URLs in API responses. Trailing slashes are stripped. |
+| `REPO_PUBLIC_URL` | `http://localhost:4000` | Public base URL used to build absolute image and download URLs in API responses. Must be a full http(s) URL; trailing slashes are stripped. When unset, derived from `APP_URL` on port 4000. Also the expected host for same-origin admin form submissions. |
 | `REPO_CORS_ORIGIN` | _(unset)_ | When set, enables CORS for exactly this origin. When empty, CORS is disabled. |
-| `REPO_AUTH_TOKEN` | _(unset)_ | When set, write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`, `PATCH /servers/:id`, `DELETE /servers/:id`) require `Authorization: Bearer <token>`. Reads stay public. When empty, writes are open. |
+| `REPO_AUTH_TOKEN` | _(unset)_ | When set, JSON write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`, `PATCH /servers/:id`, `DELETE /servers/:id`) require `Authorization: Bearer <token>`, and the admin UI (`/`, `/games/:id/edit`, `POST /games/:id`) requires HTTP Basic auth with the same token. JSON API reads stay public. When empty, both the JSON writes and the admin surface are open. |
 | `REPO_MAX_UPLOAD_BYTES` | `68719476736` | Maximum uploaded outer export ZIP size (64 GiB); enforced while streaming to temporary storage. The listener allows an additional 1 MiB for multipart framing. |
-| `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a selected ZIP entry (512 MiB); manifests have a separate 1,000,000-byte cap. |
-| `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across selected entries in a single pass (2 GiB). Nested installation archives are not decompressed. |
+| `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a selected outer ZIP entry, including each library attachment/image (512 MiB); manifests have a separate 1,000,000-byte cap. |
+| `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across selected metadata, images, and library attachments in a single pass (2 GiB). Library ZIP contents are not recursively extracted; nested installation archives are not decompressed. |
 | `REPO_ZIP_MAX_ENTRIES` | `1000` | Maximum central-directory records, including skipped entries and directories. |
 | `REPO_TRANSFER_TIMEOUT_MS` | `21600000` | Upload and ingestion deadline (6 hours). Streamed responses use a 255-second idle timeout rather than this total deadline. |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error`. |
@@ -135,7 +140,8 @@ See `.env.example` for a ready-to-edit template.
 ## Large-transfer deployment
 
 The repository stores outer game/server export ZIPs, which contain a nested
-installation archive plus metadata and, where applicable, images or configs.
+installation archive plus metadata and, where applicable, images, configs, and
+linked library ZIPs.
 Allow headroom above the installation archive's size for this outer export.
 The main app defaults to 50 GiB raw installation archives and 64 GiB outer
 exports. Its exports use ZIP64 even for small files; consumers must support it.
@@ -151,11 +157,30 @@ The limits belong to different services:
 | Main app (`server/.env`) | `REPO_UPLOAD_MAX_BYTES` / `REPO_IMPORT_MAX_BYTES` | `68719476736` (64 GiB outer export ZIP) |
 | Main app (`server/.env`) | `HTTP_TRANSFER_TIMEOUT_MS` / `REPO_UPLOAD_TIMEOUT_MS` / `REPO_IMPORT_TIMEOUT_MS` | `21600000` (6 hours) |
 | Standalone repo (`repo/.env`) | `REPO_MAX_UPLOAD_BYTES` / `REPO_TRANSFER_TIMEOUT_MS` | `68719476736` / `21600000` |
+| Standalone repo (`repo/.env`) | `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` (512 MiB per selected attachment/image) |
+| Standalone repo (`repo/.env`) | `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` (2 GiB combined selected metadata/images/library attachments) |
+
+**A 64 GiB outer ZIP allowance does not permit a 64 GiB library attachment.**
+The selected-entry limits above also apply: an opaque nested library ZIP counts
+as decompressed outer-entry content, without recursively extracting its contents.
+Larger attachments require explicitly raising the existing `REPO_ZIP_MAX_ENTRY_BYTES`
+and, when needed, `REPO_ZIP_MAX_TOTAL_BYTES` in `repo/.env`. There are no automatic
+overrides or new environment variables. Main-app limits (64 GiB defaults), proxy
+limits, disk space, and deadlines must also permit the transfer. Exceeding any
+limit fails the whole operation; attachments are never omitted or truncated to fit.
 
 The main app streams exports to browser downloads directly, without an in-memory
 browser Blob. Uploading to a registered repo first writes a temporary export on
 the main app host, then streams that file to the repo. Main-app server imports
 stream extracted files to disk rather than buffering whole archives.
+
+Linked library ZIPs consume the existing outer/export and aggregate import
+budgets; they are not raw installation archives governed by the main app's
+separate 50 GiB archive cap. Uncapped main-app library uploads can therefore be
+too large to export: export fails rather than dropping or truncating attachments.
+No new transfer setting is required, and existing admission, deadlines, and disk
+requirements remain in effect. Allow space for independent library copies on
+each main-app import, even when several exports contain the same source file.
 
 - Provision free space on both the main app and repo hosts for several archive
   copies: source files, temporary exports/uploads, staged replacements, and
@@ -227,11 +252,14 @@ the scan exits if that lock is already held.
 
 ## API
 
-Reads are public. When `REPO_AUTH_TOKEN` is set, the write endpoints
+JSON API reads are public. When `REPO_AUTH_TOKEN` is set, the write endpoints
 (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`,
 `PATCH /servers/:id`, `DELETE /servers/:id`) require an
 `Authorization: Bearer <token>` header; requests with a missing or invalid token
 receive `401` with `{ "message": "Invalid or missing auth token", "code": "UNAUTHORIZED" }`.
+The admin UI is separate: when a token is configured, its routes (`/`,
+`/games/:id/edit`, `POST /games/:id`) require HTTP Basic auth against the same
+token (see [Admin UI](#admin-ui)).
 
 ```bash
 curl http://localhost:4000/games
@@ -356,6 +384,11 @@ game's image directory. Responses include the correct `Content-Type`,
 ### PATCH /games/:id
 
 Requires the auth token when `REPO_AUTH_TOKEN` is configured.
+
+This JSON endpoint renames a game only; it cannot replace the icon. To rename
+and/or replace the icon from a browser, use the admin form's `POST /games/:id`
+endpoint described in [Admin UI](#admin-ui), which is separate from this
+endpoint and from the bearer-protected `POST /games` ingest endpoint.
 
 Updates a game's display name from a JSON body. The name is trimmed, required,
 and limited to 255 characters. The edit is written to both the `games.name`
@@ -552,9 +585,75 @@ Deletes the server's zip and database row.
 curl -X DELETE http://localhost:4000/servers/12
 ```
 
+## Admin UI
+
+The service also serves a minimal plain-HTML admin surface at the root for
+renaming games and replacing icons from a browser. It uses inline CSS only and
+has no API client or build step. Admin HTML responses set
+`Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a restrictive
+`Content-Security-Policy` (`default-src 'none'`; inline styles, image loads,
+and same-origin form posts only).
+
+When `REPO_AUTH_TOKEN` is configured, every admin route requires HTTP Basic
+auth against that token. Browsers prompt once per origin and resend the
+credentials for same-origin requests, including the form POST. Missing or wrong
+credentials return `401` with
+`WWW-Authenticate: Basic realm="lanNexus2 Repo admin"`. The token is never
+rendered in HTML or error pages. When no token is configured, the admin surface
+is open.
+
+### GET /
+
+HTML game list, bounded to 1000 rows. Each row shows the game name, type, and
+status, with an `Edit` link to that game's edit page.
+
+### GET /games/:id/edit
+
+HTML edit form for one game: current name, current icon preview (when the game
+has one), a `name` text field, and an `icon` file field. Unknown or invalid ids
+return an HTML `404`.
+
+### POST /games/:id
+
+Handles the edit form. The request is `multipart/form-data` and is distinct from
+the bearer-protected `POST /games` ingest endpoint.
+
+| Field | Required | Rules |
+|---|---|---|
+| `name` | One of `name` or `icon` must be supplied | Trimmed; 1-255 characters once present. |
+| `icon` | One of `name` or `icon` must be supplied | PNG, JPG, WebP, or GIF; 5 MB max; magic bytes sniffed. Stored as `images/<id>/icon-<uuid>.<ext>`. |
+
+The client-supplied filename and MIME type are ignored; the stored filename and
+extension come from the sniffed content. The icon is referenced as
+`images/<filename>` in the database and manifest. A previous server-stored icon
+is removed when no manifest value still references it.
+
+The form is parsed with `@fastify/busboy` 3.2.6. Limits: 1 file, 2 fields,
+10 parts, 5 MB per file, and a whole-body ceiling of 5 MB + 16 KB. Oversized,
+malformed, or extra-part bodies are rejected, and any staged temporary files
+are removed.
+
+Responses:
+
+- `303 See Other` on success, redirecting to `/games/<id>/edit?saved=1`; the
+  edit page then shows a "Changes saved." notice.
+- `400` re-renders the form with an inline error when validation fails.
+- `404` HTML when the id is unknown or invalid.
+- `401` with a `WWW-Authenticate: Basic realm="lanNexus2 Repo admin"` challenge
+  when Basic credentials are missing or wrong.
+
+Submissions are subject to the same-origin rule in
+[Security notes](#security-notes): when an `Origin` header is present, the
+`Host` header must be present and match it, and the host must be the configured
+`REPO_PUBLIC_URL` host or a loopback/private/link-local/`.local` address.
+Otherwise the request is rejected with `403`. Non-browser clients that send no
+`Origin` header are unaffected.
+
 ## Response format
 
-Responses are flat objects. There is no `success` boolean and no `data` wrapper.
+JSON API responses are flat objects. There is no `success` boolean and no
+`data` wrapper. Admin UI responses are HTML pages, as described above.
 
 Errors use a flat `{ message, code }` shape. Validation failures add a
 `details` field with field-level information.
@@ -581,7 +680,8 @@ An archive is accepted only when all of the following hold:
 - It contains `manifest.json` at the archive root.
 - The manifest parses as JSON and includes valid `id`, `name`, and `type`
   fields. The id must match `^[A-Za-z0-9_-]{1,64}$`.
-- Additional manifest fields are preserved verbatim.
+- Additional manifest fields are preserved verbatim; `libraryFiles`, when
+  present, must satisfy the [linked-library-file contract](#linked-library-files).
 - `manifest.json` is limited to 1,000,000 bytes independently of archive limits.
 
 During ingest:
@@ -609,12 +709,62 @@ Server exports are validated and stored differently from games:
 - `game-server.json` is limited to 1 MB so a malicious archive cannot force a
   large allocation before parsing.
 - Only identity fields (`name`, `gameId`, `game_name`, `gamedigType`,
-  `status`, `archive_filename`, `configs`) are strictly validated; everything
-  else is preserved verbatim.
+  `status`, `archive_filename`, `configs`) and the optional `libraryFiles`
+  extension are strictly validated; everything else is preserved verbatim.
 - The whole zip is stored under `server-zips/<server-id>.zip`. Nothing is
   extracted, so there is no image directory and no orphan cleanup.
 - Re-uploading an identical archive (same sha256) is a no-op that returns
   `200 OK`.
+
+### Linked library files
+
+Game `manifest.json` and server `game-server.json` may include this extension:
+
+```json
+{
+  "libraryFiles": {
+    "version": 1,
+    "items": [{
+      "path": "library-files/12345678-1234-4234-8234-123456789abc.zip",
+      "name": "Tools",
+      "description": "Optional tools",
+      "os": "any",
+      "originalFilename": "tools.zip",
+      "size": 12345
+    }]
+  }
+}
+```
+
+Each `path` names an embedded `library-files/<lowercaseUUID>.zip`; `size` is
+that nested ZIP's byte size. `os` is `windows`, `linux`, `macos`, or `any`.
+New main-app exports include `items: []` when there are no linked files. Legacy
+archives without the extension are accepted, but malformed extensions and
+unsupported versions are rejected. At most 256 attachments are allowed within
+the overall 1,000 ZIP-record and 1,000,000-byte manifest limits; existing transfer
+limits still apply. Library ZIPs are opaque payloads, not recursively extracted
+or malware-scanned.
+
+The repo stores and downloads the original outer ZIP and preserves the
+extension in manifest responses. There is no separate library-file browse API,
+library table, or attachment download endpoint here. Name/icon edits can make
+ordinary served metadata differ from the embedded manifest; all `libraryFiles`
+descriptors/metadata must still match the embedded ZIP.
+
+Main-app direct imports and registered-repo imports restore fresh library rows,
+stored files, and links to the new game/server. Source IDs are not portable;
+separate imports do not deduplicate or preserve cross-export sharing. Only files
+linked to the exported record are included. Attachments do not add runtime,
+agent-install, inheritance, or server-config behavior. Detaching a restored file
+does not delete its library entry or revoke its public main-app download.
+
+Missing linked library source files fail main-app export. This strictness does
+not change legacy server-export skipping of missing raw archives/config files.
+Restart the main app and repo after updating to load this support; no new
+database migration is required for the extension. Direct main-app game imports
+use `REPO_IMPORT_MAX_BYTES` (64 GiB default) and existing repo-import extraction
+budgets, with `HTTP_TRANSFER_TIMEOUT_MS` for HTTP ingestion; remote imports
+retain `REPO_IMPORT_TIMEOUT_MS`.
 
 ### Manual edits and re-ingest
 
@@ -626,18 +776,47 @@ directory from that archive's manifest, overwriting manual name edits.
 Re-uploading a byte-identical archive is a no-op and leaves manual edits
 untouched. Manual edits are serialized per game id together with ingests and
 deletes, so a rename cannot interleave with a concurrent ingest or delete of
-the same game.
+the same game. The admin form's name and icon edits follow the same rule.
 
 Server renames follow the same rules: `PATCH /servers/:id` edits the stored
 manifest only, and re-ingesting a changed server archive overwrites the edit.
 
 ## Security notes
 
-- **Optional write authentication.** Set `REPO_AUTH_TOKEN` to require a bearer
-  token on the `/games` and `/servers` write endpoints (`POST`, `PATCH`,
-  `DELETE`). Reads stay public. When no token is set the service is open, so it
-  is intended for trusted LAN use only; do not expose it to the public internet
-  without a token.
+- **Optional authentication.** Set `REPO_AUTH_TOKEN` to require a bearer token
+  on the `/games` and `/servers` JSON write endpoints (`POST`, `PATCH`,
+  `DELETE`) and HTTP Basic auth on the admin UI (`/`, `/games/:id/edit`,
+  `POST /games/:id`). The admin pages never render or embed the token. JSON API
+  reads stay public. When no token is set the service is open, so it is intended
+  for trusted LAN use only; do not expose it to the public internet without a
+  token.
+- **Admin UI hardening.** Every value interpolated into the server-rendered
+  HTML is escaped, and admin responses set `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, and a restrictive Content-Security-Policy. The pages
+  also carry a `noindex` robots meta tag.
+- **Admin Basic auth.** When `REPO_AUTH_TOKEN` is configured, every admin route
+  requires HTTP Basic credentials matching that token; the token may be sent as
+  either the username or the password. Browsers cache the credentials per origin
+  and resend them for the same-origin form POST. Missing or wrong credentials
+  return `401` with `WWW-Authenticate: Basic realm="lanNexus2 Repo admin"`, and
+  the token is never rendered in HTML or error pages. Basic credentials are
+  base64, not encrypted, so use a TLS reverse proxy beyond a trusted LAN. JSON
+  write endpoints still use `Authorization: Bearer <token>`.
+- **Same-origin protection.** A mutating admin form submission that carries an
+  `Origin` header must also carry a matching `Host` header, and the host must be
+  the configured `REPO_PUBLIC_URL` host or a loopback/private/link-local/
+  `.local` address; otherwise the request is rejected with `403`. Requests
+  without an `Origin` header (non-browser clients) are unaffected. This is CSRF
+  defense, not authentication; HTTP Basic auth protects the admin routes.
+- **Icon upload validation.** Admin icons are limited to 5 MB and accepted only
+  when magic bytes identify PNG, JPG, WebP, or GIF. The client filename and MIME
+  type are ignored; the stored name is server-generated under
+  `images/<game-id>/`.
+- **Admin form limits.** The edit form is parsed with `@fastify/busboy` 3.2.6
+  and capped at 1 file, 2 fields, 10 parts, 5 MB per file, and a 5 MB + 16 KB
+  whole-body ceiling. Oversized or malformed bodies are rejected and staged
+  temporary files are removed.
 - **Upload and zip-bomb limits.** Uploads are capped by `REPO_MAX_UPLOAD_BYTES`;
   oversized streamed bodies can occupy temporary disk space before rejection.
   Selected-entry decompression is bounded per entry, in total per pass, and by

@@ -7,7 +7,7 @@ import { logger } from '@/shared/logger';
 import type { IngestService } from './ingest.service';
 import { isValidId } from './paths';
 import { parseManifest } from './manifest';
-import { readManifest } from './zip';
+import { readManifest, validateExportEntries } from './zip';
 
 export interface ScanSummary {
   scanned: number;
@@ -67,7 +67,7 @@ export class ScanService {
       summary.scanned += 1;
 
       try {
-        const raw = await readManifest(filePath);
+        const raw = await readManifest(filePath, ingest.zipLimits);
         if (!raw) throw new Error('missing manifest.json');
         const manifest = parseManifest(raw);
         seen.add(manifest.id);
@@ -77,6 +77,11 @@ export class ScanService {
         let finalPath = filePath;
         const expected = `${manifest.id}.zip`;
         if (file !== expected) {
+          // Reject invalid attachment exports before normalizing their path.
+          // ingestFile repeats validation before its commit/idempotent return.
+          await validateExportEntries(filePath, {
+            libraryFiles: manifest.libraryFiles, manifestBytes: raw.length,
+          }, ingest.zipLimits);
           const target = path.join(config.REPO_ZIPS_DIR, expected);
           if (await pathExists(target)) {
             throw new Error(`Refusing to overwrite existing zip: ${expected}`);

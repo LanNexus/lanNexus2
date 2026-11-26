@@ -11,6 +11,7 @@ import type { ServerDetail, CreateServerPayload } from '../api/servers';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import RunScripts from '../components/RunScripts.vue';
+import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 import { configFingerprint, configTypeOptions, resolveConfigFields, validateConfigFields } from '../utils/server-config';
 import type { ServerConfigField } from '../api/servers';
 import { formatBytes } from '../utils/format';
@@ -814,6 +815,14 @@ onUnmounted(() => {
           </template>
         </div>
       </section>
+
+      <LibraryFileAttachments
+        v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
+        :key="`files-${routeGeneration}`"
+        :target="{ kind: 'server', id: store.current.id }"
+        editable
+        :disabled="fileActionsBusy || archiveUploading || loading"
+      />
 
       <!-- Run Scripts -->
       <div class="text-sm space-y-2">

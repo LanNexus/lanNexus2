@@ -9,6 +9,7 @@ import { isUniqueConstraintError } from '../../db/errors';
 import { like } from '../../shared/utils/like';
 import { RepoResource } from './repos.resource';
 import { removeRemoteGame, uploadLocalGameToRepo } from './proxy.service';
+import { reserveRepoUpload } from '@/modules/repos/upload-reservations';
 import {
   checkRepoHealth,
   mimeTypeFor,
@@ -313,7 +314,12 @@ export async function uploadRepoGame(req: Request, res: Response) {
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
 
-  return withTransferCancellation(req, res, signal => uploadLocalGameToRepo(repo, game, signal));
+  const releaseReservation = reserveRepoUpload(repo.id, game.id);
+  try {
+    return await withTransferCancellation(req, res, signal => uploadLocalGameToRepo(repo, game, signal));
+  } finally {
+    releaseReservation();
+  }
 }
 
 /** Remove a game from a registered repository. */

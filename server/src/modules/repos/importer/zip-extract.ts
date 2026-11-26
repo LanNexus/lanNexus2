@@ -4,6 +4,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { UPLOAD_DIR, ARCHIVE_UPLOAD_DIR, UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '@/middleware/upload';
 import { readZip } from '@/shared/utils/zip-reader';
 import { env } from '@/config';
+import { BadRequestError } from '@/shared/errors';
+import { extractLibraryFile, type ExtractedLibraryFile } from '@/modules/library-files/library-files.bundle';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 
@@ -11,6 +13,9 @@ export interface ExtractedRepoZip {
   images: Map<string, string>;
   archives: Map<string, string>;
   writtenFiles: string[];
+  totalBytes?: number;
+  manifest?: unknown;
+  libraryFiles: ExtractedLibraryFile[];
 }
 
 interface EntryKind { kind: 'image' | 'archive'; ext: string }
@@ -44,8 +49,10 @@ export async function extractRepoZip(zipPath: string, opts: ExtractRepoZipOption
   const images = new Map<string, string>();
   const archives = new Map<string, string>();
   const writtenFiles: string[] = [];
+  const libraryFiles: ExtractedLibraryFile[] = [];
+  let manifest: unknown;
   try {
-    await readZip(zipPath, {
+    const { totalBytes } = await readZip(zipPath, {
       maxEntryBytes: opts.maxEntryBytes,
       maxTotalBytes: opts.maxTotalBytes ?? opts.maxEntryBytes,
       maxEntries: opts.maxEntryCount ?? 1000,
@@ -53,17 +60,22 @@ export async function extractRepoZip(zipPath: string, opts: ExtractRepoZipOption
     }, async (source) => {
       const name = source.entry.fileName;
       // Metadata is small even when the caller obtains its manifest separately.
-      if (name === 'manifest.json') { await source.readSmall(1_000_000); return; }
+      if (name === 'manifest.json') {
+        try { manifest = JSON.parse((await source.readSmall(1_000_000)).toString('utf8')); }
+        catch { throw new BadRequestError('Invalid manifest.json'); }
+        return;
+      }
+      const libraryFile = await extractLibraryFile(source, writtenFiles);
+      if (libraryFile) { libraryFiles.push(libraryFile); return; }
       const info = classifyRepoEntry(name);
       if (!info) return;
       const destName = `${crypto.randomUUID()}${info.ext}`;
       const destination = path.join(info.kind === 'image' ? imageDir : archiveDir, destName);
-      writtenFiles.push(destination);
-      await source.extract(destination, info.kind === 'archive' ? Math.min(opts.maxEntryBytes, env.ARCHIVE_UPLOAD_MAX_BYTES) : opts.maxEntryBytes);
+      await source.extract(destination, info.kind === 'archive' ? Math.min(opts.maxEntryBytes, env.ARCHIVE_UPLOAD_MAX_BYTES) : opts.maxEntryBytes, () => writtenFiles.push(destination));
       const urls = info.kind === 'image' ? images : archives;
       urls.set(name, `${info.kind === 'image' ? UPLOAD_BASE_URL : UPLOAD_ARCHIVE_BASE_URL}/${destName}`);
     });
-    return { images, archives, writtenFiles };
+    return { images, archives, writtenFiles, totalBytes, manifest, libraryFiles };
   } catch (error) {
     await Promise.allSettled(writtenFiles.map(file => rm(file, { force: true })));
     throw error;

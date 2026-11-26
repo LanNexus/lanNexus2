@@ -9,7 +9,7 @@ import { logger } from '@/shared/logger';
 import { isValidId } from './paths';
 import { parseMultipart, type UploadedFile } from './multipart';
 import { parseManifest, type Manifest } from './manifest';
-import { assertZipFile, extractImages, readManifest, type ZipLimits } from './zip';
+import { assertZipFile, validateExportEntries, readManifest, type ZipLimits } from './zip';
 import { hashFile } from './hash';
 import { KeyedMutex } from './keyed-mutex';
 import { acquireIngest } from './admission';
@@ -56,7 +56,7 @@ export class IngestService {
   constructor(private deps: IngestDeps) {}
 
   /** Zip decompression bounds derived from configuration. */
-  private get zipLimits(): ZipLimits {
+  get zipLimits(): ZipLimits {
     const { REPO_ZIP_MAX_ENTRY_BYTES, REPO_ZIP_MAX_TOTAL_BYTES, REPO_ZIP_MAX_ENTRIES } =
       this.deps.config;
     return {
@@ -121,31 +121,46 @@ export class IngestService {
     const rawManifest = raw.toString('utf8');
     const manifest = parseManifest(rawManifest);
 
-    // Serialize per id and re-check idempotency inside the lock so two
-    // concurrent uploads of the same content cannot both report 201.
-    return this.runExclusive(manifest.id, async () => {
-      signal?.throwIfAborted();
-      const existing = getGameById(this.deps.db, manifest.id);
-      if (existing && existing.sha256 === sha256) {
-        const finalZipPath = path.join(this.deps.config.REPO_ZIPS_DIR, `${manifest.id}.zip`);
-        // If the archive was removed behind our back, re-ingest rather than
-        // reporting a false 200.
-        const exists = await pathExists(finalZipPath);
-        signal?.throwIfAborted();
-        if (exists) {
-          return {
-            status: 200 as const,
-            id: manifest.id,
-            manifest: parseManifest(existing.manifest),
-            rawManifest: existing.manifest,
-            sha256: existing.sha256,
-            size: existing.size,
-          };
-        }
-      }
+    // Validate even byte-identical uploads/scans before the idempotent return.
+    // Keep extracted images staged on their destination filesystem for the
+    // existing atomic replacement/rollback path, and discard attachment bytes.
+    const stagedImagesDir = path.join(this.deps.config.REPO_IMAGES_DIR, `.stage-${manifest.id}-${randomUUID()}`);
+    try {
+      await mkdir(stagedImagesDir, { recursive: true });
+      await validateExportEntries(filePath, {
+        libraryFiles: manifest.libraryFiles,
+        manifestBytes: raw.length,
+        imagesDir: stagedImagesDir,
+      }, this.zipLimits, signal);
 
-      return this.store(filePath, manifest, rawManifest, sha256, size, options);
-    });
+      // Serialize per id and re-check idempotency inside the lock so two
+      // concurrent uploads of the same content cannot both report 201.
+      return await this.runExclusive(manifest.id, async () => {
+        signal?.throwIfAborted();
+        const existing = getGameById(this.deps.db, manifest.id);
+        if (existing && existing.sha256 === sha256) {
+          const finalZipPath = path.join(this.deps.config.REPO_ZIPS_DIR, `${manifest.id}.zip`);
+          // If the archive was removed behind our back, re-ingest rather than
+          // reporting a false 200.
+          const exists = await pathExists(finalZipPath);
+          signal?.throwIfAborted();
+          if (exists) {
+            return {
+              status: 200 as const,
+              id: manifest.id,
+              manifest: parseManifest(existing.manifest),
+              rawManifest: existing.manifest,
+              sha256: existing.sha256,
+              size: existing.size,
+            };
+          }
+        }
+
+        return this.store(filePath, manifest, rawManifest, sha256, size, options, stagedImagesDir);
+      });
+    } finally {
+      await cleanupQuietly(stagedImagesDir, { recursive: true });
+    }
   }
 
   /**
@@ -169,6 +184,7 @@ export class IngestService {
     sha256: string,
     size: number,
     options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal },
+    stagedImagesDir: string,
   ): Promise<IngestResult> {
     const { config, db } = this.deps;
     const { signal } = options;
@@ -178,7 +194,6 @@ export class IngestService {
     const finalZipPath = path.join(config.REPO_ZIPS_DIR, `${id}.zip`);
     const finalImagesDir = path.join(config.REPO_IMAGES_DIR, id);
     const stagedZipPath = path.join(config.REPO_ZIPS_DIR, `.stage-${id}-${randomUUID()}.zip`);
-    const stagedImagesDir = path.join(config.REPO_IMAGES_DIR, `.stage-${id}-${randomUUID()}`);
 
     await mkdir(config.REPO_ZIPS_DIR, { recursive: true });
     signal?.throwIfAborted();
@@ -191,11 +206,6 @@ export class IngestService {
     let imagesInstalled = false;
 
     try {
-      await mkdir(stagedImagesDir, { recursive: true });
-      signal?.throwIfAborted();
-      await extractImages(filePath, stagedImagesDir, this.zipLimits, signal);
-      signal?.throwIfAborted();
-
       // For in-place scans the zip is already at its final path; only a fresh
       // upload needs to be staged and swapped.
       if (!options.zipInPlace) {

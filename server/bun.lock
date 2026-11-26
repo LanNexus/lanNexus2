@@ -13,6 +13,7 @@
         "@resvg/resvg-js": "^2.6.0",
         "adm-zip": "^0.6.1",
         "arctic": "^3.0.0",
+        "content-disposition": "^0.5.4",
         "cors": "^2.8.5",
         "drizzle-orm": "^0.38.0",
         "express": "^4.21.0",
@@ -31,6 +32,7 @@
       "devDependencies": {
         "@types/adm-zip": "^0.6.0",
         "@types/bun": "latest",
+        "@types/content-disposition": "^0.5.9",
         "@types/cors": "^2.8.17",
         "@types/express": "^5.0.0",
         "@types/multer": "^2.3.0",
@@ -164,6 +166,8 @@
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
     "@types/connect": ["@types/connect@3.4.38", "", { "dependencies": { "@types/node": "*" } }, "sha512-K6uROf1LD88uDQqJCktA4yzL1YYAK6NgfsI0v/mTgyPKWsX1CnJ0XPSDhViejru1GcRkLWb8RlzFYJRqGUbaug=="],
+
+    "@types/content-disposition": ["@types/content-disposition@0.5.9", "", {}, "sha512-8uYXI3Gw35MhiVYhG3s295oihrxRyytcRHjSjqnqZVDDy/xcGBRny7+Xj1Wgfhv5QzRtN2hB2dVRBUX9XW3UcQ=="],
 
     "@types/cors": ["@types/cors@2.8.19", "", { "dependencies": { "@types/node": "*" } }, "sha512-mFNylyeyqN93lfe/9CSxOGREz8cpzAhH+E93xJ4xWQf62V8sQ/24reV2nyzUWM6H6Xji+GGHpkbLe7pVoUEskg=="],
 

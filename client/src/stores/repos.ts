@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, watch, onScopeDispose } from 'vue';
+import { wsService } from '../services/websocket';
+import { useAuthStore } from './auth';
 import * as reposApi from '../api/repos';
 import type {
   Repo,
@@ -16,6 +18,8 @@ import type {
   ListRemoteGamesParams,
   ListAllRemoteGamesParams,
   ListRemoteServersParams,
+  RepoUploadJob,
+  RepoUploadUpdate,
 } from '../api/repos';
 import type { Game } from '../api/games';
 import type { Server } from '../api/servers';
@@ -95,6 +99,116 @@ export const useReposStore = defineStore('repos', () => {
   const uploadingKeys = ref<string[]>([]);
   const removingKeys = ref<string[]>([]);
 
+  const auth = useAuthStore();
+  const uploadJobs = ref<RepoUploadJob[]>([]);
+  const uploadInstanceId = ref<string | null>(null);
+  const uploadSyncErrors = ref<Record<number, string>>({});
+  const uploadConnected = ref(wsService.connected);
+  const dismissedUploadIds = ref<string[]>([]);
+  const uploadRepos = new Set<number>();
+  const snapshotRequests = new Map<number, number>();
+  let uploadGeneration = 0;
+  let uploadEventSequence = 0;
+  let uploadAuthGeneration = 0;
+  let repoRequestId = 0;
+
+  function setUploadInstance(instanceId: string) {
+    if (uploadInstanceId.value === instanceId) return;
+    uploadInstanceId.value = instanceId;
+    uploadJobs.value = [];
+    dismissedUploadIds.value = [];
+    uploadGeneration++;
+  }
+
+  function mergeUpload(job: RepoUploadJob) {
+    const index = uploadJobs.value.findIndex((item) => item.id === job.id);
+    const previous = uploadJobs.value[index];
+    if (previous && previous.revision >= job.revision) return;
+    if (index < 0) uploadJobs.value.push(job);
+    else uploadJobs.value[index] = job;
+  }
+
+  async function fetchUploadJobs(repoId: number) {
+    if (auth.user?.role !== 'admin') return;
+    uploadRepos.add(repoId);
+    const request = (snapshotRequests.get(repoId) ?? 0) + 1;
+    snapshotRequests.set(repoId, request);
+    const generation = uploadGeneration;
+    const sequence = uploadEventSequence;
+    const userId = auth.user.id;
+    const authGeneration = uploadAuthGeneration;
+    const initialRevisions = new Map(uploadJobs.value
+      .filter((job) => job.repoId === repoId).map((job) => [job.id, job.revision]));
+    try {
+      const snapshot = await reposApi.listRepoGameUploads(repoId);
+      if (authGeneration !== uploadAuthGeneration || auth.user?.id !== userId || auth.user?.role !== 'admin' ||
+          snapshotRequests.get(repoId) !== request) return;
+      // A newer socket event/instance wins over a snapshot begun earlier.
+      if (snapshot.instanceId !== uploadInstanceId.value) {
+        if (generation !== uploadGeneration || sequence !== uploadEventSequence) return;
+        setUploadInstance(snapshot.instanceId);
+      }
+      if (snapshot.instanceId !== uploadInstanceId.value) return;
+      const retainedIds = new Set(snapshot.items.map((job) => job.id));
+      uploadJobs.value = uploadJobs.value.filter((job) => job.repoId !== repoId ||
+        retainedIds.has(job.id) || initialRevisions.get(job.id) !== job.revision);
+      snapshot.items.forEach(mergeUpload);
+      uploadSyncErrors.value = { ...uploadSyncErrors.value, [repoId]: '' };
+    } catch {
+      if (authGeneration !== uploadAuthGeneration || generation !== uploadGeneration || auth.user?.id !== userId ||
+          auth.user?.role !== 'admin' || snapshotRequests.get(repoId) !== request) return;
+      uploadSyncErrors.value = {
+        ...uploadSyncErrors.value,
+        [repoId]: 'Upload status could not be refreshed. Existing statuses may be out of date.',
+      };
+    }
+  }
+
+  function onUploadUpdated(payload: unknown) {
+    if (auth.user?.role !== 'admin') return;
+    const update = payload as RepoUploadUpdate;
+    if (!update?.instanceId || !update.job?.id) return;
+    uploadEventSequence++;
+    uploadRepos.add(update.job.repoId);
+    setUploadInstance(update.instanceId);
+    mergeUpload(update.job);
+  }
+
+  function refreshUploadJobs() {
+    if (auth.user?.role !== 'admin') return;
+    uploadRepos.forEach((repoId) => { void fetchUploadJobs(repoId); });
+  }
+
+  wsService.on('repo:upload:updated', onUploadUpdated);
+  wsService.on('connection:ready', refreshUploadJobs);
+  const stopUploadConnection = wsService.onState((connected) => {
+    uploadConnected.value = connected;
+  });
+  watch(() => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, () => {
+    clearCurrent();
+    uploadAuthGeneration++;
+    uploadGeneration++;
+    uploadJobs.value = [];
+    uploadInstanceId.value = null;
+    dismissedUploadIds.value = [];
+    uploadingKeys.value = [];
+    uploadSyncErrors.value = {};
+    snapshotRequests.clear();
+    uploadRepos.clear();
+  }, { flush: 'sync' });
+  onScopeDispose(() => {
+    repoRequestId++;
+    uploadAuthGeneration++;
+    uploadGeneration++;
+    wsService.off('repo:upload:updated', onUploadUpdated);
+    wsService.off('connection:ready', refreshUploadJobs);
+    stopUploadConnection();
+  });
+
+  function dismissUpload(id: string) {
+    dismissedUploadIds.value = [...dismissedUploadIds.value, id];
+  }
+
   // Remote servers state (single repo)
   const remoteServers = ref<RemoteServerSummary[]>([]);
   const remoteServerMeta = ref({ page: 1, perPage: 20, total: 0, totalPages: 0 });
@@ -126,15 +240,19 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   async function fetchRepo(id: number) {
+    const requestId = ++repoRequestId;
     loading.value = true;
     try {
-      current.value = await reposApi.getRepo(id);
+      const repo = await reposApi.getRepo(id);
+      if (requestId !== repoRequestId) return null;
+      current.value = repo;
       return current.value;
     } catch {
+      if (requestId !== repoRequestId) return null;
       current.value = null;
       return null;
     } finally {
-      loading.value = false;
+      if (requestId === repoRequestId) loading.value = false;
     }
   }
 
@@ -155,7 +273,7 @@ export const useReposStore = defineStore('repos', () => {
   async function deleteRepo(id: number) {
     await reposApi.deleteRepo(id);
     repos.value = repos.value.filter((r) => r.id !== id);
-    if (current.value?.id === id) current.value = null;
+    if (current.value?.id === id) clearCurrent();
     clearHealth(id);
   }
 
@@ -192,17 +310,23 @@ export const useReposStore = defineStore('repos', () => {
     searchTerm.value = term;
   }
 
+  let remoteGameRequestId = 0;
+
   async function fetchRemoteGames(repoId: number, params?: ListRemoteGamesParams) {
+    const requestId = ++remoteGameRequestId;
     remoteLoading.value = true;
     try {
       const result = await reposApi.listRemoteGames(repoId, {
         search: remoteSearchTerm.value || undefined,
         ...params,
       });
+      if (requestId !== remoteGameRequestId) return;
       remoteGames.value = result.items.map(normalizeRemoteGame);
       remoteMeta.value = result.meta;
+    } catch (error) {
+      if (requestId === remoteGameRequestId) throw error;
     } finally {
-      remoteLoading.value = false;
+      if (requestId === remoteGameRequestId) remoteLoading.value = false;
     }
   }
 
@@ -233,13 +357,34 @@ export const useReposStore = defineStore('repos', () => {
     return importingKeys.value.includes(importKey(repoId, gameId));
   }
 
-  async function uploadGameToRepo(repoId: number, gameId: string): Promise<RemoteGameDetail> {
+  async function uploadGameToRepo(repoId: number, gameId: string): Promise<RepoUploadJob | undefined> {
+    if (auth.user?.role !== 'admin') return;
+    uploadRepos.add(repoId);
     const key = importKey(repoId, gameId);
+    const generation = uploadGeneration;
+    const sequence = uploadEventSequence;
+    const userId = auth.user.id;
+    const authGeneration = uploadAuthGeneration;
     uploadingKeys.value = [...uploadingKeys.value, key];
     try {
-      return await reposApi.uploadGameToRepo(repoId, gameId);
+      const update = await reposApi.startRepoGameUpload(repoId, gameId);
+      if (authGeneration !== uploadAuthGeneration || auth.user?.id !== userId || auth.user?.role !== 'admin') return;
+      if (update.instanceId !== uploadInstanceId.value &&
+          (generation !== uploadGeneration || sequence !== uploadEventSequence)) {
+        void fetchUploadJobs(repoId);
+        return update.job;
+      }
+      setUploadInstance(update.instanceId);
+      mergeUpload(update.job);
+      return update.job;
+    } catch (error) {
+      // A lost acceptance response does not establish that the upload failed.
+      if (authGeneration === uploadAuthGeneration) void fetchUploadJobs(repoId);
+      throw error;
     } finally {
-      uploadingKeys.value = uploadingKeys.value.filter((k) => k !== key);
+      if (authGeneration === uploadAuthGeneration) {
+        uploadingKeys.value = uploadingKeys.value.filter((k) => k !== key);
+      }
     }
   }
 
@@ -254,7 +399,9 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   function isUploading(repoId: number, gameId: string): boolean {
-    return uploadingKeys.value.includes(importKey(repoId, gameId));
+    return uploadingKeys.value.includes(importKey(repoId, gameId)) || uploadJobs.value.some(
+      (job) => job.repoId === repoId && job.gameId === gameId && job.status === 'running',
+    );
   }
 
   function isRemoving(repoId: number, gameId: string): boolean {
@@ -266,6 +413,8 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   function clearRemoteGames() {
+    remoteGameRequestId++;
+    remoteLoading.value = false;
     remoteGames.value = [];
     remoteMeta.value = { page: 1, perPage: 20, total: 0, totalPages: 0 };
   }
@@ -403,7 +552,9 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   function clearCurrent() {
+    repoRequestId++;
     current.value = null;
+    loading.value = false;
   }
 
   return {
@@ -427,6 +578,11 @@ export const useReposStore = defineStore('repos', () => {
     allRemoteTruncated,
     importingKeys,
     uploadingKeys,
+    uploadJobs,
+    uploadInstanceId,
+    uploadSyncErrors,
+    uploadConnected,
+    dismissedUploadIds,
     removingKeys,
     remoteServers,
     remoteServerMeta,
@@ -455,6 +611,8 @@ export const useReposStore = defineStore('repos', () => {
     importGame,
     isImporting,
     uploadGameToRepo,
+    fetchUploadJobs,
+    dismissUpload,
     removeGameFromRepo,
     isUploading,
     isRemoving,

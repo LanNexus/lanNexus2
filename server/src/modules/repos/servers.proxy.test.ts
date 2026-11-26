@@ -1,24 +1,42 @@
-import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
-import { Database } from 'bun:sqlite';
-import { drizzle } from 'drizzle-orm/bun-sqlite';
-import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
-import * as schema from '../../db/schema';
 import type { Repo, Server, ServerConfig } from '../../db/schema';
-import { BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
-import { env } from '../../config';
-import { SERVER_ARCHIVE_UPLOAD_DIR, UPLOAD_SERVER_ARCHIVE_BASE_URL } from '../../middleware/upload';
 
-// servers.proxy imports servers.export, which imports the db singleton. Swap it
-// for an isolated in-memory database so the test never touches the real file.
-const sqlite = new Database(':memory:');
-const db = drizzle(sqlite, { schema });
-migrate(db, { migrationsFolder: path.join(import.meta.dir, '../../db/migrations') });
-
-mock.module('../../db/client', () => ({ db }));
-
+if (process.env.SERVER_PROXY_TEST_CHILD !== '1') {
+  it('runs server proxy contracts with private storage, a bounded upload cap and a migrated database', async () => {
+    const root = await mkdtemp('/tmp/opencode/server-proxy-');
+    try {
+      await mkdir(path.join(root, 'src/db'), { recursive: true });
+      await symlink(new URL('../../db/migrations', import.meta.url).pathname, path.join(root, 'src/db/migrations'));
+      const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+        cwd: new URL('../../..', import.meta.url).pathname,
+        env: { ...process.env, SERVER_PROXY_TEST_CHILD: '1', LAN_NEXUS_ROOT: root,
+          DATABASE_PATH: ':memory:', NODE_ENV: 'test', LOG_LEVEL: 'error', REPO_SSRF_DENY_PRIVATE: 'false',
+          REPO_UPLOAD_MAX_BYTES: '8192' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 45_000);
+      try {
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+        ]);
+        expect({ exitCode, output: exitCode === 0 ? '' : stdout + stderr }).toEqual({ exitCode: 0, output: '' });
+      } finally {
+        clearTimeout(timer);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await child.exited;
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }, 60_000);
+} else {
+const { BadRequestError, BadGatewayError, NotFoundError } = await import('../../shared/errors');
+const { env } = await import('../../config');
+const { SERVER_ARCHIVE_UPLOAD_DIR, SERVER_CONFIG_UPLOAD_DIR, UPLOAD_SERVER_ARCHIVE_BASE_URL, UPLOAD_SERVER_CONFIG_BASE_URL } = await import('../../middleware/upload');
 const { removeRemoteServer, uploadLocalServerToRepo } = await import('./servers.proxy');
+const { exportServer } = await import('../servers/servers.export');
+const { zipPlanBytes } = await import('@/shared/utils/zip-export');
 
 function makeServer(overrides: Partial<Server> = {}): Server {
   return {
@@ -67,7 +85,7 @@ function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
     name: 'server.cfg',
     description: null,
     filename: 'server.cfg',
-    path: '/tmp/server.cfg',
+    path: path.join(SERVER_CONFIG_UPLOAD_DIR, 'config-1.cfg'),
     url: '/uploads/servers/configs/config-1.cfg',
     size: 11,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -153,7 +171,6 @@ describe('servers.proxy', () => {
 
   afterAll(() => {
     server.stop(true);
-    sqlite.close();
     for (const file of createdFiles) {
       try {
         fs.unlinkSync(file);
@@ -169,6 +186,15 @@ describe('servers.proxy', () => {
     fs.writeFileSync(filePath, content);
     createdFiles.push(filePath);
     return filePath;
+  }
+
+  function trackConfig(content: string): ServerConfig {
+    const filename = `${crypto.randomUUID()}.cfg`;
+    const filePath = path.join(SERVER_CONFIG_UPLOAD_DIR, filename);
+    fs.mkdirSync(SERVER_CONFIG_UPLOAD_DIR, { recursive: true });
+    fs.writeFileSync(filePath, content);
+    createdFiles.push(filePath);
+    return makeConfig({ filename, path: filePath, url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/${filename}`, size: Buffer.byteLength(content) });
   }
 
   describe('uploadLocalServerToRepo', () => {
@@ -202,33 +228,53 @@ describe('servers.proxy', () => {
 
     it('rejects combined file sizes over the upload limit', async () => {
       const cap = env.REPO_UPLOAD_MAX_BYTES;
+      const configs = [trackConfig('a'.repeat(5000)), trackConfig('b'.repeat(5000))];
+      for (const config of configs) expect(zipPlanBytes(exportServer(makeServer(), undefined, [config]))).toBeLessThan(cap);
+      const requestCount = received.length;
       const err = await catchError(
-        uploadLocalServerToRepo(makeRepo({ baseUrl }), makeServer(), undefined, [
-          makeConfig({ size: cap + 1 }),
-        ]),
+        uploadLocalServerToRepo(makeRepo({ baseUrl }), makeServer(), undefined, configs),
       );
       expect(err).toBeInstanceOf(BadRequestError);
-      expect((err as Error).message).toBe(
-        `Server files total ${cap + 1} bytes, which exceeds the upload limit of ${cap} bytes`,
-      );
+      expect((err as Error).message).toBe('Export exceeds the transfer size limit');
+      expect(received).toHaveLength(requestCount);
     });
 
     it('counts a real archive file towards the upload limit', async () => {
       const cap = env.REPO_UPLOAD_MAX_BYTES;
       const filename = '6f9619ff-8b86-d011-b42d-00c04fc964ff.zip';
-      const archivePath = trackArchive(filename, 'x'.repeat(100));
+      const archivePath = trackArchive(filename, 'x'.repeat(5000));
       const server = makeServer({ archive: `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/${filename}` });
+      const config = trackConfig('y'.repeat(5000));
+      expect(zipPlanBytes(exportServer(server, undefined, []))).toBeLessThan(cap);
+      expect(zipPlanBytes(exportServer(makeServer(), undefined, [config]))).toBeLessThan(cap);
+      const requestCount = received.length;
 
       const err = await catchError(
-        uploadLocalServerToRepo(makeRepo({ baseUrl }), server, undefined, [
-          makeConfig({ size: cap }),
-        ]),
+        uploadLocalServerToRepo(makeRepo({ baseUrl }), server, undefined, [config]),
       );
       expect(err).toBeInstanceOf(BadRequestError);
-      expect((err as Error).message).toBe(
-        `Server files total ${cap + 100} bytes, which exceeds the upload limit of ${cap} bytes`,
-      );
+      expect((err as Error).message).toBe('Export exceeds the transfer size limit');
+      expect(received).toHaveLength(requestCount);
       expect(fs.existsSync(archivePath)).toBe(true);
+    });
+
+    it('budgets actual config bytes rather than stale recorded sizes and still skips missing or unresolved legacy files', async () => {
+      behavior = 'ok';
+      const actual = trackConfig('small real config');
+      const stale = { ...actual, size: env.REPO_UPLOAD_MAX_BYTES * 2 };
+      const missing = makeConfig({ filename: `${crypto.randomUUID()}.cfg`,
+        url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/${crypto.randomUUID()}.cfg`, size: env.REPO_UPLOAD_MAX_BYTES * 2 });
+      const unresolved = makeConfig({ filename: 'unresolved.cfg', url: 'https://example.invalid/config.cfg', size: env.REPO_UPLOAD_MAX_BYTES * 2 });
+      const plan = exportServer(makeServer(), undefined, [stale, missing, unresolved]);
+      expect(plan.entries.filter(entry => entry.name.startsWith('configs/')).map(entry => entry.name)).toEqual([`configs/${actual.filename}`]);
+      expect(zipPlanBytes(plan)).toBeLessThan(env.REPO_UPLOAD_MAX_BYTES);
+      const requestCount = received.length;
+      const result = await uploadLocalServerToRepo(makeRepo({ baseUrl }), makeServer(), undefined, [stale, missing, unresolved]);
+      expect(result.id).toBe('srv-1');
+      expect(received).toHaveLength(requestCount + 1);
+      const understated = [trackConfig('a'.repeat(5000)), trackConfig('b'.repeat(5000))].map(config => ({ ...config, size: 0 }));
+      await expect(uploadLocalServerToRepo(makeRepo({ baseUrl }), makeServer(), undefined, understated)).rejects.toThrow('Export exceeds the transfer size limit');
+      expect(received).toHaveLength(requestCount + 1);
     });
 
     it('maps a repo 401 to a client-actionable error', async () => {
@@ -354,3 +400,4 @@ describe('servers.proxy', () => {
     });
   });
 });
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Download, RefreshCw, FileDown } from 'lucide-vue-next';
@@ -9,11 +9,13 @@ import type { ServerDetail } from '../api/servers';
 import { formatBytes } from '../utils/format';
 import PageLayout from '../components/PageLayout.vue';
 import ServerConfiguration from '../components/ServerConfiguration.vue';
+import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 
 const route = useRoute();
 const router = useRouter();
 const store = useServersStore();
 const auth = useAuthStore();
+const isAdmin = computed(() => auth.user?.role === 'admin');
 const { current: server, loading, configs, liveStatus } = storeToRefs(store);
 
 const error = ref('');
@@ -89,6 +91,7 @@ function installBadge(server: ServerDetail): { label: string; class: string } {
 }
 
 async function queryStatus() {
+  if (!isAdmin.value) return;
   const id = parseId();
   if (id === null) return;
 
@@ -104,6 +107,7 @@ async function queryStatus() {
 }
 
 async function runLifecycle(action: 'install' | 'uninstall' | 'start' | 'stop') {
+  if (!isAdmin.value) return;
   const id = parseId();
   if (id === null) return;
 
@@ -129,6 +133,7 @@ async function runLifecycle(action: 'install' | 'uninstall' | 'start' | 'stop') 
 }
 
 async function handleDelete() {
+  if (!isAdmin.value) return;
   if (!server.value) return;
   if (!confirm(`Delete server "${server.value.name}"? This cannot be undone.`)) return;
 
@@ -145,6 +150,7 @@ async function handleDelete() {
 }
 
 async function handleExport() {
+  if (!isAdmin.value) return;
   if (!server.value) return;
 
   exporting.value = true;
@@ -159,10 +165,6 @@ async function handleExport() {
 }
 
 onMounted(async () => {
-  if (auth.user?.role !== 'admin') {
-    router.replace(auth.user ? '/' : '/login');
-    return;
-  }
   await loadServer();
 });
 
@@ -211,7 +213,7 @@ onUnmounted(() => {
               </span>
             </div>
           </div>
-          <div class="flex flex-wrap gap-2 lg:shrink-0">
+          <div v-if="isAdmin" class="flex flex-wrap gap-2 lg:shrink-0">
             <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit</router-link>
             <button
               class="btn btn-sm btn-outline"
@@ -271,11 +273,13 @@ onUnmounted(() => {
             <dd class="font-medium text-sm">
               <template v-if="server.agent">
                 <router-link
+                  v-if="isAdmin"
                   :to="`/agents/${server.agent.id}`"
                   class="link link-hover"
                 >
                   {{ server.agent.name }}
                 </router-link>
+                <span v-else>{{ server.agent.name }}</span>
                 <span class="opacity-60 font-mono text-xs ml-2">
                   {{ server.agent.ip
                   }}<template v-if="server.agent.apiPort">:{{ server.agent.apiPort }}</template>
@@ -318,7 +322,7 @@ onUnmounted(() => {
           </div>
         </dl>
         <!-- Lifecycle controls stay with the instance they affect. -->
-        <section class="border-t border-base-300 mt-6 pt-4" aria-labelledby="server-controls-heading">
+        <section v-if="isAdmin" class="border-t border-base-300 mt-6 pt-4" aria-labelledby="server-controls-heading">
           <h2 id="server-controls-heading" class="text-sm font-semibold mb-3">Server controls</h2>
           <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
             <div class="flex flex-wrap gap-2" role="group" aria-label="Run controls">
@@ -359,7 +363,7 @@ onUnmounted(() => {
         </section>
       </div>
 
-      <ServerConfiguration v-if="auth.user?.role === 'admin'" :key="server.id" :server="server" />
+      <ServerConfiguration v-if="isAdmin" :key="server.id" :server="server" />
 
       <!-- Configs -->
       <div class="card bg-base-100 shadow-md mb-6">
@@ -394,7 +398,7 @@ onUnmounted(() => {
                 Download
               </a>
               <router-link
-                v-if="auth.user?.role === 'admin'"
+                v-if="isAdmin"
                 :to="{ name: 'server-config-edit', params: { id: server.id, configId: config.id } }"
                 class="btn btn-sm btn-outline"
                 :aria-label="`Edit contents of ${config.name}`"
@@ -405,11 +409,17 @@ onUnmounted(() => {
           </div>
           <p v-else class="text-sm opacity-50 mt-2">No configs uploaded.</p>
 
-          <router-link :to="`/servers/${server.id}/edit#config-files-title`" class="btn btn-sm btn-outline self-start mt-3">
+          <router-link v-if="isAdmin" :to="`/servers/${server.id}/edit#config-files-title`" class="btn btn-sm btn-outline self-start mt-3">
             Manage config files
           </router-link>
         </div>
       </div>
+
+      <LibraryFileAttachments
+        v-if="server.id === parseId()"
+        :target="{ kind: 'server', id: server.id }"
+        class="mb-6"
+      />
 
       <!-- Run Scripts -->
       <div class="card bg-base-100 shadow-md mb-6">
@@ -443,7 +453,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Live Status -->
-      <div class="card bg-base-100 shadow-md mb-6">
+      <div v-if="isAdmin" class="card bg-base-100 shadow-md mb-6">
         <div class="card-body">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>

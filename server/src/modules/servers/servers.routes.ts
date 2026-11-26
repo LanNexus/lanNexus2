@@ -51,6 +51,8 @@ import {
   heartbeat,
 } from './servers.lifecycle';
 import { getServerConfigContent, updateServerConfigContent } from '@/modules/servers/servers.config-files';
+import { listServerLibraryFiles, attachServerLibraryFile, detachServerLibraryFile } from '@/modules/library-files/library-file-links.controller';
+import { serverLibraryFilesParamsSchema, serverLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
 
 export const serversRouter = createAsyncRouter();
 
@@ -61,6 +63,9 @@ serversRouter.get('/', validate(listServersSchema, 'query'), listServers);
 serversRouter.get('/:id', getServer);
 serversRouter.get('/:id/status', authenticate, adminOnly, validate(serverStatusQuerySchema, 'query'), getServerLiveStatus);
 serversRouter.get('/:id/configs', listServerConfigs);
+serversRouter.get('/:id/library-files', validate(serverLibraryFilesParamsSchema, 'params'), listServerLibraryFiles);
+serversRouter.put('/:id/library-files/:fileId', authenticate, adminOnly, validate(serverLibraryFileLinkParamsSchema, 'params'), attachServerLibraryFile);
+serversRouter.delete('/:id/library-files/:fileId', authenticate, adminOnly, validate(serverLibraryFileLinkParamsSchema, 'params'), detachServerLibraryFile);
 serversRouter.get('/:id/configs/:configId/content', authenticate, adminOnly, getServerConfigContent);
 serversRouter.put('/:id/configs/:configId/content', authenticate, adminOnly, validate(updateConfigContentSchema), updateServerConfigContent);
 

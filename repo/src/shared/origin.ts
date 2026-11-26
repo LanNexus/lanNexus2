@@ -3,21 +3,34 @@ import { isIP } from 'node:net';
 import { ForbiddenError } from './errors';
 
 /**
- * Normalize a host header value for comparison: lowercase, strip one trailing
- * dot from the hostname, and preserve the port exactly as presented (browsers
- * omit each scheme's default port, so no port is assumed here).
+ * Normalize a host value for comparison: lowercase, strip one trailing dot
+ * from the hostname, and drop the port when it is the scheme's default. The
+ * scheme matters because URL serialization omits default ports in Origin while
+ * a Host header may still carry them explicitly.
  */
-function normalizeHost(value: string): string {
+function normalizeHost(value: string, scheme?: string): string {
   const trimmed = value.trim().toLowerCase();
   try {
     const url = new URL(trimmed.includes('://') ? trimmed : `http://${trimmed}`);
+    const defaultPort = scheme === 'https:' ? '443' : scheme === 'http:' ? '80' : undefined;
     let hostname = url.hostname.toLowerCase();
     if (hostname.endsWith('.')) hostname = hostname.slice(0, -1);
-    return url.port ? `${hostname}:${url.port}` : hostname;
+    return url.port && url.port !== defaultPort ? `${hostname}:${url.port}` : hostname;
   } catch {
     let host = trimmed;
     if (host.endsWith('.')) host = host.slice(0, -1);
     return host;
+  }
+}
+
+/** Normalize a full URL using its own scheme for default-port handling. */
+function normalizeUrl(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  try {
+    const url = new URL(trimmed);
+    return normalizeHost(url.host, url.protocol);
+  } catch {
+    return normalizeHost(trimmed);
   }
 }
 
@@ -97,20 +110,20 @@ export function assertSameOrigin(c: Context, expectedHost?: string): void {
   const hostHeader = c.req.header('host');
   if (!hostHeader) throw new ForbiddenError('Cross-origin request rejected');
 
-  let originHost: string;
+  let originUrl: URL;
   try {
-    originHost = new URL(origin).host;
+    originUrl = new URL(origin);
   } catch {
     throw new ForbiddenError('Cross-origin request rejected');
   }
 
-  const requestHost = normalizeHost(hostHeader);
-  if (normalizeHost(originHost) !== requestHost) {
+  const requestHost = normalizeHost(hostHeader, originUrl.protocol);
+  if (normalizeUrl(origin) !== requestHost) {
     throw new ForbiddenError('Cross-origin request rejected');
   }
 
   if (expectedHost) {
-    const expected = normalizeHost(expectedHost);
+    const expected = normalizeUrl(expectedHost);
     if (requestHost !== expected && !isLanHost(requestHost)) {
       throw new ForbiddenError('Cross-origin request rejected');
     }

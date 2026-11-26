@@ -1,10 +1,9 @@
 import path from 'node:path';
 import os from 'node:os';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { db } from '../../../db/client';
-import { games, repos, type Game } from '../../../db/schema';
+import { repos } from '../../../db/schema';
 import {
   BadRequestError,
   BadGatewayError,
@@ -20,9 +19,9 @@ import {
   safeFetch,
   streamResponseToFile,
 } from './remote-fetch';
-import { extractRepoZip } from './zip-extract';
-import { buildGameInsert, repoManifestSchema } from './manifest-map';
-import { acquireTransfer } from '@/shared/utils/transfer-admission';
+import { repoManifestSchema } from './manifest-map';
+import { acquireTransferLease } from '@/shared/utils/transfer-admission';
+import { importGameFromPath } from '@/modules/games/games.import';
 
 const MANIFEST_MAX_BYTES = 1_000_000;
 
@@ -84,7 +83,7 @@ export async function importGameFromRepo(repoId: number, remoteGameId: string, s
   }
 
   // 2. Download the export zip to a temp file.
-  const release = acquireTransfer();
+  const lease = acquireTransferLease();
   let directory: string | undefined;
   try {
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-import-'));
@@ -111,31 +110,12 @@ export async function importGameFromRepo(repoId: number, remoteGameId: string, s
       throw new BadRequestError('Repository did not return a valid ZIP archive');
     }
 
-    // 3. Extract images and the nested game archive.
-    const extracted = await extractRepoZip(tempZip, {
-      maxEntryBytes: env.REPO_IMPORT_MAX_ENTRY_BYTES,
-      maxTotalBytes: env.REPO_IMPORT_MAX_TOTAL_BYTES,
-      maxEntryCount: env.REPO_IMPORT_MAX_ENTRIES,
-      signal,
-    });
-
-    // 4. Insert a fresh local copy, cleaning up files if the insert fails.
-    let game: Game | undefined;
-    try {
-      signal.throwIfAborted();
-      const newId = crypto.randomUUID();
-      [game] = await db
-        .insert(games)
-        .values(buildGameInsert(parsed.data, extracted, { repoId: repo.id, newId })).returning();
-    } catch (err) {
-      await Promise.allSettled(extracted.writtenFiles.map((file) => fs.promises.rm(file, { force: true })));
-      throw err;
-    }
-    const resource = GameResource.make(game!);
+    const game = await importGameFromPath(tempZip, { sourceRepoId: repo.id, endpointManifest: parsed.data, expectedLibraryFiles: parsed.data.libraryFiles ?? { version: 1, items: [] }, signal, lease });
+    const resource = GameResource.make(game);
     broadcast({ type: 'game:created', payload: resource as never });
     return resource;
   } finally {
     try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
-    finally { release(); }
+    finally { lease.release(); }
   }
 }

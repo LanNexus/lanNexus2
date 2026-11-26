@@ -32,8 +32,46 @@ starting points; the tables below describe all currently supported settings.
 | `API_PREFIX` | `/api/v1` | Prefix used for API routes. |
 | `SERVER_NAME` | `LAN Nexus Server` | Name advertised to native clients and shown in desktop sign-in. |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enables the native-client UDP discovery responder on port `50000`. |
+| `MDNS_ENABLED` | `true` | Enables the built-in mDNS/DNS-SD responder that advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`). |
+| `MDNS_HOSTNAME` | `lannexus` | Single DNS label for the advertised host name. |
+| `MDNS_DOMAIN` | `local` | Dotted DNS domain. Non-`local` values log a warning because OS mDNS resolvers only resolve `.local`. |
+| `MDNS_INTERFACE` | unset | Optional interface name or IPv4 address override. Invalid values warn and fall back to auto-selection. |
+| `MDNS_SERVICE_NAME` | `lanNexus2` | DNS-SD instance name; must not start or end with a dot or contain empty labels. |
+| `MDNS_SERVICE_PORT` | `5173` | SRV port advertised to clients. Set this to `PORT` when the API serves the built client. |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite database path. Relative paths resolve from `server/`; `:memory:` uses an in-memory database. |
 | `LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, or `error`. The checked-in server template sets this to `debug`. |
+
+### mDNS/DNS-SD responder
+
+When `MDNS_ENABLED` is `true` (the default), the API advertises
+`<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`) on the LAN using a
+pure-Bun `node:dgram` responder. No Avahi, systemd-resolved, separate service,
+or container is required. It binds UDP `0.0.0.0:5353`, joins multicast
+`224.0.0.251` on the selected physical LAN interface (a VPN/tunnel default
+route is deprioritized), answers A/PTR/SRV/TXT queries only for its own names,
+sends three startup announcements with TTL 120, applies known-answer
+suppression and per-source plus global rate limits, and caps answered questions
+and response size. An optional `_http._tcp` DNS-SD record is published for
+discoverability. The responder is IPv4-only (no AAAA) and does not listen on
+TCP `5353`. Failures such as no suitable interface, a bind error, or
+unsupported multicast are logged and the HTTP API keeps running.
+
+Allow inbound UDP `5353` on the server's private/LAN firewall profile.
+
+Docker multicast does not cross the default bridge network. Run the app with
+`network_mode: host` or a macvlan network, or set `MDNS_INTERFACE`. The
+responder logs a warning when it selects a container bridge interface. The
+project currently runs as plain processes, so no compose file is provided.
+
+On macOS, `mDNSResponder` may already own UDP `5353` and prevent binding.
+
+Two instances with the same `MDNS_HOSTNAME` both answer; there is no full
+RFC 6762 probe/announce state machine. Passive conflict detection logs a
+warning, so give each server a unique `MDNS_HOSTNAME`.
+
+Set `MDNS_SERVICE_PORT` to the port clients should connect to: `5173` for the
+Vite dev server, or the API `PORT` (default `3000`) when the packaged build
+serves the client from the API. `MDNS_ENABLED=false` disables the responder.
 
 ### Web URLs and CORS
 

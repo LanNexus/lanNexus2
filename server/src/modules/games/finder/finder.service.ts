@@ -8,7 +8,7 @@
  *   - Import: `importGame({ rawgId | igdbId, sgdbId, selectedAssets })`
  */
 
-import { env, APP_ROOT } from '../../../config';
+import { APP_ROOT } from '../../../config';
 import { InternalError, BadGatewayError, BadRequestError, ConflictError } from '../../../shared/errors';
 import { db } from '../../../db/client';
 import { games } from '../../../db/schema';
@@ -16,8 +16,8 @@ import { eq, or } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { UPLOAD_BASE_URL, UPLOAD_DIR } from '../../../middleware/upload';
-import { safeFetch, streamResponseToFile } from '../../repos/importer/remote-fetch';
+import { localizeArtwork, removeArtwork } from '@/modules/games/artwork-storage';
+import { downloadAsset } from './artwork.service';
 import { broadcast } from '../../../ws';
 import { rawgProvider } from './providers/rawg';
 import { igdbProvider } from './providers/igdb';
@@ -198,58 +198,6 @@ export async function getFinderIcon(gameId: string): Promise<{ icon: string | nu
   }
 }
 
-/** Max size of a downloaded artwork asset. */
-const MAX_ASSET_BYTES = 20 * 1024 * 1024;
-
-/** Only raster image extensions are stored; anything else is rejected. */
-const ALLOWED_ASSET_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
-
-/**
- * Download an artwork asset into the public uploads directory.
- * Returns the public URL, or null if the asset cannot be fetched safely.
- */
-async function downloadAsset(asset: FinderAsset | undefined): Promise<string | null> {
-  if (!asset) return null;
-
-  const rawUrl = asset.url.startsWith('//') ? `https:${asset.url}` : asset.url;
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-
-  const ext = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
-  if (!ALLOWED_ASSET_EXTENSIONS.has(ext)) return null;
-
-  let res: Response;
-  try {
-    res = await safeFetch(rawUrl, {
-      timeoutMs: env.FINDER_HTTP_TIMEOUT_MS,
-      denyPrivate: true,
-      accept: 'image/*',
-    });
-  } catch {
-    return null;
-  }
-  if (!res.ok) return null;
-
-  const filename = `${crypto.randomUUID()}.${ext}`;
-  const destination = path.join(UPLOAD_DIR, filename);
-  try {
-    await streamResponseToFile(res, destination, MAX_ASSET_BYTES);
-  } catch {
-    try {
-      fs.unlinkSync(destination);
-    } catch {
-      // Ignore cleanup failures.
-    }
-    return null;
-  }
-  return `${UPLOAD_BASE_URL}/${filename}`;
-}
-
 /** Map provider genre names to internal game types. */
 function mapGenreToType(genres: string[]): string {
   const typeMap: Record<string, string> = {
@@ -402,15 +350,22 @@ export async function importGame(input: ImportGameInput) {
   }
 
   const id = crypto.randomUUID();
-  const o = input.overrides ?? {};
+  let localized: Awaited<ReturnType<typeof localizeArtwork<NonNullable<ImportGameInput['overrides']>>>>;
+  try {
+    localized = await localizeArtwork(input.overrides ?? {});
+  } catch (error) {
+    cleanupDownloads();
+    throw error;
+  }
+  const o = localized.values;
 
   // User-supplied images from the confirm form take precedence over the
   // downloaded SteamGridDB artwork.
-  const finalIcon = o.icon ?? icon;
-  const finalLogo = o.logo ?? logo;
+  const finalIcon = o.icon !== undefined ? o.icon : icon;
+  const finalLogo = o.logo !== undefined ? o.logo : logo;
   const finalHeaderImage = o.headerImage ?? null;
-  const finalImageCard = o.imageCard ?? imageCard;
-  const finalHeroImage = o.heroImage ?? heroImage;
+  const finalImageCard = o.imageCard !== undefined ? o.imageCard : imageCard;
+  const finalHeroImage = o.heroImage !== undefined ? o.heroImage : heroImage;
 
   // Remove any downloaded artwork that was overridden.
   const used = new Set(
@@ -462,6 +417,7 @@ export async function importGame(input: ImportGameInput) {
   } catch (err) {
     // Do not leave orphaned downloads behind if the insert fails.
     cleanupDownloads();
+    await removeArtwork(localized.files);
     throw err;
   }
 

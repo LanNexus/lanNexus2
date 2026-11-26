@@ -50,6 +50,19 @@ describe('GET /games/:id/manifest', () => {
     expect(await res.text()).toBe(raw);
   });
 
+  it('rejects a manifest with an oversized executables array before element parsing', async () => {
+    const raw = JSON.stringify({
+      id: 'game-1',
+      name: 'Game',
+      type: 'fps',
+      executables: new Array(1001).fill(0),
+    });
+    const res = await uploadRaw(raw);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe('VALIDATION_ERROR');
+  });
+
   it('returns 404 for an unknown id', async () => {
     const res = await ctx.app.request('/games/nope/manifest');
     expect(res.status).toBe(404);

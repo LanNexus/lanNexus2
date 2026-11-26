@@ -12,8 +12,8 @@ import { safeFetch } from './importer/remote-fetch';
 import { ServiceUnavailableError } from '@/shared/errors';
 
 /** Stage once on private disk, then open a fresh bounded stream for each redirect. */
-export async function uploadZip(url: string, plan: ZipPlan, headers: Record<string, string>, cancelSignal?: AbortSignal): Promise<Response> {
-  const release = acquireTransfer();
+export async function uploadZip(url: string, plan: ZipPlan, headers: Record<string, string>, cancelSignal?: AbortSignal, transferAcquired = false, onUploadStart?: () => void): Promise<Response> {
+  const release = transferAcquired ? () => {} : acquireTransfer();
   let directory: string | undefined;
   try {
     directory = await mkdtemp(path.join(os.tmpdir(), 'lannexus-export-'));
@@ -37,6 +37,7 @@ export async function uploadZip(url: string, plan: ZipPlan, headers: Record<stri
       // reuse that connection for a replay (Bun otherwise can return HTTP 400).
       headers: { ...headers, connection: 'close', 'content-type': `multipart/form-data; boundary=${boundary}`, 'content-length': String(prefix.length + (await stat(file)).size + suffix.length) },
       bodyFactory() {
+        onUploadStart?.();
         const input = createReadStream(file);
         const body = Readable.from((async function* () {
           yield prefix;

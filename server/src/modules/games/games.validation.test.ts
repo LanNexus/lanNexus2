@@ -8,6 +8,17 @@ import {
 } from './games.validation';
 
 describe('createGameSchema', () => {
+  it('preserves local artwork and null while rejecting malformed, credentialed, or unsupported URLs', () => {
+    for (const icon of ['/uploads/games/saved.png', null, 'https://example.com/image', 'http://example.com/image']) {
+      expect(createGameSchema.parse({ name: 'Artwork', type: 'Other', icon }).icon).toBe(icon);
+      expect(updateGameSchema.parse({ icon }).icon).toBe(icon);
+    }
+    expect(updateGameSchema.parse({})).not.toHaveProperty('icon');
+    for (const icon of ['', 'not a url', 'ftp://example.com/image', 'data:image/png;base64,abc', 'https://user:secret@example.com/image']) {
+      expect(createGameSchema.safeParse({ name: 'Artwork', type: 'Other', icon }).success).toBe(false);
+      expect(updateGameSchema.safeParse({ icon }).success).toBe(false);
+    }
+  });
   it('accepts platform metadata without defaulting omitted PATCH fields', () => {
     for (const platform of ['steam', 'archive'] as const) {
       expect(createGameSchema.parse({ name: 'Game', type: 'FPS', platform }).platform).toBe(platform);

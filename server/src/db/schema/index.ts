@@ -12,3 +12,5 @@ export { eventMembers, type EventMember, type NewEventMember } from './event-mem
 export { agents, agentLogs, type Agent, type NewAgent, type AgentLog, type NewAgentLog } from './agents';
 export { servers, serverConfigs, type Server, type NewServer, type ServerConfig, type NewServerConfig } from './servers';
 export { serverReadiness } from './server-readiness';
+export { libraryFiles, type LibraryFile, type NewLibraryFile } from './library-files';
+export { gameLibraryFiles, serverLibraryFiles } from './library-file-links';

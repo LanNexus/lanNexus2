@@ -10,8 +10,8 @@ import { getIngestionLease, getIngestionSignal } from '@/middleware/ingestion';
 
 export async function exportServerController(req: Request, res: Response) {
   const id = parseServerId(String(req.params.id));
-  const { server, game, configs } = await loadServerForExport(id);
-  await sendZip(exportServer(server, game, configs), res);
+  const { server, game, configs, libraryFiles } = await loadServerForExport(id);
+  await sendZip(exportServer(server, game, configs, libraryFiles), res);
 }
 
 export async function importServerController(req: Request, res: Response) {

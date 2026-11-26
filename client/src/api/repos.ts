@@ -52,6 +52,37 @@ export interface RepoHealth {
   error?: string;
 }
 
+export interface RepoUploadJob {
+  id: string;
+  repoId: number;
+  gameId: string;
+  gameName: string;
+  status: 'running' | 'succeeded' | 'failed';
+  phase: 'preparing' | 'uploading' | 'finalizing';
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  error: { code: string; message: string; outcomeUnknown: boolean } | null;
+}
+
+export interface RepoUploadUpdate {
+  instanceId: string;
+  job: RepoUploadJob;
+}
+
+export async function startRepoGameUpload(repoId: number, gameId: string) {
+  const { data } = await api.post<RepoUploadUpdate>(`/repos/${repoId}/games/upload-jobs`, { gameId });
+  return data;
+}
+
+export async function listRepoGameUploads(repoId: number) {
+  const { data } = await api.get<{ instanceId: string; items: RepoUploadJob[] }>(
+    `/repos/${repoId}/games/upload-jobs`,
+  );
+  return data;
+}
+
 export interface RemoteGameSummary {
   id: string;
   name: string;

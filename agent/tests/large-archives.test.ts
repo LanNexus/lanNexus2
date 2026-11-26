@@ -23,8 +23,32 @@ function controller(fetch: (request: Request) => Response) {
 }
 
 async function fileController(source: string) {
-  if (process.platform !== 'win32') return controller(request =>
-    new URL(request.url).pathname.endsWith('checksum.zip') ? new Response('bad checksum') : new Response(Bun.file(source)));
+  if (process.platform !== 'win32') {
+    // Mirror the controller's static upload service: honor HTTP Range so the
+    // implementation never has to buffer a multi-gigabyte response.
+    const file = Bun.file(source);
+    const size = file.size;
+    const etag = '"fixture"';
+    return controller(request => {
+      if (new URL(request.url).pathname.endsWith('checksum.zip')) return new Response('bad checksum');
+      const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '');
+      if (!range) return new Response(file, { headers: { 'accept-ranges': 'bytes', etag } });
+      const start = Number(range[1]);
+      const end = Math.min(Number(range[2]), size - 1);
+      if (start > end || start >= size) {
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+      }
+      return new Response(file.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'content-range': `bytes ${start}-${end}/${size}`,
+          'content-length': String(end - start + 1),
+          'accept-ranges': 'bytes',
+          etag,
+        },
+      });
+    });
+  }
   // Bun 1.3 on Windows buffers HTTP fixture responses; isolate the bounded peer.
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
     join(import.meta.dir, 'fixtures', 'stream-http.ps1'), '-Path', source], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });

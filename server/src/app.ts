@@ -22,6 +22,7 @@ import { agentsRouter } from './modules/agents/agents.routes';
 import { reposRouter } from './modules/repos/repos.routes';
 import { queryRouter } from './modules/query/query.routes';
 import { serversRouter } from './modules/servers/servers.routes';
+import { libraryFilesRouter } from '@/modules/library-files/library-files.routes';
 import { authenticate } from '@/middleware/auth';
 import { authorize } from '@/shared/permissions/authorize';
 import { role, ROLES } from '@/shared/permissions';
@@ -137,6 +138,7 @@ export function createApp() {
   app.use(`${env.API_PREFIX}/agents`, agentsRouter);
   app.use(`${env.API_PREFIX}/repos`, reposRouter);
   app.use(`${env.API_PREFIX}/servers`, serversRouter);
+  app.use(`${env.API_PREFIX}/library-files`, libraryFilesRouter);
   app.use(`${env.API_PREFIX}/query`, queryRouter);
   app.use(env.API_PREFIX, oauthRouter);
 

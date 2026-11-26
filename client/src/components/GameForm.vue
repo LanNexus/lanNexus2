@@ -4,6 +4,7 @@ import type { Game, FinderArtworkImages } from '../api/games';
 import ArtworkPicker from './ArtworkPicker.vue';
 import FormField from './FormField.vue';
 import RunScripts from './RunScripts.vue';
+import LibraryFileAttachments from './LibraryFileAttachments.vue';
 import { useGamesStore } from '../stores/games';
 import { DEFAULT_SERVER_CONFIGS } from '../blocky';
 
@@ -358,6 +359,13 @@ function onSubmit() {
         </span>
       </div>
     </div>
+
+    <LibraryFileAttachments
+      v-if="game?.id"
+      :target="{ kind: 'game', id: game.id }"
+      editable
+      :disabled="submitting || archiveUploading || Object.values(imageUploading).some(Boolean)"
+    />
 
     <!-- External IDs -->
     <div class="card bg-base-100 shadow-md">

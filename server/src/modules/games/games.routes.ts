@@ -1,7 +1,8 @@
-import type { Request, Response } from 'express';
+import type { Request, Response, RequestHandler } from 'express';
 import { createAsyncRouter } from '../../shared/utils/async-handler';
 import { ingestUpload } from '@/middleware/ingestion';
-import { ARCHIVE_UPLOAD_DIR } from '@/middleware/upload';
+import { ARCHIVE_UPLOAD_DIR, SERVER_IMPORT_UPLOAD_DIR, uploadGameImport } from '@/middleware/upload';
+import { importGameController } from './games.import';
 import { env } from '@/config';
 import { validate } from '../../middleware/validate';
 import { authenticate, optionalAuthenticate } from '@/middleware/auth';
@@ -24,6 +25,8 @@ import { downloadFinderArtwork } from '@/modules/games/finder/artwork.service';
 import type { DownloadArtworkInput } from '@/modules/games/games.validation';
 import { gameStatusQuerySchema } from '../query/query.validation';
 import { getOrStart } from '../servers/servers.lifecycle';
+import { listGameLibraryFiles, attachGameLibraryFile, detachGameLibraryFile } from '@/modules/library-files/library-file-links.controller';
+import { gameLibraryFilesParamsSchema, gameLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
 import {
   uploadImages,
   uploadGameArchive,
@@ -46,6 +49,9 @@ import {
 
 export const gamesRouter = createAsyncRouter();
 
+gamesRouter.post('/import', authenticate, authorize(role(ROLES.ADMIN)),
+  ingestUpload({ directory: SERVER_IMPORT_UPLOAD_DIR, maxBytes: env.REPO_IMPORT_MAX_BYTES }, uploadGameImport.single('file'), importGameController), handleMulterError);
+
 // List & get (public)
 gamesRouter.get('/', optionalAuthenticate, validate(listGamesSchema, 'query'), listGames);
 
@@ -65,6 +71,14 @@ gamesRouter.post('/:id/get-or-start', authenticate, getOrStart);
 
 // Write operations (admin only)
 const adminOnly = authorize(role(ROLES.ADMIN));
+
+const libraryFilesNoStore: RequestHandler = (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+gamesRouter.get('/:id/library-files', libraryFilesNoStore, optionalAuthenticate, validate(gameLibraryFilesParamsSchema, 'params'), listGameLibraryFiles);
+gamesRouter.put('/:id/library-files/:fileId', libraryFilesNoStore, authenticate, adminOnly, validate(gameLibraryFileLinkParamsSchema, 'params'), attachGameLibraryFile);
+gamesRouter.delete('/:id/library-files/:fileId', libraryFilesNoStore, authenticate, adminOnly, validate(gameLibraryFileLinkParamsSchema, 'params'), detachGameLibraryFile);
 
 // Export game as ZIP (admin only)
 gamesRouter.get('/:id/export', authenticate, adminOnly, exportGameController);

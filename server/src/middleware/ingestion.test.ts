@@ -62,6 +62,45 @@ describe('upload ingestion admission', () => {
     assertCapacityRestored();
   });
 
+  it('explicitly uncapped uploads skip maximum-based preflights but retain admission', async () => {
+    const { req, res, sent } = context();
+    req.headers['content-length'] = String(Number.MAX_SAFE_INTEGER);
+    const failure = deferred<unknown>();
+    // A nonexistent directory demonstrates that no maximum-based statfs is attempted.
+    ingestUpload({ directory: path.join(directory, 'not-created'), maxBytes: null }, (_req, _res, next) => {
+      assertOneHeld();
+      next();
+    }, async request => {
+      expect(getIngestionSignal(request)).toBeDefined();
+      assertOneHeld();
+      return { accepted: true };
+    })(req, res, failure.resolve);
+    expect(await Promise.race([sent.promise, failure.promise])).toEqual({ accepted: true });
+    await Promise.resolve();
+    assertCapacityRestored();
+  });
+
+  it('uncapped uploads still remove uncommitted files and release admission on validation failure', async () => {
+    const { req, res } = context();
+    const failure = deferred<unknown>();
+    req.headers['content-length'] = String(Number.MAX_SAFE_INTEGER);
+    const file = path.join(directory, 'uncapped-invalid.zip');
+    await Bun.write(file, 'tiny invalid container');
+    const expected = new BadRequestError('Invalid ZIP');
+    ingestUpload({ directory, maxBytes: null }, (request, _res, next) => {
+      request.file = { path: file } as Express.Multer.File;
+      next();
+    }, async request => {
+      expect(getIngestionSignal(request)?.aborted).toBe(false);
+      assertOneHeld();
+      throw expected;
+    })(req, res, failure.resolve);
+    expect(await failure.promise).toBe(expected);
+    expect(await Bun.file(file).exists()).toBe(false);
+    expect(getIngestionLease(req)).toBeUndefined();
+    assertCapacityRestored();
+  });
+
   it('holds one slot through parsing and terminal work, reusing the request lease', async () => {
     const { req, res, sent } = context();
     const parsing = deferred(); const parsed = deferred(); const working = deferred(); const done = deferred();

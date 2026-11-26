@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { ValidationError } from '@/shared/errors';
+import { libraryFilesSchema } from './library-files';
+
+/** Maximum number of executable entries accepted in a manifest. */
+export const MAX_EXECUTABLES = 1000;
 
 /**
  * The manifest is the game record produced by lanNexus2's export endpoint.
@@ -21,13 +25,14 @@ export const manifestSchema = z
     imageCard: z.string().nullable().optional(),
     heroImage: z.string().nullable().optional(),
     executable: z.string().nullable().optional(),
-    executables: z.array(z.string()).nullable().optional(),
+    executables: z.array(z.string()).max(MAX_EXECUTABLES).nullable().optional(),
     steamAppId: z.string().nullable().optional(),
     rawgId: z.string().nullable().optional(),
     steamGridDbId: z.string().nullable().optional(),
     archive: z.string().nullable().optional(),
     createdAt: z.string().nullable().optional(),
     updatedAt: z.string().nullable().optional(),
+    libraryFiles: libraryFilesSchema.optional(),
   })
   .passthrough();
 
@@ -39,6 +44,15 @@ export function parseManifest(raw: string | Buffer): Manifest {
     data = JSON.parse(raw.toString());
   } catch {
     throw new ValidationError('manifest.json is not valid JSON');
+  }
+
+  // Zod 3's array parsing accumulates one issue per invalid element with no
+  // cap, so reject oversized arrays before element parsing can exhaust memory.
+  const record = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
+  if (Array.isArray(record?.executables) && record.executables.length > MAX_EXECUTABLES) {
+    throw new ValidationError(
+      `manifest.executables exceeds the maximum of ${MAX_EXECUTABLES} entries`,
+    );
   }
 
   const parsed = manifestSchema.safeParse(data);

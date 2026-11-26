@@ -14,9 +14,9 @@ const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.c
   .replace(/^import .*? from .*?;?\s*$/gm, '');
 const component = new Function(
   '_defineComponent', 'ref', 'computed', 'useGamesStore', 'DEFAULT_SERVER_CONFIGS',
-  'ArtworkPicker', 'FormField', 'RunScripts',
+  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments',
   `${javascript}\nreturn component;`,
-)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {});
+)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {});
 
 const fields = ['archive', 'icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
 beforeEach(() => setActivePinia(createPinia()));

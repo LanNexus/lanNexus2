@@ -3,6 +3,7 @@ import { validate } from '../../middleware/validate';
 import { authenticate } from '../../middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
+import { createRepoUploadJob, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
 import {
   createRepoSchema,
   updateRepoSchema,
@@ -99,6 +100,21 @@ reposRouter.post(
   validate(repoIdParamsSchema, 'params'),
   validate(uploadRepoGameSchema),
   uploadRepoGame,
+);
+reposRouter.post(
+  '/:id/games/upload-jobs',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  validate(uploadRepoGameSchema),
+  createRepoUploadJob,
+);
+reposRouter.get(
+  '/:id/games/upload-jobs',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  getRepoUploadJobs,
 );
 reposRouter.delete(
   '/:id/games/:gameId',

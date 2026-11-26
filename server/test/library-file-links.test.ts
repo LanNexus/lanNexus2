@@ -1,0 +1,238 @@
+import { afterAll, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import path from 'node:path';
+
+// Real migrations, authentication and routers, isolated from live data and other tests.
+if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
+  it('enforces attachment visibility, authorization and shared-file ownership through real HTTP routes', async () => {
+    const root = await mkdtemp('/tmp/opencode/library-links-');
+    try {
+      await mkdir(path.join(root, 'src/db'), { recursive: true });
+      await symlink(new URL('../src/db/migrations', import.meta.url).pathname, path.join(root, 'src/db/migrations'));
+      const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+        cwd: new URL('..', import.meta.url).pathname,
+        env: { ...process.env, LIBRARY_LINKS_TEST_CHILD: '1', LAN_NEXUS_ROOT: root,
+          DATABASE_PATH: ':memory:', NODE_ENV: 'test', LOG_LEVEL: 'error', API_PREFIX: '/api/v1' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+      ]);
+      expect({ exitCode, output: exitCode === 0 ? '' : stdout + stderr }).toEqual({ exitCode: 0, output: '' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }, 30_000);
+} else {
+  const { default: express } = await import('express');
+  const { default: AdmZip } = await import('adm-zip');
+  const { gamesRouter } = await import('../src/modules/games/games.routes');
+  const { serversRouter } = await import('../src/modules/servers/servers.routes');
+  const { libraryFilesRouter } = await import('../src/modules/library-files/library-files.routes');
+  const { LIBRARY_FILES_DIR } = await import('../src/modules/library-files/library-files.upload');
+  const { errorHandler } = await import('../src/middleware/error');
+  const { db } = await import('../src/db/client');
+  const { games, servers, libraryFiles, gameLibraryFiles, serverLibraryFiles, users } = await import('../src/db/schema');
+  const { createSession } = await import('../src/auth/session');
+  const { eq } = await import('drizzle-orm');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1/games', gamesRouter);
+  app.use('/api/v1/servers', serversRouter);
+  app.use('/api/v1/library-files', libraryFilesRouter);
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test port');
+  const origin = `http://127.0.0.1:${address.port}`;
+  afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  async function credential(role: string, kind: 'web' | 'desktop-discord' = 'web'): Promise<Record<string, string>> {
+    const user = db.insert(users).values({ email: `${crypto.randomUUID()}@links.test`, role }).returning().get()!;
+    const { token } = await createSession(user.id, kind);
+    return kind === 'web' ? { Cookie: `session=${token}` } : { Authorization: `Bearer ${token}` };
+  }
+  const admin = await credential('admin');
+  const user = await credential('user');
+  const moderator = await credential('moderator');
+  const desktopAdmin = await credential('admin', 'desktop-discord');
+  function game(status = 'Published', id: string = crypto.randomUUID()) {
+    return db.insert(games).values({ id, name: 'Attachment game', type: 'Custom', status }).returning().get()!;
+  }
+  function host(gameId: string) {
+    return db.insert(servers).values({ gameId, name: 'Attachment server' }).returning().get()!;
+  }
+  const published = game();
+  const draft = game('Draft');
+  const publicServer = host(published.id);
+  const draftServer = host(draft.id);
+  const zip = new AdmZip();
+  zip.addFile('readme.txt', Buffer.from('shared library bytes\n'));
+  const bytes = zip.toBuffer();
+  await mkdir(LIBRARY_FILES_DIR, { recursive: true });
+  async function file(name = 'Shared tools') {
+    const storedFilename = `${crypto.randomUUID()}.zip`;
+    await Bun.write(path.join(LIBRARY_FILES_DIR, storedFilename), bytes);
+    return db.insert(libraryFiles).values({ name, description: 'Shared attachment', os: 'any',
+      storedFilename, originalFilename: 'tools.zip', size: bytes.length }).returning().get()!;
+  }
+  const shared = await file();
+  const gameUrl = (id: string) => `/api/v1/games/${id}/library-files`;
+  const serverUrl = (id: number | string) => `/api/v1/servers/${id}/library-files`;
+  async function request(url: string, status: number, method = 'GET', headers: Record<string, string> = {}) {
+    const response = await fetch(origin + url, { method, headers });
+    expect(response.status).toBe(status);
+    if (url.startsWith('/api/v1/games/') && url.includes('/library-files')) {
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    if (status === 204) { expect(await response.text()).toBe(''); return null; }
+    return response.json();
+  }
+  async function attach(url: string, id = shared.id) {
+    return request(`${url}/${id}`, 200, 'PUT', admin);
+  }
+  async function ids(url: string, headers: Record<string, string> = {}) {
+    const result = await request(url, 200, 'GET', headers);
+    return result.items.map((item: { id: number }) => item.id);
+  }
+  async function assertBytesRemain() {
+    expect(db.select().from(libraryFiles).where(eq(libraryFiles.id, shared.id)).get()).toEqual(shared);
+    expect(Buffer.from(await Bun.file(path.join(LIBRARY_FILES_DIR, shared.storedFilename)).arrayBuffer())).toEqual(bytes);
+    const response = await fetch(`${origin}/api/v1/library-files/${shared.id}/download`);
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  }
+
+  it('lists published game and all server attachments publicly, but hides Draft games except from web admins', async () => {
+    for (const url of [gameUrl(published.id), gameUrl(draft.id), serverUrl(publicServer.id), serverUrl(draftServer.id)]) {
+      await attach(url);
+    }
+    for (const viewer of [{}, user, moderator, desktopAdmin, admin]) {
+      expect(await ids(gameUrl(published.id), viewer)).toEqual([shared.id]);
+      // Server detail is public even when the linked game is Draft.
+      expect(await ids(serverUrl(draftServer.id), viewer)).toEqual([shared.id]);
+    }
+    for (const viewer of [{}, user, moderator, desktopAdmin]) {
+      const hidden = await request(gameUrl(draft.id), 404, 'GET', viewer);
+      const absent = await request(gameUrl(crypto.randomUUID()), 404, 'GET', viewer);
+      expect(hidden).toEqual(absent);
+    }
+    expect(await ids(gameUrl(draft.id), admin)).toEqual([shared.id]);
+    await request(gameUrl(published.id), 401, 'GET', { Cookie: 'session=invalid' });
+    await assertBytesRemain();
+  });
+
+  it('returns safe resources with public download URLs and deterministic name/id ordering', async () => {
+    const target = game();
+    const later = await file('Z tools');
+    const first = await file('A tools');
+    const tie = await file('A tools');
+    for (const row of [later, tie, first]) {
+      const item = await attach(gameUrl(target.id), row.id);
+      expect(item).toEqual({ id: row.id, name: row.name, description: row.description, os: row.os,
+        originalFilename: row.originalFilename, size: bytes.length, createdAt: row.createdAt.toISOString(),
+        downloadUrl: `/api/v1/library-files/${row.id}/download` });
+      expect(item).not.toHaveProperty('storedFilename');
+      expect(item).not.toHaveProperty('path');
+    }
+    expect(await ids(gameUrl(target.id))).toEqual([first.id, tie.id, later.id]);
+    const result = await request(gameUrl(target.id), 200);
+    expect(JSON.stringify(result)).not.toContain(LIBRARY_FILES_DIR);
+    expect(JSON.stringify(result)).not.toContain(first.storedFilename);
+    expect(await ids(gameUrl(game().id))).toEqual([]);
+    expect(await ids(serverUrl(host(target.id).id))).toEqual([]);
+  });
+
+  it('requires admin authentication before write validation and does not mutate links on rejected requests', async () => {
+    const before = { games: db.select().from(gameLibraryFiles).all(), servers: db.select().from(serverLibraryFiles).all() };
+    for (const url of [gameUrl(published.id), serverUrl(publicServer.id)]) {
+      for (const method of ['PUT', 'DELETE']) {
+        for (const [viewer, status] of [[{}, 401], [user, 403], [moderator, 403], [{ Cookie: 'session=invalid' }, 401]] as const) {
+          await request(`${url}/not-an-id`, status, method, viewer);
+          await request(`${url}/${shared.id}`, status, method, viewer);
+        }
+      }
+    }
+    expect({ games: db.select().from(gameLibraryFiles).all(), servers: db.select().from(serverLibraryFiles).all() }).toEqual(before);
+  });
+
+  it('rejects malformed IDs and unsafe integers while accepting UUID and legacy game identifiers', async () => {
+    const invalidNumbers = ['0', '-1', '1.5', '1oops', 'NaN', 'Infinity', '9007199254740992'];
+    for (const id of invalidNumbers) {
+      await request(serverUrl(id), 400);
+      for (const method of ['PUT', 'DELETE']) {
+        await request(`${serverUrl(id)}/${shared.id}`, 400, method, admin);
+        for (const url of [gameUrl(published.id), serverUrl(publicServer.id)]) {
+          await request(`${url}/${id}`, 400, method, admin);
+        }
+      }
+    }
+    for (const id of ['bad%20id', 'bad%2Fid', 'x'.repeat(65)]) {
+      await request(gameUrl(id), 400);
+      for (const method of ['PUT', 'DELETE']) await request(`${gameUrl(id)}/${shared.id}`, 400, method, admin);
+    }
+    const legacy = game('Published', 'Legacy_game-123');
+    await attach(gameUrl(legacy.id));
+    expect(await ids(gameUrl(legacy.id))).toEqual([shared.id]);
+    await request(serverUrl(Number.MAX_SAFE_INTEGER), 404);
+    await request(`${gameUrl(published.id)}/${Number.MAX_SAFE_INTEGER}`, 404, 'PUT', admin);
+  });
+
+  it('reports missing parents/files, and makes attach and scoped detach idempotent', async () => {
+    const otherGame = game();
+    const otherServer = host(otherGame.id);
+    const urls = [gameUrl(published.id), gameUrl(otherGame.id), serverUrl(publicServer.id), serverUrl(otherServer.id)];
+    for (const url of urls) { await attach(url); await attach(url); expect(await ids(url)).toEqual([shared.id]); }
+    for (const url of [gameUrl(crypto.randomUUID()), serverUrl(999999)]) {
+      await request(url, 404);
+      for (const method of ['PUT', 'DELETE']) await request(`${url}/${shared.id}`, 404, method, admin);
+    }
+    for (const url of urls) {
+      await request(`${url}/999999`, 404, 'PUT', admin);
+      // Detach is a no-op even when the library entry no longer exists.
+      await request(`${url}/999999`, 204, 'DELETE', admin);
+    }
+    for (const url of [gameUrl(otherGame.id), serverUrl(otherServer.id)]) {
+      await request(`${url}/${shared.id}`, 204, 'DELETE', admin);
+      await request(`${url}/${shared.id}`, 204, 'DELETE', admin);
+      expect(await ids(url)).toEqual([]);
+    }
+    expect(await ids(gameUrl(published.id))).toEqual([shared.id]);
+    expect(await ids(serverUrl(publicServer.id))).toEqual([shared.id]);
+    await assertBytesRemain();
+  });
+
+  it('deleting a server or game cascades only their associations, retaining shared entries and downloadable bytes', async () => {
+    const doomedGame = game();
+    const doomedServer = host(doomedGame.id);
+    const cascadingServer = host(doomedGame.id);
+    await attach(gameUrl(doomedGame.id));
+    await attach(serverUrl(doomedServer.id));
+    await attach(serverUrl(cascadingServer.id));
+    await request(`/api/v1/servers/${doomedServer.id}`, 204, 'DELETE', admin);
+    expect(db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.serverId, doomedServer.id)).all()).toEqual([]);
+    expect(await ids(gameUrl(doomedGame.id))).toEqual([shared.id]);
+    await assertBytesRemain();
+    await request(`/api/v1/games/${doomedGame.id}`, 204, 'DELETE', admin);
+    expect(db.select().from(servers).where(eq(servers.gameId, doomedGame.id)).all()).toEqual([]);
+    expect(db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, doomedGame.id)).all()).toEqual([]);
+    expect(db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.serverId, cascadingServer.id)).all()).toEqual([]);
+    expect(await ids(gameUrl(published.id))).toEqual([shared.id]);
+    expect(await ids(serverUrl(publicServer.id))).toEqual([shared.id]);
+    await assertBytesRemain();
+  });
+
+  it('cascades links when a library row is deleted without deleting the parent records or other links', async () => {
+    const removed = await file('Removed tools');
+    await attach(gameUrl(published.id), removed.id);
+    await attach(serverUrl(publicServer.id), removed.id);
+    db.delete(libraryFiles).where(eq(libraryFiles.id, removed.id)).run();
+    expect(db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.libraryFileId, removed.id)).all()).toEqual([]);
+    expect(db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.libraryFileId, removed.id)).all()).toEqual([]);
+    expect(await ids(gameUrl(published.id))).toEqual([shared.id]);
+    expect(await ids(serverUrl(publicServer.id))).toEqual([shared.id]);
+    await assertBytesRemain();
+  });
+}

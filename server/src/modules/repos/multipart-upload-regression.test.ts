@@ -31,6 +31,7 @@ describe('streamed multipart ZIP upload', () => {
     await Bun.write(source, payload);
     let staging: string | undefined;
     const calls: Array<{ method: string; auth: string | null }> = [];
+    let uploadStarts = 0;
     const server = Bun.serve({
       hostname: '127.0.0.1', port: 0, maxRequestBodySize: 2 * 1024 * 1024,
       async fetch(request) {
@@ -70,13 +71,14 @@ describe('streamed multipart ZIP upload', () => {
           { name: 'game-server.json', data: Buffer.from(JSON.stringify({ id: marker })) },
           { name: 'configs/source.cfg', path: source },
         ],
-      }, { authorization: 'Bearer test-token' });
+      }, { authorization: 'Bearer test-token' }, undefined, false, () => { uploadStarts++; });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ received: true });
       expect(calls).toEqual([
         { method: 'POST', auth: 'Bearer test-token' },
         { method: 'POST', auth: 'Bearer test-token' },
       ]);
+      expect(uploadStarts).toBe(2);
       expect(staging).toBeDefined();
       expect(await Bun.file(path.join(staging!, 'export.zip')).exists()).toBe(false);
     } finally {
@@ -88,9 +90,11 @@ describe('streamed multipart ZIP upload', () => {
   it('releases admission after an already-cancelled upload fails', async () => {
     const controller = new AbortController();
     controller.abort(new Error('client disconnected'));
+    let uploadStarts = 0;
     await expect(uploadZip('http://127.0.0.1:1/not-contacted', {
       filename: 'cancelled.zip', entries: [{ name: 'manifest.json', data: Buffer.from('{}') }],
-    }, {}, controller.signal)).rejects.toThrow();
+    }, {}, controller.signal, false, () => { uploadStarts++; })).rejects.toThrow();
+    expect(uploadStarts).toBe(0);
     // A leaked transfer reservation would make the second acquisition fail.
     const releases: Array<() => void> = [];
     try {

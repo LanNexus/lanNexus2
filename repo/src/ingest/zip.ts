@@ -7,6 +7,7 @@ import * as yauzl from 'yauzl';
 import { AppError, ValidationError } from '@/shared/errors';
 import { isSafeImageName } from '@/shared/images';
 import { isSafeEntryName } from './paths';
+import { LIBRARY_FILE_PATH, type LibraryFiles } from './library-files';
 
 export interface ZipLimits {
   /** Maximum decompressed size of a single selected entry. */
@@ -50,6 +51,7 @@ async function readZip(
     signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       let records = 0;
+      const names = new Set<string>();
       const fail = (err: unknown) => {
         abort.abort(err);
         reject(err);
@@ -65,25 +67,40 @@ async function readZip(
           fail(new ValidationError('ZIP archive contains too many entries'));
           return;
         }
-        // Decode without normalizing backslashes. Unsafe names remain ignored,
-        // as in the original helper, but still count toward the record cap.
-        entry.fileName = yauzl.getFileNameLowLevel(
-          entry.generalPurposeBitFlag, entry.fileNameRaw, entry.extraFields, true,
-        );
-        if (!isSafeEntryName(entry.fileName)) {
-          archive.readEntry();
-          return;
+        try {
+          // Decode without normalizing backslashes; reject unsafe outer records,
+          // including records whose contents are not otherwise selected.
+          entry.fileName = yauzl.getFileNameLowLevel(
+            entry.generalPurposeBitFlag, entry.fileNameRaw, entry.extraFields, true,
+          );
+          if (!isSafeEntryName(entry.fileName)) {
+            throw new ValidationError('Unsafe path in ZIP archive');
+          }
+          const key = entry.fileName.replace(/\/$/, '');
+          if (names.has(key)) {
+            throw new ValidationError('ZIP archive contains duplicate entries');
+          }
+          names.add(key);
+          if (entry.generalPurposeBitFlag & 0x41) {
+            throw new ValidationError('Encrypted ZIP entries are not supported');
+          }
+          // Reject symlinks/special files even if not selected for extraction.
+          const kind = (entry.externalFileAttributes >>> 16) & 0xf000;
+          if (kind !== 0 && kind !== 0x8000 && kind !== 0x4000) {
+            throw new ValidationError('Unsafe entry in ZIP archive');
+          }
+          const directory = entry.fileName.endsWith('/');
+          if ((directory && kind === 0x8000) ||
+              (!directory && (kind === 0x4000 || (entry.externalFileAttributes & 0x10) !== 0))) {
+            throw new ValidationError('Invalid ZIP entry type');
+          }
+          activeEntry = onEntry(entry, archive, abort.signal);
+          activeEntry.then(() => {
+            if (!abort.signal.aborted) archive.readEntry();
+          }, fail);
+        } catch (err) {
+          fail(err);
         }
-        // Reject symlinks/special files even if not selected for extraction.
-        const kind = (entry.externalFileAttributes >>> 16) & 0xf000;
-        if (kind !== 0 && kind !== 0x8000 && kind !== 0x4000) {
-          fail(new ValidationError('Unsafe entry in ZIP archive'));
-          return;
-        }
-        activeEntry = onEntry(entry, archive, abort.signal);
-        activeEntry.then(() => {
-          if (!abort.signal.aborted) archive.readEntry();
-        }, fail);
       });
       if (archive.entryCount > limits.maxEntries) {
         fail(new ValidationError('ZIP archive contains too many entries'));
@@ -189,20 +206,70 @@ export async function extractImages(
   limits: ZipLimits = DEFAULT_ZIP_LIMITS,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  return validateExportEntries(filePath, { imagesDir: outputDir, manifestBytes: 0 }, limits, signal);
+}
+
+/** Validate attachments without retaining their bytes. Images and the already
+ * bounded manifest share the same actual selected-byte budget with attachments.
+ * Unrelated nested game/server archives remain opaque and are never inflated. */
+export async function validateExportEntries(
+  filePath: string,
+  options: { libraryFiles?: LibraryFiles; manifestBytes: number; imagesDir?: string },
+  limits: ZipLimits = DEFAULT_ZIP_LIMITS,
+  signal?: AbortSignal,
+): Promise<string[]> {
   const names = new Set<string>();
-  const total = { bytes: 0 };
+  const expected = new Map(options.libraryFiles?.items.map((item) => [item.path, item]));
+  const found = new Set<string>();
+  const total = { bytes: options.manifestBytes };
+  if (total.bytes > limits.maxTotalBytes) {
+    throw new ValidationError('ZIP archive exceeds the maximum total extracted size');
+  }
   await readZip(filePath, async (entry, zip, signal) => {
+    if (entry.fileName === 'library-files' || entry.fileName.startsWith('library-files/')) {
+      if (entry.fileName.endsWith('/')) {
+        if (entry.fileName === 'library-files/' && entry.uncompressedSize === 0) return;
+        throw new ValidationError('ZIP contains an invalid library file directory');
+      }
+      const descriptor = expected.get(entry.fileName);
+      if (!LIBRARY_FILE_PATH.test(entry.fileName) || !descriptor || found.has(entry.fileName)) {
+        throw new ValidationError('ZIP contains an undeclared or invalid library file entry');
+      }
+      if (entry.uncompressedSize !== descriptor.size) {
+        throw new ValidationError('Library file size does not match its descriptor');
+      }
+      const guard = byteGuard(entry, limits, total);
+      let actual = 0;
+      await pipeline(await openEntry(zip, entry), guard, async (source) => {
+        for await (const chunk of source) actual += chunk.length;
+      }, { signal });
+      if (actual !== descriptor.size) {
+        throw new ValidationError('Library file size does not match its descriptor');
+      }
+      found.add(entry.fileName);
+      return;
+    }
+    if (entry.fileName.endsWith('/')) return;
     if (!entry.fileName.startsWith('images/')) return;
     const name = entry.fileName.slice('images/'.length);
     if (!isSafeImageName(name)) return;
     if (names.has(name)) throw new ValidationError('ZIP archive contains duplicate image entries');
     names.add(name);
     const guard = byteGuard(entry, limits, total);
-    await mkdir(outputDir, { recursive: true });
-    // Exclusive creation also prevents following an existing output symlink.
-    await pipeline(await openEntry(zip, entry), guard,
-      createWriteStream(path.join(outputDir, name), { flags: 'wx' }), { signal });
+    if (options.imagesDir) {
+      await mkdir(options.imagesDir, { recursive: true });
+      // Exclusive creation also prevents following an existing output symlink.
+      await pipeline(await openEntry(zip, entry), guard,
+        createWriteStream(path.join(options.imagesDir, name), { flags: 'wx' }), { signal });
+    } else {
+      await pipeline(await openEntry(zip, entry), guard, async (source) => {
+        for await (const _chunk of source) { /* Discard selected image bytes. */ }
+      }, { signal });
+    }
   }, limits, signal);
   signal?.throwIfAborted();
+  if (found.size !== expected.size) {
+    throw new ValidationError('ZIP is missing a declared library file entry');
+  }
   return [...names];
 }

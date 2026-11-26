@@ -173,8 +173,14 @@ export const useGamesStore = defineStore('games', () => {
     loading.value = true;
     try {
       const game = await gamesApi.getGame(id);
-      if (request === detailRequest) current.value = game;
-      return current.value;
+      if (request === detailRequest) {
+        current.value = game;
+        return game;
+      }
+      // A live update/deletion of this selection supersedes the GET. A
+      // different selection must not leak its record into this request's result.
+      if (detailId === id) return current.value?.id === id ? current.value : null;
+      return game;
     } catch (error) {
       if (!isAxiosError(error) || error.response?.status !== 404) throw error;
       if (request === detailRequest) current.value = null;
@@ -192,9 +198,12 @@ export const useGamesStore = defineStore('games', () => {
 
   async function updateGame(id: string, payload: Partial<Game>) {
     const updated = await gamesApi.updateGame(id, payload);
-    detailId = id;
-    detailRequest++;
-    current.value = updated;
+    // A save may finish after navigation selected another game's detail read.
+    // Keep the mutation's list/result updates without retargeting that selection.
+    if ((detailId ?? current.value?.id) === id) {
+      detailRequest++;
+      current.value = updated;
+    }
     // Update in list if present
     const idx = games.value.findIndex((g) => g.id === id);
     if (idx !== -1) games.value[idx] = updated;

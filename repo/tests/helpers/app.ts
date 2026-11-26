@@ -72,3 +72,18 @@ export function uploadForm(zip: Uint8Array, filename = 'game.zip'): FormData {
   form.append('file', new Blob([zip], { type: 'application/zip' }), filename);
   return form;
 }
+
+/** Build a game-edit form body with optional name and icon fields. */
+export function updateForm(
+  name?: string,
+  icon?: Uint8Array,
+  iconFilename = 'icon.png',
+  iconType = 'image/png',
+): FormData {
+  const form = new FormData();
+  if (name !== undefined) form.append('name', name);
+  if (icon !== undefined) {
+    form.append('icon', new Blob([icon], { type: iconType }), iconFilename);
+  }
+  return form;
+}

@@ -8,11 +8,12 @@ import { NotFoundError, ConflictError, BadRequestError } from '../../shared/erro
 import fs from 'node:fs';
 import { cleanupUnusedUploads, GAME_FILE_FIELDS } from '@/shared/utils/upload-cleanup';
 import { GameResource } from './games.resource';
+import { localizeArtwork, removeArtwork } from './artwork-storage';
 import { assertGameVisible, gameVisibilityCondition } from '@/modules/games/games.access';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
 import { UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '../../middleware/upload';
-import { exportGame } from './games.export';
+import { withPreparedGameExport } from './games.export';
 import { sendZip } from '@/shared/utils/zip-export';
 import { ServerResource } from '../servers/servers.resource';
 import { env } from '../../config';
@@ -141,13 +142,23 @@ export async function exportGameController(req: Request, res: Response) {
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   assertGameVisible(req, game);
 
-  await sendZip(exportGame(game), res);
+  const cancel = new AbortController();
+  const onClose = () => cancel.abort();
+  res.once('close', onClose);
+  try {
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(env.HTTP_TRANSFER_TIMEOUT_MS)]);
+    await withPreparedGameExport(game, (plan, signal) => sendZip(plan, res, true, signal), signal);
+  } finally {
+    res.off('close', onClose);
+  }
 }
 
 export async function createGame(req: Request) {
-  const input = req.body as CreateGameInput;
+  const localized = await localizeArtwork(req.body as CreateGameInput);
+  const input = localized.values;
   const id = crypto.randomUUID();
 
+  try {
   await db.insert(games).values({
     id,
     steamGridDbId: input.steamGridDbId ?? null,
@@ -181,6 +192,10 @@ export async function createGame(req: Request) {
     stopBlockly: input.stopBlockly ?? null,
     queryBlockly: input.queryBlockly ?? null,
   });
+  } catch (error) {
+    await removeArtwork(localized.files);
+    throw error;
+  }
 
   const [game] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   const resource = GameResource.make(game!);
@@ -189,17 +204,22 @@ export async function createGame(req: Request) {
 }
 
 export async function updateGame(req: Request) {
-  const input = req.body as UpdateGameInput;
-
   const id = String(req.params.id);
   const [existing] = await db.select().from(games).where(eq(games.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Game not found');
 
+  const localized = await localizeArtwork(req.body as UpdateGameInput);
+  const input = localized.values;
   const { name: inputName, ...rest } = input;
   const updates: Partial<typeof games.$inferInsert> = { ...rest };
   if (inputName !== undefined) updates.name = inputName;
 
-  await db.update(games).set(updates).where(eq(games.id, id));
+  try {
+    await db.update(games).set(updates).where(eq(games.id, id));
+  } catch (error) {
+    await removeArtwork(localized.files);
+    throw error;
+  }
 
   // Auto-named servers follow the game name.
   if (updates.name && updates.name !== existing.name) {

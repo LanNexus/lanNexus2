@@ -16,7 +16,7 @@ function editor() {
   const component = new Function(
     '_defineComponent', 'ref', 'computed', 'onMounted', 'onUnmounted', 'watch', 'nextTick',
     'useRouter', 'useRoute', 'useServersStore', 'useAuthStore',
-    'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts',
+    'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts', 'LibraryFileAttachments',
     'configTypeOptions', 'resolveConfigFields', 'validateConfigFields', 'configFingerprint', 'formatBytes',
     `${javascript}\nreturn component;`,
   )(
@@ -27,7 +27,7 @@ function editor() {
       payload = JSON.parse(JSON.stringify(value));
     } }),
     () => ({ user: { role: 'admin' } }),
-    () => {}, () => {}, {}, {}, {},
+    () => {}, () => {}, {}, {}, {}, {},
     configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes,
   );
   const state = component.setup({}, { expose() {} });

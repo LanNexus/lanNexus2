@@ -1,7 +1,40 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import path from 'node:path';
 import type { Game, Repo } from '../../db/schema';
-import { BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
-import { removeRemoteGame, uploadLocalGameToRepo } from './proxy.service';
+
+// Export preparation now reads linked attachments. Keep its real DB isolated from
+// other suites' module mocks and from the developer's database and upload tree.
+if (process.env.GAME_PROXY_TEST_CHILD !== '1') {
+  it('runs game proxy contracts against an isolated migrated database', async () => {
+    const root = await mkdtemp('/tmp/opencode/game-proxy-');
+    try {
+      await mkdir(path.join(root, 'src/db'), { recursive: true });
+      await symlink(new URL('../../db/migrations', import.meta.url).pathname, path.join(root, 'src/db/migrations'));
+      const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+        cwd: new URL('../../..', import.meta.url).pathname,
+        env: { ...process.env, GAME_PROXY_TEST_CHILD: '1', LAN_NEXUS_ROOT: root,
+          DATABASE_PATH: ':memory:', NODE_ENV: 'test', LOG_LEVEL: 'error', REPO_SSRF_DENY_PRIVATE: 'false' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 45_000);
+      try {
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+        ]);
+        expect({ exitCode, output: exitCode === 0 ? '' : stdout + stderr }).toEqual({ exitCode: 0, output: '' });
+      } finally {
+        clearTimeout(timer);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await child.exited;
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }, 60_000);
+} else {
+const { BadRequestError, BadGatewayError, NotFoundError } = await import('../../shared/errors');
+const { removeRemoteGame, uploadLocalGameToRepo } = await import('./proxy.service');
+const { withPreparedGameExport } = await import('../games/games.export');
+const { acquireTransfer, acquireTransferLease, assertTransferLease } = await import('@/shared/utils/transfer-admission');
 
 function makeGame(overrides: Partial<Game> = {}): Game {
   return {
@@ -75,7 +108,7 @@ describe('proxy.service', () => {
     contentType: string | null;
     body: string;
   }>;
-  let behavior: 'ok' | 'unauthorized' | 'not-found' | 'error' | 'invalid';
+  let behavior: 'ok' | 'unauthorized' | 'not-found' | 'error' | 'invalid' | 'mismatched-id';
 
   beforeAll(() => {
     received = [];
@@ -105,10 +138,10 @@ describe('proxy.service', () => {
 
         return new Response(
           JSON.stringify({
-            id: 'game-1',
+            id: behavior === 'mismatched-id' ? 'another-game' : makeGame().id,
             name: 'Test Game',
-            icon: `${baseUrl}/games/game-1/images/icon.png`,
-            downloadUrl: `${baseUrl}/games/game-1/download`,
+            icon: `${baseUrl}/games/${makeGame().id}/images/icon.png`,
+            downloadUrl: `${baseUrl}/games/${makeGame().id}/download`,
           }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
@@ -130,8 +163,8 @@ describe('proxy.service', () => {
       behavior = 'ok';
       const result = await uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame());
 
-      expect(result.id).toBe('game-1');
-      expect(result.icon).toBe('/api/v1/repos/1/games/game-1/images/icon.png');
+      expect(result.id).toBe(makeGame().id);
+      expect(result.icon).toBe(`/api/v1/repos/1/games/${makeGame().id}/images/icon.png`);
 
       const last = received.at(-1);
       expect(last?.method).toBe('POST');
@@ -167,6 +200,50 @@ describe('proxy.service', () => {
       const err = await catchError(uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame()));
       expect(err).toBeInstanceOf(BadGatewayError);
       expect((err as Error).message).toBe('Repository returned an invalid upload response');
+    });
+
+    it('rejects a well-formed response identifying a different game', async () => {
+      behavior = 'mismatched-id';
+      const err = await catchError(uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame()));
+      expect(err).toBeInstanceOf(BadGatewayError);
+      expect((err as Error).message).toBe('Repository returned an invalid upload response');
+    });
+
+    it('uses caller admission without releasing it and reports upload then finalization', async () => {
+      behavior = 'ok';
+      const lease = acquireTransferLease();
+      const releaseOther = acquireTransfer();
+      const phases: string[] = [];
+      try {
+        await uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame(), undefined, {
+          lease, onPhase: phase => phases.push(phase),
+        });
+        expect(phases).toEqual(['uploading', 'finalizing']);
+        expect(() => assertTransferLease(lease)).not.toThrow();
+        expect(() => acquireTransfer()).toThrow('Transfer capacity is busy');
+      } finally {
+        lease.release();
+        releaseOther();
+      }
+    });
+
+    it('reports finalization before rejecting an invalid response', async () => {
+      behavior = 'invalid';
+      const phases: string[] = [];
+      await expect(uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame(), undefined, {
+        onPhase: phase => phases.push(phase),
+      })).rejects.toThrow('Repository returned an invalid upload response');
+      expect(phases).toEqual(['uploading', 'finalizing']);
+    });
+
+    it('does not report uploading or finalizing when preparation fails', async () => {
+      const phases: string[] = [];
+      const requestCount = received.length;
+      await expect(uploadLocalGameToRepo(makeRepo({ baseUrl }), makeGame({
+        icon: `/uploads/games/missing-${crypto.randomUUID()}.png`,
+      }), undefined, { onPhase: phase => phases.push(phase) })).rejects.toThrow('Export source file is missing: icon');
+      expect(phases).toEqual([]);
+      expect(received).toHaveLength(requestCount);
     });
 
     it('maps an unreachable repo to a bad gateway error', async () => {
@@ -225,3 +302,55 @@ describe('proxy.service', () => {
     });
   });
 });
+
+describe('prepared game export admission ownership', () => {
+  for (const fails of [false, true]) {
+    it(`retains caller lease after consumer ${fails ? 'failure' : 'success'}`, async () => {
+      const lease = acquireTransferLease();
+      const releaseOther = acquireTransfer();
+      try {
+        const result = withPreparedGameExport(makeGame(), async plan => {
+          expect(plan.entries.some(entry => entry.name === 'manifest.json')).toBe(true);
+          if (fails) throw new Error('consumer failed');
+          return 'consumed';
+        }, undefined, lease);
+        if (fails) await expect(result).rejects.toThrow('consumer failed');
+        else expect(await result).toBe('consumed');
+        expect(() => assertTransferLease(lease)).not.toThrow();
+        expect(() => acquireTransfer()).toThrow('Transfer capacity is busy');
+      } finally {
+        lease.release();
+        releaseOther();
+      }
+    });
+
+    it(`releases owned admission after consumer ${fails ? 'failure' : 'success'}`, async () => {
+      const releaseOther = acquireTransfer();
+      let releaseRecovered: (() => void) | undefined;
+      try {
+        const result = withPreparedGameExport(makeGame(), async () => {
+          expect(() => acquireTransfer()).toThrow('Transfer capacity is busy');
+          if (fails) throw new Error('consumer failed');
+          return 'consumed';
+        });
+        if (fails) await expect(result).rejects.toThrow('consumer failed');
+        else expect(await result).toBe('consumed');
+        releaseRecovered = acquireTransfer();
+      } finally {
+        releaseRecovered?.();
+        releaseOther();
+      }
+    });
+  }
+
+  it('rejects a released lease before invoking the consumer', async () => {
+    const lease = acquireTransferLease();
+    lease.release();
+    let consumed = false;
+    await expect(withPreparedGameExport(makeGame(), async () => {
+      consumed = true;
+    }, undefined, lease)).rejects.toThrow('Transfer admission lease is no longer active');
+    expect(consumed).toBe(false);
+  });
+});
+}

@@ -104,6 +104,7 @@ describe('exportServer', () => {
     expect(manifest.game_name).toBe('Test Game');
     expect(manifest.gameId).toBe('game-uuid');
     expect(manifest.configs).toEqual([]);
+    expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
   });
 
   it('includes the archive and config files', async () => {

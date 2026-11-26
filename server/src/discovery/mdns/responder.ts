@@ -1,13 +1,18 @@
 import { createSocket, type Socket } from 'node:dgram';
 import { logger } from '@/shared/utils/logger';
 import {
+  DNS_CACHE_FLUSH,
   DNS_TYPES,
+  LEGACY_TTL_SECONDS,
   MDNS_ANNOUNCE_COUNT,
   MDNS_ANNOUNCE_INTERVAL_MS,
   MDNS_DEFAULT_TTL_SECONDS,
   MDNS_GROUP,
   MDNS_PORT,
+  MAX_ANSWERS,
+  MAX_ANSWERED_QUESTIONS,
   MAX_PACKET_BYTES,
+  MAX_RESPONSE_BYTES,
   RATE_LIMIT_CAPACITY,
   RATE_LIMIT_GLOBAL_PER_SECOND,
   RATE_LIMIT_REFILL_PER_SECOND,
@@ -71,14 +76,31 @@ export interface StartMdnsOptions {
   multicast?: boolean;
 }
 
+/**
+ * - `multicast`: ordinary mDNS response (id 0, no question, cache-flush set).
+ * - `qu`: unicast-response question (id 0, no question, cache-flush set).
+ * - `legacy`: one-shot query from a non-5353 source port (echo question/id,
+ *   no cache-flush, short TTL).
+ */
+export type MdnsReplyMode = 'multicast' | 'qu' | 'legacy';
+
 export function buildIdentity(config: MdnsResponderConfig, iface: MdnsInterface): MdnsIdentity {
   const domain = config.domain.toLowerCase();
   const serviceType = config.serviceType ?? 'http';
   const serviceProtocol = config.serviceProtocol ?? 'tcp';
 
+  const hostFqdn = `${config.hostname.toLowerCase()}.${domain}`;
+  const serviceFqdn = `${config.serviceName}._${serviceType}._${serviceProtocol}.${domain}`;
+
+  // DNS names are limited to 255 octets on the wire.
+  if (hostFqdn.length > 253) throw new Error('mDNS host name exceeds the 253-octet DNS limit');
+  if (serviceFqdn.length > 253) {
+    throw new Error('mDNS service name exceeds the 253-octet DNS limit');
+  }
+
   return {
-    hostFqdn: `${config.hostname.toLowerCase()}.${domain}`,
-    serviceFqdn: `${config.serviceName}._${serviceType}._${serviceProtocol}.${domain}`,
+    hostFqdn,
+    serviceFqdn,
     serviceTypeFqdn: `_${serviceType}._${serviceProtocol}.${domain}`,
     serviceEnumerationFqdn: `_services._dns-sd._udp.${domain}`,
     servicePort: config.servicePort,
@@ -126,26 +148,66 @@ function answersForQuestion(question: DnsQuestion, identity: MdnsIdentity): DnsR
   return [];
 }
 
+/** RFC 6762 section 7.1 known-answer suppression. */
+function isKnownAnswer(section: DnsRecord[], answer: DnsRecord, ttl: number): boolean {
+  return section.some(
+    (known) =>
+      known.type === answer.type &&
+      (known.class & 0x7fff) === (answer.class & 0x7fff) &&
+      isNameEqual(known.name, answer.name) &&
+      known.ttl >= ttl / 2 &&
+      known.data.equals(answer.data),
+  );
+}
+
 /**
  * Build a response for a decoded query. Returns null when the query is not for
- * a name we own, which is the anti-amplification guarantee.
+ * a name we own, which is the anti-amplification guarantee. The number of
+ * answered questions and the response size are both capped.
  */
 export function buildReply(
   message: DnsMessage,
   identity: MdnsIdentity,
-  options: { unicast: boolean },
+  mode: MdnsReplyMode,
 ): Buffer | null {
+  const questions = message.questions.slice(0, MAX_ANSWERED_QUESTIONS);
   const answers: DnsRecord[] = [];
-  for (const question of message.questions) {
-    answers.push(...answersForQuestion(question, identity));
+
+  for (const question of questions) {
+    for (const answer of answersForQuestion(question, identity)) {
+      if (isKnownAnswer(message.answerSection, answer, identity.ttlSeconds)) continue;
+      answers.push(answer);
+      if (answers.length >= MAX_ANSWERS) break;
+    }
+    if (answers.length >= MAX_ANSWERS) break;
   }
+
   if (answers.length === 0) return null;
 
-  return encodeResponse({
-    id: options.unicast ? message.id : 0,
-    questions: options.unicast ? message.questions : [],
-    answers,
-  });
+  const finalAnswers: DnsRecord[] =
+    mode === 'legacy'
+      ? answers.map((answer) => ({
+          ...answer,
+          class: answer.class & ~DNS_CACHE_FLUSH,
+          ttl: Math.min(answer.ttl, LEGACY_TTL_SECONDS),
+        }))
+      : answers;
+
+  const encode = (records: DnsRecord[]) =>
+    encodeResponse({
+      id: mode === 'legacy' ? message.id : 0,
+      questions: mode === 'legacy' ? questions : [],
+      answers: records,
+    });
+
+  let response = encode(finalAnswers);
+  while (response.length > MAX_RESPONSE_BYTES && finalAnswers.length > 1) {
+    finalAnswers.pop();
+    response = encode(finalAnswers);
+  }
+  if (response.length > MAX_RESPONSE_BYTES) return null;
+
+  return response;
 }
 
 /**
@@ -156,19 +218,11 @@ export function buildReply(
 export function detectConflict(message: DnsMessage, identity: MdnsIdentity): boolean {
   for (const answer of message.answers) {
     if (answer.ttl === 0) continue;
+    if (!isNameEqual(answer.name, identity.hostFqdn) || answer.type !== DNS_TYPES.A) continue;
+    if (answer.data.length !== 4) return true;
 
-    if (isNameEqual(answer.name, identity.hostFqdn) && answer.type === DNS_TYPES.A) {
-      if (answer.data.length !== 4) return true;
-      const address = `${answer.data[0]}.${answer.data[1]}.${answer.data[2]}.${answer.data[3]}`;
-      if (address !== identity.address) return true;
-    }
-
-    if (
-      isNameEqual(answer.name, identity.serviceFqdn) &&
-      (answer.type === DNS_TYPES.SRV || answer.type === DNS_TYPES.ANY)
-    ) {
-      return true;
-    }
+    const address = `${answer.data[0]}.${answer.data[1]}.${answer.data[2]}.${answer.data[3]}`;
+    if (address !== identity.address) return true;
   }
   return false;
 }
@@ -249,6 +303,11 @@ export async function startMdnsResponder(
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {
       socket.off('listening', onListening);
+      try {
+        socket.close();
+      } catch {
+        // Never bound.
+      }
       reject(error);
     };
     const onListening = () => {
@@ -282,60 +341,87 @@ export async function startMdnsResponder(
         socket.addMembership(MDNS_GROUP);
       }
     } catch (error) {
-      socket.close();
+      try {
+        socket.close();
+      } catch {
+        // Ignore.
+      }
       throw error;
     }
   }
 
   const send = (buffer: Buffer, destPort: number, destAddress: string): void => {
-    socket.send(buffer, destPort, destAddress, (error) => {
-      if (error && !closed) {
-        logger.error('mDNS send failed', { error: error.message });
+    if (closed) return;
+    try {
+      socket.send(buffer, destPort, destAddress, (error) => {
+        if (error && !closed) {
+          logger.error('mDNS send failed', { error: error.message });
+        }
+      });
+    } catch (error) {
+      if (!closed) {
+        logger.error('mDNS send failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-    });
+    }
   };
 
   const announce = (): void => {
     if (closed || !multicast) return;
-    send(announcement(identity), MDNS_PORT, MDNS_GROUP);
+    try {
+      send(announcement(identity), MDNS_PORT, MDNS_GROUP);
+    } catch (error) {
+      logger.error('mDNS announcement failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   socket.on('message', (message: Buffer, rinfo) => {
     if (closed) return;
     if (message.length < 12 || message.length > MAX_PACKET_BYTES) return;
 
-    const decoded = decodeMessage(message);
-    if (!decoded) return;
+    try {
+      const decoded = decodeMessage(message);
+      if (!decoded) return;
 
-    // Incoming responses are only useful for passive conflict detection.
-    if ((decoded.flags & 0x8000) !== 0) {
-      if (detectConflict(decoded, identity)) {
-        const now = Date.now();
-        if (now - lastConflictWarn > 60_000) {
-          lastConflictWarn = now;
-          logger.warn(
-            'mDNS name conflict detected; set a unique MDNS_HOSTNAME for each server',
-            { host: identity.hostFqdn },
-          );
+      // Incoming responses are only useful for passive conflict detection.
+      if ((decoded.flags & 0x8000) !== 0) {
+        if (detectConflict(decoded, identity)) {
+          const now = Date.now();
+          if (now - lastConflictWarn > 60_000) {
+            lastConflictWarn = now;
+            logger.warn(
+              'mDNS name conflict detected; set a unique MDNS_HOSTNAME for each server',
+              { host: identity.hostFqdn },
+            );
+          }
         }
+        return;
       }
-      return;
-    }
 
-    const opcode = (decoded.flags >> 11) & 0x0f;
-    if (opcode !== 0) return;
-    if (decoded.questions.length === 0) return;
-    if (!rateLimiter.allow(rinfo.address)) return;
+      const opcode = (decoded.flags >> 11) & 0x0f;
+      if (opcode !== 0) return;
+      if (decoded.questions.length === 0) return;
+      if (!rateLimiter.allow(rinfo.address)) return;
 
-    const wantsUnicast = decoded.questions.some((question) => (question.class & 0x8000) !== 0);
-    const unicast = rinfo.port !== MDNS_PORT || wantsUnicast;
-    const reply = buildReply(decoded, identity, { unicast });
-    if (!reply) return;
+      const wantsUnicast = decoded.questions.some((question) => (question.class & 0x8000) !== 0);
+      const mode: MdnsReplyMode =
+        rinfo.port !== MDNS_PORT ? 'legacy' : wantsUnicast ? 'qu' : 'multicast';
+      const reply = buildReply(decoded, identity, mode);
+      if (!reply) return;
 
-    if (unicast) {
-      send(reply, rinfo.port, rinfo.address);
-    } else {
-      send(reply, MDNS_PORT, MDNS_GROUP);
+      if (mode === 'multicast') {
+        send(reply, MDNS_PORT, MDNS_GROUP);
+      } else {
+        send(reply, rinfo.port, rinfo.address);
+      }
+    } catch (error) {
+      // A malformed packet must never take down the API.
+      logger.debug('mDNS query handling failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   });
 
@@ -365,7 +451,7 @@ export async function startMdnsResponder(
     address: iface.address,
     host: identity.hostFqdn,
     service: identity.serviceFqdn,
-    port,
+    port: boundPort,
   });
 
   const close = (): Promise<void> =>
@@ -384,6 +470,8 @@ export async function startMdnsResponder(
         resolve();
       };
       socket.once('close', finish);
+      // Never leave the caller hanging if the socket is already gone.
+      setTimeout(finish, 1000).unref?.();
 
       try {
         if (multicast) {
@@ -397,25 +485,18 @@ export async function startMdnsResponder(
             try {
               socket.close();
             } catch {
-              // Already closed.
+              finish();
             }
           });
-          setTimeout(() => {
-            try {
-              socket.close();
-            } catch {
-              // Already closed.
-            }
-          }, 500).unref?.();
         } else {
-          socket.close();
+          try {
+            socket.close();
+          } catch {
+            finish();
+          }
         }
       } catch {
-        try {
-          socket.close();
-        } catch {
-          // Already closed.
-        }
+        finish();
       }
     });
 

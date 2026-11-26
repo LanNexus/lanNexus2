@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, computed, ref } from 'vue';
+import { onMounted, onUnmounted, computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useGamesStore } from '../stores/games';
 import { useAuthStore } from '../stores/auth';
@@ -7,17 +7,24 @@ import { usePlaySessionsStore } from '../stores/play-sessions';
 import { storeToRefs } from 'pinia';
 import PageLayout from '../components/PageLayout.vue';
 import GameKeys from '../components/GameKeys.vue';
+import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 import type { PlaySession } from '../api/play-sessions';
 import { getAvatarUrl } from '../api/avatars';
+import type { Game } from '../api/games';
 
 const route = useRoute();
 const router = useRouter();
 const store = useGamesStore();
 const authStore = useAuthStore();
 const sessionsStore = usePlaySessionsStore();
-const { current: game, loading } = storeToRefs(store);
+const loadedGame = ref<Game | null>(null);
+const loading = ref(false);
+const error = ref('');
+const id = computed(() => String(route.params.id ?? ''));
+const game = computed(() => loadedGame.value?.id === id.value ? loadedGame.value : null);
 const { user } = storeToRefs(authStore);
-const { gameSessions } = storeToRefs(sessionsStore);
+const gameSessions = computed(() => game.value
+  ? sessionsStore.gameSessions.filter((session) => session.gameId === game.value!.id) : []);
 
 const isAdmin = computed(() => user.value?.role === 'admin');
 const isAuthenticated = computed(() => !!user.value);
@@ -30,7 +37,7 @@ const SCRIPT_TABS = [
   { key: 'query', label: 'Query' },
 ] as const;
 
-const id = route.params.id as string;
+let generation = 0;
 const showDeleteModal = ref(false);
 const deleting = ref(false);
 const actionLoading = ref(false);
@@ -51,49 +58,66 @@ const activeSessions = computed(() =>
 );
 
 async function handleDelete() {
+  if (!isAdmin.value || !game.value || deleting.value) return;
+  const targetId = game.value.id;
+  const request = generation;
   deleting.value = true;
   try {
-    await store.deleteGame(id);
-    router.push('/games');
+    await store.deleteGame(targetId);
+    if (request === generation) router.push('/games');
+  } catch {
+    if (request === generation) error.value = 'Failed to delete game.';
   } finally {
-    deleting.value = false;
-    showDeleteModal.value = false;
+    if (request === generation) {
+      deleting.value = false;
+      showDeleteModal.value = false;
+    }
   }
 }
 
 function openDeleteModal() {
+  if (!isAdmin.value || !game.value) return;
   showDeleteModal.value = true;
 }
 
 async function handleExport() {
-  if (!game.value) return;
+  if (!isAdmin.value || !game.value || exporting.value) return;
+  const targetId = game.value.id;
+  const request = generation;
   exporting.value = true;
   try {
-    await store.exportGame(game.value.id);
+    await store.exportGame(targetId);
+  } catch {
+    if (request === generation) error.value = 'Failed to export game.';
   } finally {
-    exporting.value = false;
+    if (request === generation) exporting.value = false;
   }
 }
 
 async function handlePlay() {
-  if (!game.value) return;
+  if (!isAuthenticated.value || !game.value || actionLoading.value) return;
+  const targetId = game.value.id;
+  const request = generation;
   actionLoading.value = true;
   try {
-    await sessionsStore.startPlaying(game.value.id);
-    await sessionsStore.fetchGameSessions(id);
+    await sessionsStore.startPlaying(targetId);
+    if (request === generation) await sessionsStore.fetchGameSessions(targetId);
   } finally {
-    actionLoading.value = false;
+    if (request === generation) actionLoading.value = false;
   }
 }
 
 async function handleStop() {
-  if (!game.value || !myActiveSession.value) return;
+  if (!isAuthenticated.value || !game.value || !myActiveSession.value || actionLoading.value) return;
+  const targetId = game.value.id;
+  const sessionId = myActiveSession.value.id;
+  const request = generation;
   actionLoading.value = true;
   try {
-    await sessionsStore.stopPlaying(game.value.id, myActiveSession.value.id);
-    await sessionsStore.fetchGameSessions(id);
+    await sessionsStore.stopPlaying(targetId, sessionId);
+    if (request === generation) await sessionsStore.fetchGameSessions(targetId);
   } finally {
-    actionLoading.value = false;
+    if (request === generation) actionLoading.value = false;
   }
 }
 
@@ -110,19 +134,50 @@ function formatDuration(session: PlaySession): string {
   return `${hours}h ${mins % 60}m`;
 }
 
-onMounted(async () => {
-  await store.fetchGame(id);
-  await sessionsStore.fetchGameSessions(id);
+watch(id, async (targetId) => {
+  const request = ++generation;
+  loadedGame.value = null;
+  error.value = '';
+  showDeleteModal.value = false;
+  deleting.value = false;
+  exporting.value = false;
+  actionLoading.value = false;
+  loading.value = true;
+  try {
+    const result = await store.fetchGame(targetId);
+    if (request !== generation || result?.id !== targetId) return;
+    loadedGame.value = result;
+    await sessionsStore.fetchGameSessions(targetId);
+  } catch {
+    if (request === generation) error.value = 'Failed to load game.';
+  } finally {
+    if (request === generation) loading.value = false;
+  }
+}, { immediate: true, flush: 'sync' });
+
+// Keep live updates for the verified record, never another route's late result.
+watch(() => store.current, (current) => {
+  if (!game.value) return;
+  if (current === null) {
+    loadedGame.value = null;
+    showDeleteModal.value = false;
+  }
+  else if (current.id === id.value) loadedGame.value = current;
+}, { flush: 'sync' });
+
+onMounted(() => {
   timer = setInterval(() => { now.value = Date.now(); }, 5000);
 });
 
 onUnmounted(() => {
+  generation++;
   if (timer) clearInterval(timer);
 });
 </script>
 
 <template>
   <PageLayout :loading="loading">
+    <div v-if="error" role="alert" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
     <template v-if="game">
       <!-- Breadcrumb -->
       <div class="text-sm opacity-70 mb-4">
@@ -283,6 +338,12 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <LibraryFileAttachments
+        v-if="game.id === route.params.id"
+        :target="{ kind: 'game', id: game.id }"
+        class="mb-6"
+      />
+
       <!-- Run Scripts -->
       <div
         v-if="game.install || game.uninstall || game.play || game.stop || game.query"
@@ -367,7 +428,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Keys section (only for key-requiring games) -->
-      <GameKeys v-if="game.needsKey" :game-id="game.id" />
+      <GameKeys v-if="game.needsKey" :key="game.id" :game-id="game.id" />
     </template>
 
     <div v-else class="text-center py-12 opacity-60">

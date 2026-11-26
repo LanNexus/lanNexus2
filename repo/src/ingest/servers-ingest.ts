@@ -9,7 +9,7 @@ import { logger } from '@/shared/logger';
 import { isValidId } from './paths';
 import { parseMultipart, type UploadedFile } from './multipart';
 import { parseServerManifest, type ServerManifest } from './server-manifest';
-import { assertZipFile, readJsonEntry, MANIFEST_MAX_BYTES, type ZipLimits } from './zip';
+import { assertZipFile, readJsonEntry, validateExportEntries, MANIFEST_MAX_BYTES, type ZipLimits } from './zip';
 import { hashFile } from './hash';
 import { KeyedMutex } from './keyed-mutex';
 import { acquireIngest } from './admission';
@@ -138,6 +138,13 @@ export class ServerIngestService {
     if (!raw) throw new ValidationError('ZIP does not contain game-server.json');
     const rawManifest = raw.toString('utf8');
     const manifest = parseServerManifest(rawManifest);
+
+    // Uploads and scanner ingests both validate selected attachment bytes,
+    // including on an otherwise idempotent request, without storing copies.
+    await validateExportEntries(filePath, {
+      libraryFiles: manifest.libraryFiles,
+      manifestBytes: raw.length,
+    }, this.zipLimits, signal);
 
     // Serialize per id and re-check idempotency inside the lock so two
     // concurrent uploads of the same content cannot both report 201.

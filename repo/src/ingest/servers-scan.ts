@@ -8,7 +8,7 @@ import type { ServerIngestService } from './servers-ingest';
 import { MANIFEST_MAX_BYTES } from './servers-ingest';
 import { isValidId } from './paths';
 import { parseServerManifest } from './server-manifest';
-import { readJsonEntry } from './zip';
+import { readJsonEntry, validateExportEntries } from './zip';
 
 export interface ServerScanSummary {
   scanned: number;
@@ -78,7 +78,7 @@ export class ServerScanService {
       try {
         const raw = await readJsonEntry(filePath, 'game-server.json', {
           ...ingest.zipLimits,
-          maxEntryBytes: MANIFEST_MAX_BYTES,
+          maxEntryBytes: Math.min(ingest.zipLimits.maxEntryBytes, MANIFEST_MAX_BYTES),
         });
         if (!raw) throw new Error('missing game-server.json');
         const manifest = parseServerManifest(raw);
@@ -89,6 +89,9 @@ export class ServerScanService {
         let finalPath = filePath;
         const expected = `${manifest.id}.zip`;
         if (file !== expected) {
+          await validateExportEntries(filePath, {
+            libraryFiles: manifest.libraryFiles, manifestBytes: raw.length,
+          }, ingest.zipLimits);
           const target = path.join(config.REPO_SERVER_ZIPS_DIR, expected);
           if (await pathExists(target)) {
             throw new Error(`Refusing to overwrite existing zip: ${expected}`);

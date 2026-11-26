@@ -47,6 +47,23 @@ describe('mDNS interface selection', () => {
     expect(selected?.name).toBe('wlan0');
   });
 
+  it('prefers a physical LAN interface over a VPN default route', () => {
+    const selected = selectFromInterfaces(
+      [
+        iface({ name: 'surfshark_wg', address: '10.14.0.2', virtual: true }),
+        iface({ name: 'eth0', address: '192.168.1.20' }),
+      ],
+      '10.14.0.2',
+    );
+    expect(selected?.name).toBe('eth0');
+  });
+
+  it('returns null when there are no interfaces to select', () => {
+    expect(selectFromInterfaces([], null)).toBeNull();
+    expect(selectFromInterfaces([], '10.0.0.5')).toBeNull();
+    expect(selectFromInterfaces([], null, 'eth0')).toBeNull();
+  });
+
   it('uses an explicit override by name or address', () => {
     const interfaces = [
       iface({ name: 'eth0', address: '192.168.1.20' }),

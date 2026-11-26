@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Server as ServerIcon, Download, Upload } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
@@ -13,9 +12,9 @@ import type { Server, ServerStatus } from '../api/servers';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 
-const router = useRouter();
 const store = useServersStore();
 const auth = useAuthStore();
+const isAdmin = computed(() => auth.user?.role === 'admin');
 const { servers, meta, loading, searchTerm, gameFilter, agentFilter, statusFilter } =
   storeToRefs(store);
 
@@ -37,6 +36,7 @@ const STATUS_OPTIONS: { value: ServerStatus | ''; label: string }[] = [
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function loadServers() {
+  if (!isAdmin.value) store.setAgentFilter('');
   await store.fetchServers({ page: currentPage.value });
 }
 
@@ -57,6 +57,7 @@ function onGameChange(event: Event) {
 }
 
 function onAgentChange(event: Event) {
+  if (!isAdmin.value) return;
   const value = (event.target as HTMLSelectElement).value;
   currentPage.value = 1;
   store.setAgentFilter(value ? Number(value) : '');
@@ -70,6 +71,7 @@ function onStatusChange() {
 }
 
 async function onImportChange(event: Event) {
+  if (!isAdmin.value) return;
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
@@ -122,11 +124,6 @@ function installBadge(server: Server): { label: string; class: string } {
 }
 
 onMounted(async () => {
-  if (auth.user?.role !== 'admin') {
-    router.replace(auth.user ? '/' : '/login');
-    return;
-  }
-
   await Promise.all([
     loadServers(),
     listGames({ perPage: 100 })
@@ -136,14 +133,22 @@ onMounted(async () => {
       .catch(() => {
         games.value = [];
       }),
-    listAgents({ perPage: 100 })
+    isAdmin.value ? listAgents({ perPage: 100 })
       .then((result) => {
         agents.value = result.items;
       })
       .catch(() => {
         agents.value = [];
-      }),
+      }) : Promise.resolve(),
   ]);
+});
+
+watch(isAdmin, (admin) => {
+  if (!admin) {
+    agents.value = [];
+    currentPage.value = 1;
+    loadServers();
+  }
 });
 
 onUnmounted(() => {
@@ -158,6 +163,7 @@ onUnmounted(() => {
 
     <template #actions>
       <button
+        v-if="isAdmin"
         class="btn btn-sm"
         :disabled="importing"
         @click="importInput?.click()"
@@ -166,8 +172,9 @@ onUnmounted(() => {
         <Upload :size="16" />
         Import Server
       </button>
-      <router-link to="/servers/new" class="btn btn-primary btn-sm">Add Server</router-link>
+      <router-link v-if="isAdmin" to="/servers/new" class="btn btn-primary btn-sm">Add Server</router-link>
       <input
+        v-if="isAdmin"
         ref="importInput"
         type="file"
         accept=".zip"
@@ -196,6 +203,7 @@ onUnmounted(() => {
         </option>
       </select>
       <select
+        v-if="isAdmin"
         class="select select-bordered select-sm"
         :value="agentFilter"
         @change="onAgentChange"

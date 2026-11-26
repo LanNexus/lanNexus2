@@ -18,6 +18,9 @@ export interface DnsMessage {
   id: number;
   flags: number;
   questions: DnsQuestion[];
+  /** Answer Section only, used for known-answer suppression. */
+  answerSection: DnsRecord[];
+  /** Answer + authority + additional records, used for conflict detection. */
   answers: DnsRecord[];
 }
 
@@ -122,6 +125,7 @@ export function decodeMessage(packet: Buffer): DnsMessage | null {
     }
 
     const answers: DnsRecord[] = [];
+    const answerSection: DnsRecord[] = [];
     const recordCount = answerCount + authorityCount + additionalCount;
     for (let i = 0; i < recordCount; i++) {
       const decoded = decodeName(packet, offset);
@@ -135,10 +139,12 @@ export function decodeMessage(packet: Buffer): DnsMessage | null {
       if (offset + dataLength > packet.length) return null;
       const data = packet.subarray(offset, offset + dataLength);
       offset += dataLength;
-      answers.push({ name: decoded.name, type, class: cls, ttl, data });
+      const record: DnsRecord = { name: decoded.name, type, class: cls, ttl, data };
+      answers.push(record);
+      if (i < answerCount) answerSection.push(record);
     }
 
-    return { id, flags, questions, answers };
+    return { id, flags, questions, answerSection, answers };
   } catch {
     return null;
   }

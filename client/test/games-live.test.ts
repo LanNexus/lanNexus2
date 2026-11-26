@@ -237,3 +237,55 @@ test('disposing the store removes its event and reconnect subscriptions', async 
   await settle();
   expect(requests).toHaveLength(0);
 });
+
+test.each(['before', 'after'])('A update completing %s B detail preserves B selection and still updates the A list entry/result', async timing => {
+  const store = useGamesStore();
+  respond = config => config.url === '/games' ? page([game('A'), game('B')]) : game('A');
+  await store.fetchGames();
+  await store.fetchGame('A');
+  const update = Promise.withResolvers<Game>();
+  const detail = Promise.withResolvers<Game>();
+  const saved = game('A', 'Saved A');
+  respond = config => config.method === 'patch' ? update.promise
+    : config.url === '/games/B' ? detail.promise : page([saved, game('B')]);
+  const saving = store.updateGame('A', { name: 'Saved A' });
+  const reading = store.fetchGame('B');
+  if (timing === 'after') {
+    detail.resolve(game('B'));
+    expect(await reading).toEqual(game('B'));
+  }
+  update.resolve(saved);
+  expect(await saving).toEqual(saved);
+  if (timing === 'before') {
+    expect(store.current).not.toEqual(saved);
+    detail.resolve(game('B'));
+    expect(await reading).toEqual(game('B'));
+  }
+  await settle();
+  expect(store.current).toEqual(game('B'));
+  expect(store.games.find(item => item.id === 'A')).toEqual(saved);
+});
+
+test('superseded A detail returns its own result, never the newer B selection', async () => {
+  const store = useGamesStore();
+  const a = Promise.withResolvers<Game>();
+  respond = config => config.url === '/games/A' ? a.promise : game('B');
+  const readingA = store.fetchGame('A');
+  expect(await store.fetchGame('B')).toEqual(game('B'));
+  a.resolve(game('A'));
+  expect(await readingA).toEqual(game('A'));
+  expect(store.current).toEqual(game('B'));
+});
+
+test.each(['updated', 'deleted'])('same-selection live %s supersedes both pending GET publication and its returned value', async event => {
+  const store = useGamesStore();
+  const pending = Promise.withResolvers<Game>();
+  respond = () => pending.promise;
+  const reading = store.fetchGame('A');
+  const live = game('A', 'Live A');
+  TestSocket.latest.sendEvent(`game:${event}`, event === 'updated' ? live : { id: 'A' });
+  pending.resolve(game('A', 'Stale A'));
+  const expected = event === 'updated' ? live : null;
+  expect(await reading).toEqual(expected);
+  expect(store.current).toEqual(expected);
+});

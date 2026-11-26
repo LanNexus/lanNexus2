@@ -101,8 +101,8 @@ export async function uploadRepoServer(req: Request, res: Response) {
   const { serverId } = req.body as UploadRepoServerInput;
   const repo = await findRepoOrFail(Number(id));
 
-  const { server, game, configs } = await loadServerForExport(parseServerId(serverId));
-  return withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal));
+  const { server, game, configs, libraryFiles } = await loadServerForExport(parseServerId(serverId));
+  return withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles));
 }
 
 /** Remove a server from a registered repository. */

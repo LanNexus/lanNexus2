@@ -19,7 +19,7 @@ export interface ContainerNetworkInfo {
 // Interfaces that never reach a physical LAN. mDNS on these is useless at best
 // and a container bridge at worst.
 const VIRTUAL_INTERFACE =
-  /^(utun|tun|tap|wg|tailscale|zt|ppp|docker|veth|br-|virbr|vmnet|hamachi|cilium|cali|kube|podman)/i;
+  /^(utun|tun|tap|wg|.*_wg|tailscale|zt|ppp|docker|veth|br-|virbr|vmnet|hamachi|cilium|cali|kube|podman|surfshark)/i;
 const BRIDGE_INTERFACE = /^(docker|br-|veth|cilium|cali|kube|podman)/i;
 
 function isIpv4Interface(info: os.NetworkInterfaceInfo): boolean {
@@ -104,15 +104,28 @@ export function selectFromInterfaces(
     return null;
   }
 
+  const nonVirtual = interfaces.filter(
+    (iface) => !iface.virtual && !iface.address.startsWith('169.254.'),
+  );
+  const virtual = interfaces.filter(
+    (iface) => iface.virtual && !iface.address.startsWith('169.254.'),
+  );
+
+  // Prefer a physical interface that owns the default route.
   if (defaultRouteAddress) {
-    const match = interfaces.find((iface) => iface.address === defaultRouteAddress);
+    const match = nonVirtual.find((iface) => iface.address === defaultRouteAddress);
     if (match) return match;
   }
 
-  const preferred = interfaces.find(
-    (iface) => !iface.virtual && !iface.address.startsWith('169.254.'),
-  );
-  if (preferred) return preferred;
+  // A VPN/tunnel often owns the default route; the LAN is the better mDNS
+  // interface, so prefer any physical interface over the tunnel.
+  if (nonVirtual.length > 0) return nonVirtual[0]!;
+
+  // Single-interface hosts (or VPN-only hosts) fall back to the tunnel.
+  if (defaultRouteAddress) {
+    const match = virtual.find((iface) => iface.address === defaultRouteAddress);
+    if (match) return match;
+  }
 
   return interfaces.find((iface) => !iface.address.startsWith('169.254.')) ?? interfaces[0] ?? null;
 }
