@@ -22,6 +22,7 @@ import {
 } from './remote-fetch';
 import { remoteServerId, remoteServerManifestSchema } from './servers.manifest-map';
 import { acquireTransferLease } from '@/shared/utils/transfer-admission';
+import type { RepoImportOptions } from '@/modules/repos/importer/import-progress';
 
 const MANIFEST_MAX_BYTES = 1_000_000;
 
@@ -48,7 +49,7 @@ function isZipFile(filePath: string): boolean {
  * provenance. The server is imported unassigned because agent ids from the
  * remote host are meaningless locally.
  */
-export async function importServerFromRepo(repoId: number, remoteServerIdParam: string, signal?: AbortSignal) {
+export async function importServerFromRepo(repoId: number, remoteServerIdParam: string, signal?: AbortSignal, options?: RepoImportOptions) {
   const timeout = AbortSignal.timeout(env.REPO_IMPORT_TIMEOUT_MS);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const [repo] = await db.select().from(repos).where(eq(repos.id, repoId)).limit(1);
@@ -98,9 +99,10 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
   }
 
   // 2. Download the export zip to a temp file.
-  const lease = acquireTransferLease();
+  const lease = options?.lease ?? acquireTransferLease();
   let directory: string | undefined;
   try {
+    options?.onProgress({ phase: 'downloading', name: parsed.data.name });
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-import-'));
     const tempZip = path.join(directory, 'export.zip');
     const downloadResponse = await safeFetch(
@@ -126,12 +128,16 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
       );
     }
 
-    await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES);
+    await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES, options && {
+      listedBytes: options.listedBytes,
+      onProgress: download => options.onProgress({ phase: 'downloading', download }),
+    });
     if (!isZipFile(tempZip)) {
       throw new BadRequestError('Repository did not return a valid ZIP archive');
     }
 
     // 3. Import as a fresh local copy; foreign agent ids never resolve locally.
+    options?.onProgress({ phase: 'extracting' });
     const server = await importServerFromPath(tempZip, {
       sourceRepoId: repo.id,
       sourceServerId: remoteServerIdParam,
@@ -148,6 +154,6 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
     return resource;
   } finally {
     try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
-    finally { lease.release(); }
+    finally { if (!options) lease.release(); }
   }
 }

@@ -22,6 +22,7 @@ import {
 import { repoManifestSchema } from './manifest-map';
 import { acquireTransferLease } from '@/shared/utils/transfer-admission';
 import { importGameFromPath } from '@/modules/games/games.import';
+import type { RepoImportOptions } from '@/modules/repos/importer/import-progress';
 
 const MANIFEST_MAX_BYTES = 1_000_000;
 
@@ -46,7 +47,7 @@ function isZipFile(filePath: string): boolean {
  * Import a game from a remote repo as a brand-new local copy: metadata, images,
  * and the nested game archive. Always inserts a fresh row (new UUID).
  */
-export async function importGameFromRepo(repoId: number, remoteGameId: string, signal?: AbortSignal) {
+export async function importGameFromRepo(repoId: number, remoteGameId: string, signal?: AbortSignal, options?: RepoImportOptions) {
   const timeout = AbortSignal.timeout(env.REPO_IMPORT_TIMEOUT_MS);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const [repo] = await db.select().from(repos).where(eq(repos.id, repoId)).limit(1);
@@ -83,9 +84,10 @@ export async function importGameFromRepo(repoId: number, remoteGameId: string, s
   }
 
   // 2. Download the export zip to a temp file.
-  const lease = acquireTransferLease();
+  const lease = options?.lease ?? acquireTransferLease();
   let directory: string | undefined;
   try {
+    options?.onProgress({ phase: 'downloading', name: parsed.data.name });
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-import-'));
     const tempZip = path.join(directory, 'export.zip');
     const downloadResponse = await safeFetch(`${baseUrl}/games/${remoteGameId}/download`, {
@@ -105,17 +107,21 @@ export async function importGameFromRepo(repoId: number, remoteGameId: string, s
       throw new BadGatewayError(`Repository returned ${downloadResponse.status} for the archive`);
     }
 
-    await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES);
+    await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES, options && {
+      listedBytes: options.listedBytes,
+      onProgress: download => options.onProgress({ phase: 'downloading', download }),
+    });
     if (!isZipFile(tempZip)) {
       throw new BadRequestError('Repository did not return a valid ZIP archive');
     }
 
+    options?.onProgress({ phase: 'extracting' });
     const game = await importGameFromPath(tempZip, { sourceRepoId: repo.id, endpointManifest: parsed.data, expectedLibraryFiles: parsed.data.libraryFiles ?? { version: 1, items: [] }, signal, lease });
     const resource = GameResource.make(game);
     broadcast({ type: 'game:created', payload: resource as never });
     return resource;
   } finally {
     try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
-    finally { lease.release(); }
+    finally { if (!options) lease.release(); }
   }
 }

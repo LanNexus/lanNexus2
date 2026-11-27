@@ -170,6 +170,7 @@ export function streamZip(
 
   return new Response(streamFromFd(filePath, fd), {
     status: 200,
-    headers: { ...baseHeaders, 'Content-Length': String(size) },
+    // Bun may send streamed responses as chunked and strip Content-Length.
+    headers: { ...baseHeaders, 'Content-Length': String(size), 'X-Archive-Size': String(size) },
   });
 }

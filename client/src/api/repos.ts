@@ -1,6 +1,5 @@
 import { api } from './axios';
-import type { Game, GamePlatform } from './games';
-import type { Server } from './servers';
+import type { GamePlatform } from './games';
 
 export interface Repo {
   id: number;
@@ -245,8 +244,37 @@ export async function getRemoteGame(repoId: number, gameId: string) {
   return data;
 }
 
-export async function importRemoteGame(repoId: number, gameId: string) {
-  const { data } = await api.post<Game>(`/repos/${repoId}/games/${gameId}/import`);
+export interface RepoImportJob {
+  id: string;
+  repoId: number;
+  repoName: string;
+  kind: 'game' | 'server';
+  remoteId: string;
+  name: string | null;
+  status: 'running' | 'succeeded' | 'failed';
+  phase: 'preparing' | 'downloading' | 'extracting';
+  download: { receivedBytes: number; totalBytes: number | null; estimatedSeconds: number | null } | null;
+  localId: string | null;
+  error: string | null;
+  revision: number;
+}
+
+export interface RepoImportUpdate {
+  instanceId: string;
+  job: RepoImportJob;
+}
+
+export async function startRepoImport(repoId: number, kind: RepoImportJob['kind'], remoteId: string, size: number) {
+  const collection = kind === 'game' ? 'games' : 'servers';
+  const { data } = await api.post<RepoImportUpdate>(
+    `/repos/${repoId}/${collection}/${encodeURIComponent(remoteId)}/import-jobs`,
+    { listedBytes: Number.isSafeInteger(size) && size > 0 ? size : undefined },
+  );
+  return data;
+}
+
+export async function listRepoImports() {
+  const { data } = await api.get<{ instanceId: string; items: RepoImportJob[] }>('/repos/import-jobs');
   return data;
 }
 
@@ -268,12 +296,6 @@ export async function listRemoteServers(repoId: number, params?: ListRemoteServe
 
 export async function getRemoteServer(repoId: number, serverId: string) {
   const { data } = await api.get<RemoteServerDetail>(`/repos/${repoId}/servers/${serverId}`);
-  return data;
-}
-
-/** Import a remote server as a full local copy. */
-export async function importRemoteServer(repoId: number, serverId: string) {
-  const { data } = await api.post<Server>(`/repos/${repoId}/servers/${serverId}/import`);
   return data;
 }
 

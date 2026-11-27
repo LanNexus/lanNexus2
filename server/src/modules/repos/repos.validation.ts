@@ -62,6 +62,10 @@ export const uploadRepoGameSchema = z.object({
   gameId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'Invalid game id'),
 });
 
+export const startRepoImportSchema = z.object({
+  listedBytes: z.number().int().positive().safe().optional(),
+}).default({});
+
 export const listReposSchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   perPage: z.coerce.number().int().positive().max(100).optional(),
@@ -100,6 +104,7 @@ export const listAllRemoteGamesSchema = listRemoteGamesSchema;
 export type CreateRepoInput = z.infer<typeof createRepoSchema>;
 export type UpdateRepoInput = z.infer<typeof updateRepoSchema>;
 export type UploadRepoGameInput = z.infer<typeof uploadRepoGameSchema>;
+export type StartRepoImportInput = z.infer<typeof startRepoImportSchema>;
 export type ListReposQuery = z.infer<typeof listReposSchema>;
 export type RepoIdParams = z.infer<typeof repoIdParamsSchema>;
 export type RepoGameParams = z.infer<typeof repoGameParamsSchema>;

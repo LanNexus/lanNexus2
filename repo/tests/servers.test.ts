@@ -242,6 +242,7 @@ describe('GET /servers/:id', () => {
     expect(res.headers.get('content-disposition')).toBe('attachment; filename="Detail_Server-5.zip"');
     expect(res.headers.get('etag')).toBe(`"${sha256(zip)}"`);
     expect(res.headers.get('content-length')).toBe(String(zip.length));
+    expect(res.headers.get('x-archive-size')).toBe(String(zip.length));
 
     const body = new Uint8Array(await res.arrayBuffer());
     expect(Buffer.from(body).equals(Buffer.from(zip))).toBe(true);

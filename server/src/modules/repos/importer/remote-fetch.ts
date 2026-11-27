@@ -268,11 +268,21 @@ export async function readJsonWithLimit(response: Response, maxBytes: number): P
   }
 }
 
+export interface RepoDownloadProgress {
+  receivedBytes: number;
+  totalBytes: number | null;
+  estimatedSeconds: number | null;
+}
+
 /** Stream a response body to disk, aborting once `maxBytes` is exceeded. */
 export async function streamResponseToFile(
   response: Response,
   destination: string,
   maxBytes: number,
+  progress?: {
+    onProgress: (progress: RepoDownloadProgress) => void;
+    listedBytes?: number;
+  },
 ): Promise<void> {
   if (!response.body) {
     throw new BadRequestError('Repository returned an empty response');
@@ -290,9 +300,41 @@ export async function streamResponseToFile(
     await response.body.cancel().catch(() => {});
     throw new ServiceUnavailableError('Insufficient free disk space to download the repository archive');
   }
+  const encoding = response.headers.get('content-encoding');
+  // The repository's archive size describes the ZIP itself, including when
+  // the response is framed as chunked or encoded by a proxy.
+  const archiveSize = Number(response.headers.get('x-archive-size'));
+  const unencodedLength = !encoding || encoding.toLowerCase() === 'identity' ? contentLength : 0;
+  // A listing may be stale, so its size is only a progress hint. Transfer
+  // limits still use the actual response headers and bytes read.
+  const total = [archiveSize, unencodedLength, progress?.listedBytes].find(
+    size => size !== undefined && Number.isSafeInteger(size) && size > 0 && size <= maxBytes,
+  );
+  const started = performance.now();
+  let lastReport = started;
+  function report(now: number) {
+    const totalBytes = total !== undefined && total >= written ? total : null;
+    progress?.onProgress({
+      receivedBytes: written,
+      totalBytes,
+      estimatedSeconds: totalBytes !== null && written > 0 && now - started >= 1000
+        ? Math.ceil(((totalBytes - written) / written) * ((now - started) / 1000))
+        : null,
+    });
+    lastReport = now;
+  }
+  if (progress) report(started);
   const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     written += chunk.length;
-    callback(written > maxBytes ? new BadRequestError('Repository response exceeds the maximum allowed size') : null, chunk);
+    if (written > maxBytes) {
+      callback(new BadRequestError('Repository response exceeds the maximum allowed size'));
+      return;
+    }
+    if (progress) {
+      const now = performance.now();
+      if (now - lastReport >= 500) report(now);
+    }
+    callback(null, chunk);
   } });
   await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), counter, createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
 }

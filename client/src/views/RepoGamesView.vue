@@ -4,17 +4,20 @@ import { useRouter, useRoute } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Check, HardDriveDownload, Trash2, Upload, X } from 'lucide-vue-next';
 import { useReposStore } from '../stores/repos';
+import { useRepoImportsStore } from '../stores/repo-imports';
 import { useAuthStore } from '../stores/auth';
 import { listGames } from '../api/games';
 import type { Game } from '../api/games';
 import type { RemoteGameSummary, RepoUploadJob } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
+import RepoImportProgress from '../components/RepoImportProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
 const route = useRoute();
 const store = useReposStore();
+const imports = useRepoImportsStore();
 const auth = useAuthStore();
 
 const { current: repo, remoteGames, remoteMeta, remoteLoading, healthMap } =
@@ -166,7 +169,7 @@ async function openDetails(game: RemoteGameSummary) {
   detailsLoading.value = true;
   try {
     const detail = await store.fetchRemoteGame(repoId.value, game.id);
-    if (detail) selectedGame.value = detail;
+    if (detail) selectedGame.value = { ...detail, size: detail.size || game.size };
   } finally {
     detailsLoading.value = false;
   }
@@ -178,13 +181,15 @@ function closeDetails() {
 }
 
 async function importSelected(game: RemoteGameSummary) {
+  const id = repoId.value;
   importError.value = '';
   try {
-    const imported = await store.importGame(repoId.value, game.id);
-    showDetails.value = false;
-    router.push(`/games/${imported.id}`);
+    if (await imports.start(id, 'game', game)) {
+      if (id === repoId.value && selectedGame.value?.id === game.id) closeDetails();
+    }
   } catch (e: any) {
-    importError.value = e?.response?.data?.message || 'Failed to import game.';
+    if (id !== repoId.value) return;
+    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
   }
 }
 
@@ -331,6 +336,7 @@ watch(
     currentPage.value = 1;
     searchInput.value = '';
     store.setRemoteSearch('');
+    importError.value = '';
     successMessage.value = '';
     uploadRestartNotice.value = false;
     closeDetails();
@@ -372,6 +378,8 @@ onUnmounted(() => {
         Upload Game
       </button>
     </template>
+
+    <RepoImportProgress kind="game" :repo-id="repoId" />
 
     <!-- Repository load failure -->
     <div v-if="repoError" class="alert alert-error text-sm py-2 mb-4">{{ repoError }}</div>
@@ -488,10 +496,10 @@ onUnmounted(() => {
               <button class="btn btn-sm btn-ghost flex-1" @click="openDetails(game)">Details</button>
               <button
                 class="btn btn-sm btn-primary flex-1"
-                :disabled="store.isImporting(repoId, game.id)"
+                :disabled="imports.isImporting(repoId, 'game', game.id)"
                 @click="importSelected(game)"
               >
-                <span v-if="store.isImporting(repoId, game.id)" class="loading loading-spinner loading-xs"></span>
+                <span v-if="imports.isImporting(repoId, 'game', game.id)" class="loading loading-spinner loading-xs"></span>
                 Import
               </button>
               <button
@@ -597,10 +605,10 @@ onUnmounted(() => {
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || store.isImporting(repoId, selectedGame.id)"
+          :disabled="detailsLoading || imports.isImporting(repoId, 'game', selectedGame.id)"
           @click="importSelected(selectedGame)"
         >
-          <span v-if="store.isImporting(repoId, selectedGame.id)" class="loading loading-spinner loading-xs"></span>
+          <span v-if="imports.isImporting(repoId, 'game', selectedGame.id)" class="loading loading-spinner loading-xs"></span>
           Import
         </button>
       </div>

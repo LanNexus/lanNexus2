@@ -4,14 +4,17 @@ import { useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { HardDriveDownload, X } from 'lucide-vue-next';
 import { useReposStore } from '../stores/repos';
+import { useRepoImportsStore } from '../stores/repo-imports';
 import { useAuthStore } from '../stores/auth';
 import type { AggregatedRemoteGame } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
+import RepoImportProgress from '../components/RepoImportProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
 const store = useReposStore();
+const imports = useRepoImportsStore();
 const auth = useAuthStore();
 
 const { allRemoteGames, allRemoteMeta, allRemoteLoading, repoStatuses, allRemoteTruncated } =
@@ -79,7 +82,7 @@ async function openDetails(game: AggregatedRemoteGame) {
     const detail = await store.fetchRemoteGame(game.repoId, game.id);
     // The detail endpoint does not echo provenance; merge it back for the modal.
     if (detail) {
-      selectedGame.value = { ...detail, repoId: game.repoId, repoName: game.repoName };
+      selectedGame.value = { ...detail, size: detail.size || game.size, repoId: game.repoId, repoName: game.repoName };
     }
   } finally {
     detailsLoading.value = false;
@@ -94,11 +97,11 @@ function closeDetails() {
 async function importSelected(game: AggregatedRemoteGame) {
   importError.value = '';
   try {
-    const imported = await store.importGame(game.repoId, game.id);
-    showDetails.value = false;
-    router.push(`/games/${imported.id}`);
+    if (await imports.start(game.repoId, 'game', game)) {
+      if (selectedGame.value?.repoId === game.repoId && selectedGame.value.id === game.id) closeDetails();
+    }
   } catch (e: any) {
-    importError.value = e?.response?.data?.message || 'Failed to import game.';
+    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
   }
 }
 
@@ -120,7 +123,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <PageLayout :loading="allRemoteLoading && allRemoteGames.length === 0">
+  <PageLayout>
     <template #title>Import from Repository</template>
     <template #subtitle>
       <span v-if="repoStatuses.length > 0">
@@ -129,6 +132,8 @@ onUnmounted(() => {
       </span>
       <span v-else>Browse and import games from all registered repositories</span>
     </template>
+
+    <RepoImportProgress kind="game" />
 
     <template #actions>
       <router-link to="/repos" class="btn btn-sm btn-ghost">Repositories</router-link>
@@ -171,8 +176,11 @@ onUnmounted(() => {
     </div>
 
     <!-- Remote games grid -->
+    <div v-if="allRemoteLoading && allRemoteGames.length === 0" class="flex justify-center py-12">
+      <span class="loading loading-spinner loading-lg" role="status" aria-label="Loading repository games"></span>
+    </div>
     <div
-      v-if="allRemoteGames.length > 0"
+      v-else-if="allRemoteGames.length > 0"
       class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4"
     >
       <div
@@ -209,11 +217,11 @@ onUnmounted(() => {
             <button class="btn btn-sm btn-ghost flex-1" @click="openDetails(game)">Details</button>
             <button
               class="btn btn-sm btn-primary flex-1"
-              :disabled="store.isImporting(game.repoId, game.id)"
+              :disabled="imports.isImporting(game.repoId, 'game', game.id)"
               @click="importSelected(game)"
             >
               <span
-                v-if="store.isImporting(game.repoId, game.id)"
+                v-if="imports.isImporting(game.repoId, 'game', game.id)"
                 class="loading loading-spinner loading-xs"
               ></span>
               Import
@@ -322,11 +330,11 @@ onUnmounted(() => {
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || store.isImporting(selectedGame.repoId, selectedGame.id)"
+          :disabled="detailsLoading || imports.isImporting(selectedGame.repoId, 'game', selectedGame.id)"
           @click="importSelected(selectedGame)"
         >
           <span
-            v-if="store.isImporting(selectedGame.repoId, selectedGame.id)"
+            v-if="imports.isImporting(selectedGame.repoId, 'game', selectedGame.id)"
             class="loading loading-spinner loading-xs"
           ></span>
           Import

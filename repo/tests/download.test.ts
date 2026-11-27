@@ -47,6 +47,7 @@ describe('GET /games/:id/download', () => {
 
     expect(res.headers.get('accept-ranges')).toBe('bytes');
     expect(res.headers.get('content-length')).toBe(String(zip.length));
+    expect(res.headers.get('x-archive-size')).toBe(String(zip.length));
 
     const body = new Uint8Array(await res.arrayBuffer());
     expect(body.length).toBe(zip.length);

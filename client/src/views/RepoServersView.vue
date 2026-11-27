@@ -4,17 +4,20 @@ import { useRouter, useRoute } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Check, Server, Trash2, Upload, X } from 'lucide-vue-next';
 import { useReposStore } from '../stores/repos';
+import { useRepoImportsStore } from '../stores/repo-imports';
 import { useAuthStore } from '../stores/auth';
 import { listServers } from '../api/servers';
 import type { Server as LocalServer } from '../api/servers';
 import type { RemoteServerSummary, RemoteServerDetail } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
+import RepoImportProgress from '../components/RepoImportProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
 const route = useRoute();
 const store = useReposStore();
+const imports = useRepoImportsStore();
 const auth = useAuthStore();
 
 const { current: repo, remoteServers, remoteServerMeta, remoteServerLoading, healthMap } =
@@ -117,7 +120,7 @@ async function openDetails(server: RemoteServerSummary) {
   detailsLoading.value = true;
   try {
     const detail = await store.fetchRemoteServer(repoId.value, server.id);
-    if (detail) selectedServer.value = detail;
+    if (detail) selectedServer.value = { ...detail, size: detail.size || server.size };
   } finally {
     detailsLoading.value = false;
   }
@@ -129,13 +132,15 @@ function closeDetails() {
 }
 
 async function importSelected(server: RemoteServerSummary) {
+  const id = repoId.value;
   importError.value = '';
   try {
-    const imported = await store.importServer(repoId.value, server.id);
-    showDetails.value = false;
-    router.push(`/servers/${imported.id}`);
+    if (await imports.start(id, 'server', server)) {
+      if (id === repoId.value && selectedServer.value?.id === server.id) closeDetails();
+    }
   } catch (e: any) {
-    importError.value = e?.response?.data?.message || 'Failed to import server.';
+    if (id !== repoId.value) return;
+    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
   }
 }
 
@@ -258,6 +263,7 @@ watch(
     currentPage.value = 1;
     searchInput.value = '';
     store.setRemoteServerSearch('');
+    importError.value = '';
     successMessage.value = '';
     closeDetails();
     closeUpload();
@@ -297,6 +303,8 @@ onUnmounted(() => {
         Upload Server
       </button>
     </template>
+
+    <RepoImportProgress kind="server" :repo-id="repoId" />
 
     <!-- Repository load failure -->
     <div v-if="repoError" class="alert alert-error text-sm py-2 mb-4">{{ repoError }}</div>
@@ -380,11 +388,11 @@ onUnmounted(() => {
               </button>
               <button
                 class="btn btn-sm btn-primary flex-1"
-                :disabled="store.isImportingServer(repoId, server.id)"
+                :disabled="imports.isImporting(repoId, 'server', server.id)"
                 @click="importSelected(server)"
               >
                 <span
-                  v-if="store.isImportingServer(repoId, server.id)"
+                  v-if="imports.isImporting(repoId, 'server', server.id)"
                   class="loading loading-spinner loading-xs"
                 ></span>
                 Import
@@ -509,11 +517,11 @@ onUnmounted(() => {
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || store.isImportingServer(repoId, selectedServer.id)"
+          :disabled="detailsLoading || imports.isImporting(repoId, 'server', selectedServer.id)"
           @click="importSelected(selectedServer)"
         >
           <span
-            v-if="store.isImportingServer(repoId, selectedServer.id)"
+            v-if="imports.isImporting(repoId, 'server', selectedServer.id)"
             class="loading loading-spinner loading-xs"
           ></span>
           Import

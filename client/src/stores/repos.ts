@@ -21,8 +21,6 @@ import type {
   RepoUploadJob,
   RepoUploadUpdate,
 } from '../api/repos';
-import type { Game } from '../api/games';
-import type { Server } from '../api/servers';
 
 /**
  * Upstream repositories may omit optional fields; fill in safe defaults so
@@ -89,10 +87,6 @@ export const useReposStore = defineStore('repos', () => {
   const allRemoteSearchTerm = ref('');
   const repoStatuses = ref<RepoFetchStatus[]>([]);
   const allRemoteTruncated = ref(false);
-
-  // In-flight imports keyed by "repoId:gameId" so the same game id from two
-  // different repositories never shares spinner state.
-  const importingKeys = ref<string[]>([]);
 
   // In-flight uploads (local game -> repo) and removals (repo -> gone), keyed
   // by "repoId:gameId".
@@ -215,8 +209,7 @@ export const useReposStore = defineStore('repos', () => {
   const remoteServerLoading = ref(false);
   const remoteServerSearchTerm = ref('');
 
-  // In-flight server imports/uploads/removals keyed by "repoId:serverId".
-  const importingServerKeys = ref<string[]>([]);
+  // In-flight server uploads/removals keyed by "repoId:serverId".
   const uploadingServerKeys = ref<string[]>([]);
   const removingServerKeys = ref<string[]>([]);
 
@@ -343,20 +336,6 @@ export const useReposStore = defineStore('repos', () => {
     return `${repoId}:${gameId}`;
   }
 
-  async function importGame(repoId: number, gameId: string): Promise<Game> {
-    const key = importKey(repoId, gameId);
-    importingKeys.value = [...importingKeys.value, key];
-    try {
-      return await reposApi.importRemoteGame(repoId, gameId);
-    } finally {
-      importingKeys.value = importingKeys.value.filter((k) => k !== key);
-    }
-  }
-
-  function isImporting(repoId: number, gameId: string): boolean {
-    return importingKeys.value.includes(importKey(repoId, gameId));
-  }
-
   async function uploadGameToRepo(repoId: number, gameId: string): Promise<RepoUploadJob | undefined> {
     if (auth.user?.role !== 'admin') return;
     uploadRepos.add(repoId);
@@ -455,20 +434,6 @@ export const useReposStore = defineStore('repos', () => {
     } catch {
       return null;
     }
-  }
-
-  async function importServer(repoId: number, serverId: string): Promise<Server> {
-    const key = remoteServerKey(repoId, serverId);
-    importingServerKeys.value = [...importingServerKeys.value, key];
-    try {
-      return await reposApi.importRemoteServer(repoId, serverId);
-    } finally {
-      importingServerKeys.value = importingServerKeys.value.filter((k) => k !== key);
-    }
-  }
-
-  function isImportingServer(repoId: number, serverId: string): boolean {
-    return importingServerKeys.value.includes(remoteServerKey(repoId, serverId));
   }
 
   async function uploadServerToRepo(
@@ -576,7 +541,6 @@ export const useReposStore = defineStore('repos', () => {
     allRemoteSearchTerm,
     repoStatuses,
     allRemoteTruncated,
-    importingKeys,
     uploadingKeys,
     uploadJobs,
     uploadInstanceId,
@@ -588,7 +552,6 @@ export const useReposStore = defineStore('repos', () => {
     remoteServerMeta,
     remoteServerLoading,
     remoteServerSearchTerm,
-    importingServerKeys,
     uploadingServerKeys,
     removingServerKeys,
     // Getters
@@ -608,8 +571,6 @@ export const useReposStore = defineStore('repos', () => {
     fetchRemoteGames,
     fetchRemoteGame,
     fetchAllRemoteGames,
-    importGame,
-    isImporting,
     uploadGameToRepo,
     fetchUploadJobs,
     dismissUpload,
@@ -622,8 +583,6 @@ export const useReposStore = defineStore('repos', () => {
     clearAllRemoteGames,
     fetchRemoteServers,
     fetchRemoteServer,
-    importServer,
-    isImportingServer,
     uploadServerToRepo,
     removeServerFromRepo,
     isUploadingServer,

@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { createRepoUploadJob, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
+import { createRepoGameImportJob, createRepoServerImportJob, getRepoImportJobs } from '@/modules/repos/import-jobs.controller';
 import {
   createRepoSchema,
   updateRepoSchema,
@@ -14,6 +15,7 @@ import {
   listRemoteGamesSchema,
   listAllRemoteGamesSchema,
   uploadRepoGameSchema,
+  startRepoImportSchema,
 } from './repos.validation';
 import {
   repoServerParamsSchema,
@@ -59,6 +61,7 @@ reposRouter.get(
   listAllRemoteGames,
 );
 
+reposRouter.get('/import-jobs', authenticate, adminOnly, getRepoImportJobs);
 reposRouter.get('/:id', authenticate, adminOnly, validate(repoIdParamsSchema, 'params'), getRepo);
 reposRouter.patch(
   '/:id',
@@ -144,6 +147,14 @@ reposRouter.post(
   validate(repoGameParamsSchema, 'params'),
   importRepoGame,
 );
+reposRouter.post(
+  '/:id/games/:gameId/import-jobs',
+  authenticate,
+  adminOnly,
+  validate(repoGameParamsSchema, 'params'),
+  validate(startRepoImportSchema),
+  createRepoGameImportJob,
+);
 
 reposRouter.get(
   '/:id/servers',
@@ -183,4 +194,12 @@ reposRouter.post(
   adminOnly,
   validate(repoServerParamsSchema, 'params'),
   importRepoServer,
+);
+reposRouter.post(
+  '/:id/servers/:serverId/import-jobs',
+  authenticate,
+  adminOnly,
+  validate(repoServerParamsSchema, 'params'),
+  validate(startRepoImportSchema),
+  createRepoServerImportJob,
 );
