@@ -51,12 +51,17 @@ jobs:
         run: bun run typecheck
       - name: Build server and web client
         run: bun run build.ts
-      - name: Archive server distribution
-        # Keep Linux executable permissions and include hidden migration files, if any.
-        run: tar -czf lannexus-server.tar.gz -C dist .
-      - name: Upload server distribution
+      - name: Smoke-test the standalone server
+        working-directory: server
+        env:
+          SERVER_TEST_BINARY: ../dist/lanNexus2${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: bun test ./test/standalone.test.ts
+      - name: Archive Linux executable
+        if: runner.os == 'Linux'
+        run: tar -czf dist/lanNexus2.tar.gz -C dist lanNexus2
+      - name: Upload standalone server
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lannexus-server-${{ matrix.os }}
-          path: lannexus-server.tar.gz
+          path: dist/lanNexus2${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
           if-no-files-found: error

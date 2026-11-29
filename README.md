@@ -315,13 +315,12 @@ From the repository root, run:
 bun run build.ts
 ```
 
-This builds the Vue client, compiles the Bun API into a native executable, and
-places both in `dist/` along with the database migrations. Run
-`.\dist\lanNexus2.exe` on Windows or `./dist/lanNexus2` on macOS/Linux; the
-launch scripts (`.\dist\run.ps1` and `./dist/run.sh`) are also provided. The
-runtime data directory defaults to `dist/`, where you can place a `.env` file
-and where the default SQLite database and uploads will be stored. The app is
-available from the API port (default `http://localhost:3000`).
+This produces one standalone executable in `dist/`, with Bun, the web client,
+database migrations, and default branding embedded. Run `.\dist\lanNexus2.exe`
+on Windows or `./dist/lanNexus2` on macOS/Linux. On startup, the server unpacks
+its bundled assets into a temporary directory. The optional `.env`, default
+SQLite database, and uploads live beside the executable. The app is available
+from the API port (default `http://localhost:3000`).
 
 Install the client and server dependencies with `bun install --frozen-lockfile`
 in `client/` and `server/` before building.
@@ -331,10 +330,9 @@ in `client/` and `server/` before building.
 The **Agent build** and **Server build** workflows run on relevant pushes and
 pull requests, or manually from the repository's **Actions** tab. Successful
 Linux and Windows builds publish downloadable artifacts on the workflow run.
-Extract the server artifact and its `.tar.gz` archive, then use `run.sh` or
-`run.ps1`. The agent artifact contains a standalone executable: `lannexus-agent`
-inside a `.tar.gz` on Linux or `lannexus-agent.exe` on Windows. Both embed Bun
-and the lifecycle worker.
+On Linux, extract the `.tar.gz` to get `lanNexus2` or `lannexus-agent`. On
+Windows, the artifacts contain `lanNexus2.exe` or `lannexus-agent.exe`. Both
+applications embed Bun.
 
 See `AGENTS.md` for the full architecture reference.
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { bundledAssetsRoot } from '@/config/standalone';
 
 // Optional env vars may be set to an empty string in .env. Treat those as
 // absent so derived defaults can take over.
@@ -177,6 +178,8 @@ const packagedRoot = existsSync(path.join(executableRoot, 'client', 'index.html'
 export const APP_ROOT = data.LAN_NEXUS_ROOT
   ? path.resolve(data.LAN_NEXUS_ROOT)
   : packagedRoot;
+
+export const APP_ASSET_ROOT = bundledAssetsRoot ?? APP_ROOT;
 
 const databasePath =
   data.DATABASE_PATH === ':memory:'

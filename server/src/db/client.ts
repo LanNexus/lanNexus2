@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Database } from 'bun:sqlite';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import { applyMigrations } from '@/db/apply-migrations';
-import { APP_ROOT, env } from '../config';
+import { APP_ASSET_ROOT, env } from '../config';
 import * as schema from './schema';
 
 // The database stores password hashes, session tokens, and OAuth tokens, so
@@ -29,8 +29,8 @@ sqlite.run('PRAGMA busy_timeout = 5000;');
 export const db = drizzle(sqlite, { schema });
 
 // Apply pending migrations on startup so a fresh checkout only needs
-// `bun run dev`. The generated migrations ship with the source.
-const migrationsFolder = path.join(APP_ROOT, 'src', 'db', 'migrations');
+// `bun run dev`. The generated migrations also ship in the standalone binary.
+const migrationsFolder = path.join(APP_ASSET_ROOT, 'src', 'db', 'migrations');
 if (existsSync(migrationsFolder)) {
   applyMigrations(sqlite, migrationsFolder);
 }

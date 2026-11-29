@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { APP_ROOT } from '@/config';
+import { APP_ASSET_ROOT } from '@/config';
 
-const packagedBrandLogo = Bun.file(path.join(APP_ROOT, 'branding', 'logo.svg'));
+const packagedBrandLogo = Bun.file(path.join(APP_ASSET_ROOT, 'branding', 'logo.svg'));
 const brandLogoFile = await packagedBrandLogo.exists()
   ? packagedBrandLogo
   : Bun.file(new URL('../../../../client/src/assets/logo.svg', import.meta.url));

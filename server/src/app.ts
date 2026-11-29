@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { APP_ROOT, env } from './config';
+import { APP_ASSET_ROOT, APP_ROOT, env } from './config';
 import { requestLogger } from './middleware/request-logger';
 import { errorHandler } from './middleware/error';
 import { authRouter } from './modules/auth/auth.routes';
@@ -37,7 +37,7 @@ import {
 
 export function createApp() {
   const app = express();
-  const clientDistDir = path.join(APP_ROOT, 'client');
+  const clientDistDir = path.join(APP_ASSET_ROOT, 'client');
   const clientIndexPath = path.join(clientDistDir, 'index.html');
 
   // Security

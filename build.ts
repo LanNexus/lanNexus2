@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = import.meta.dir;
@@ -25,41 +25,38 @@ await mkdir(outputDir, { recursive: true });
 console.log('Building web client...');
 run(['--bun', 'run', 'build'], clientDir);
 
-console.log('Compiling Bun server...');
-run(['build', '--compile', 'src/server.ts', '--outfile', path.join(outputDir, executableName)], serverDir);
-
-await cp(path.join(clientDir, 'dist'), path.join(outputDir, 'client'), { recursive: true });
-await cp(path.join(serverDir, 'src', 'db', 'migrations'), path.join(outputDir, 'src', 'db', 'migrations'), { recursive: true });
-await mkdir(path.join(outputDir, 'branding'), { recursive: true });
-await cp(path.join(clientDir, 'src', 'assets', 'logo.svg'), path.join(outputDir, 'branding', 'logo.svg'));
-
-if (process.platform === 'win32') {
-  await writeFile(
-    path.join(outputDir, 'run.ps1'),
-    [
-      '$env:LAN_NEXUS_ROOT = $PSScriptRoot',
-      'Push-Location $PSScriptRoot',
-      `& (Join-Path $PSScriptRoot '${executableName}')`,
-      '$exitCode = $LASTEXITCODE',
-      'Pop-Location',
-      'exit $exitCode',
-      '',
-    ].join('\n'),
-  );
-} else {
-  const launcherPath = path.join(outputDir, 'run.sh');
-  await writeFile(
-    launcherPath,
-    [
-      '#!/bin/sh',
-      'SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"',
-      'export LAN_NEXUS_ROOT="$SCRIPT_DIR"',
-      'cd "$SCRIPT_DIR"',
-      `exec "$SCRIPT_DIR/${executableName}"`,
-      '',
-    ].join('\n'),
-  );
-  await chmod(launcherPath, 0o755);
+const clientDist = path.join(clientDir, 'dist');
+const migrations = path.join(serverDir, 'src', 'db', 'migrations');
+const resources: Record<string, Uint8Array> = {
+  'branding/logo.svg': await Bun.file(path.join(clientDir, 'src', 'assets', 'logo.svg')).bytes(),
+  'src/db/migrations/meta/_journal.json': await Bun.file(path.join(migrations, 'meta', '_journal.json')).bytes(),
+};
+for (const file of new Bun.Glob('**/*').scanSync({ cwd: clientDist, onlyFiles: true })) {
+  resources[`client/${file.split(path.sep).join('/')}`] = await Bun.file(path.join(clientDist, file)).bytes();
+}
+for (const file of new Bun.Glob('*.sql').scanSync({ cwd: migrations, onlyFiles: true })) {
+  resources[`src/db/migrations/${file}`] = await Bun.file(path.join(migrations, file)).bytes();
 }
 
-console.log(`Build complete: ${outputDir}`);
+const stagingParent = path.join(serverDir, 'tmp');
+await mkdir(stagingParent, { recursive: true });
+const staging = await mkdtemp(path.join(stagingParent, 'standalone-build-'));
+try {
+  await Bun.Archive.write(path.join(staging, 'resources.tar.gz'), resources, { compress: 'gzip' });
+  const entry = path.join(staging, 'entry.ts');
+  await Bun.write(entry, `
+import resources from './resources.tar.gz' with { type: 'file' };
+import { startStandalone } from '../../src/config/standalone';
+await startStandalone(resources);
+`);
+
+  console.log('Compiling Bun server with embedded resources...');
+  run([
+    'build', '--compile', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig',
+    entry, '--outfile', path.join(outputDir, executableName),
+  ], serverDir);
+} finally {
+  await rm(staging, { recursive: true, force: true });
+}
+
+console.log(`Build complete: ${path.join(outputDir, executableName)}`);
