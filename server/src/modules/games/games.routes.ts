@@ -27,6 +27,8 @@ import { gameStatusQuerySchema } from '../query/query.validation';
 import { getOrStart } from '../servers/servers.lifecycle';
 import { listGameLibraryFiles, attachGameLibraryFile, detachGameLibraryFile } from '@/modules/library-files/library-file-links.controller';
 import { gameLibraryFilesParamsSchema, gameLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
+import { getGameServerConnection, listGameServersController, matchmakingRateLimit, noMatchmakingCache } from '@/modules/servers/servers.matchmaking.controller';
+import { matchmakingConnectionParamsSchema, matchmakingConnectionQuerySchema, matchmakingGameParamsSchema, matchmakingListQuerySchema } from '@/modules/servers/servers.matchmaking.validation';
 import {
   uploadImages,
   uploadGameArchive,
@@ -61,6 +63,11 @@ gamesRouter.get('/finder/status', (req, res) => {
 });
 
 gamesRouter.get('/:id', optionalAuthenticate, getGame);
+
+gamesRouter.get('/:id/servers', noMatchmakingCache, authenticate,
+  validate(matchmakingGameParamsSchema, 'params'), validate(matchmakingListQuerySchema, 'query'), listGameServersController);
+gamesRouter.get('/:id/servers/:serverId/connection', noMatchmakingCache, authenticate, matchmakingRateLimit,
+  validate(matchmakingConnectionParamsSchema, 'params'), validate(matchmakingConnectionQuerySchema, 'query'), getGameServerConnection);
 
 // Game server status query (authenticated — host required, port optional)
 gamesRouter.get('/:id/status', authenticate, validate(gameStatusQuerySchema, 'query'), getGameStatus);

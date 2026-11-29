@@ -287,12 +287,12 @@ describe('queryGameServer query options', () => {
     expect(options.maxRetries).toBe(2);
   });
 
-  it('omits maxRetries when it is zero', async () => {
+  it('forwards maxRetries when it is zero', async () => {
     const querySpy = spyOn(GameDig, 'query').mockResolvedValue(rawState());
 
     await queryGameServer({ type: 'minecraft', host: '8.8.8.8', maxRetries: 0 });
 
     const options = querySpy.mock.calls[0]![0];
-    expect(options.maxRetries).toBeUndefined();
+    expect(options.maxRetries).toBe(0);
   });
 });

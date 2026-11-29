@@ -20,9 +20,62 @@ tools:
 
 # LanNexus Game Scripts (Blockly) — Full System Reference
 
-This document describes **the entire Blockly game-script system** so an LLM can copy/reimplement it:
-the visual block layer, the JavaScript code generators, the runtime contract every generated script
-depends on, and all Laravel server-side logic that stores, serves, triggers, and exports those scripts.
+The sections below preserve a **historical ServerV2/Laravel porting reference**,
+not current lanNexus2 architecture. [AGENTS.md](AGENTS.md) and
+[agent/LIFECYCLE.md](agent/LIFECYCLE.md) take precedence: dedicated-server scripts
+never inherit game scripts and lifecycle delivery uses authenticated WebSockets.
+
+## Current Join Contract
+
+- **Join Server** is game-only, immediately after Play, saving independent nullable
+  `join`/`joinBlockly` (`games.join`/`join_blockly`). Create omission and older
+  manifests default both to null; PATCH omission preserves each field, explicit
+  null clears it. Clear both to remove Join; no Play copying/fallback. Game API,
+  WebSocket, exports and repo imports preserve the pair. Normal API startup
+  applies the migration; do not run a live migration to verify documentation.
+- The external native client lists authenticated `GET /api/v1/games/:id/servers`,
+  lets the player select, then calls `GET /api/v1/games/:id/servers/:serverId/connection`
+  immediately before launch. Listing returns `{ items, meta }`, accepts `page`,
+  `perPage` (max 100), `search`, `status`, and includes all statuses by default.
+  Nullable endpoint/player fields are expected; `canAttemptJoin` is saved-state
+  eligibility, not health or capacity. Connection accepts no query overrides.
+- Connection requires running status, online assigned agent and supported resolved
+  GameDig type/query port; missing type fails closed. It queries only saved agent
+  IP/query port freshly, with 1-second socket timeout, 2.5-second attempt timeout,
+  zero retries, then rechecks assignment/status/PID/IP/visibility/configuration.
+  The flat result is `{ gameId, serverId, ipAddress, serverPort, connect,
+  currentPlayers, maxPlayers, queriedAt, verified: true }`: queried counts, ISO
+  timestamp and IPv6-bracketed saved launch endpoint, not GameDig's connect value.
+- Validate returned IDs/IP/launch port, bind bare lexical `gameServerIp` (string)
+  and `gameServerPort` (number) in a fresh scope **before** executing `game.join`
+  with existing `run`, executable/player/install-path context. Runtime-object
+  properties alone are insufficient. Admins choose arguments with existing Run/
+  IP/port blocks; no new lookup occurs inside Run. Discard scope on failure or
+  selection change. Missing Join or failed health prevents launch, without Play
+  fallback or `server:ready` wait. Native selection and execution are not here.
+- Join runtime must not provide `getOrStartServer`. Toolbox and UI/API/headless
+  validation reject `get_or_start_server` even nested, shadow or disabled via
+  [operation-context.ts](client/src/blocky/operation-context.ts). Raw admin JS is
+  trusted, not statically sandboxed. Play acquisition is unchanged. Legacy
+  `game_server_address` concatenates IP + ':' + port without IPv6 brackets; use
+  separate values or canonical formatting for IPv6-sensitive arguments.
+- Browsing/checking enforce visibility and `no-store`, with no install/start/stop,
+  readiness writes or ready broadcasts. Desktop admins also cannot see Drafts.
+  Connection allows 60/session/60s (`429` with `Retry-After`); four process-local
+  probes, one per server, no queue, with `503`/`Retry-After: 1` when busy (also at
+  the 10,000-session limiter cap). Other failures: `400` invalid/unsupported/policy,
+  `404` hidden/missing/mismatched, `409` not-running/offline/changed, `502` query
+  failure. Health proves reachability, not process identity, slots or ongoing health.
+  SSRF defaults to deny-private; trusted LAN requires explicit
+  `GAMEDIG_SSRF_DENY_PRIVATE=false` in `server/.env` and API restart.
+- MCP accepts `operation: "join"` only for `kind: "game"`, including optional
+  catalogue context. Server Join is rejected before lookup/read/write. Updates
+  retain revision checks and atomic workspace/code saves. See
+  [blockly-mcp.ts](server/src/modules/mcp/blockly-mcp.ts) and
+  [client/src/api/servers.ts](client/src/api/servers.ts).
+
+See [GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md) for an illustrative Run example.
+The acquisition runtime below is a legacy Play reference, **not Join**.
 
 > Companion doc: `.github/blockly-editor.agent.md` covers the Blockly API in depth (block anatomy,
 > generator helpers, toolbox JSON, official plugins). This doc covers the **system** around it.

@@ -79,6 +79,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -137,6 +139,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -194,6 +198,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -246,6 +252,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
       // Simulate a new column added to the schema
@@ -299,6 +307,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -342,6 +352,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -384,6 +396,8 @@ describe('exportGame', () => {
       playBlockly: null,
       stopBlockly: null,
       queryBlockly: null,
+      join: null,
+      joinBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;

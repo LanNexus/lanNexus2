@@ -27,6 +27,9 @@ describe('GET /games/:id/manifest', () => {
         name: 'Raw Text Game',
         type: 'fps',
         status: 'Published',
+        play: 'play();',
+        join: 'join();',
+        joinBlockly: { blocks: { blocks: [{ type: 'run', id: 'join-run' }] } },
         extra: { nested: [1, 2, 3] },
       },
       null,
@@ -39,6 +42,13 @@ describe('GET /games/:id/manifest', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
     expect(await res.text()).toBe(raw);
+    const detail = await ctx.app.request('/games/game-1');
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({
+      play: 'play();',
+      join: 'join();',
+      joinBlockly: { blocks: { blocks: [{ type: 'run', id: 'join-run' }] } },
+    });
   });
 
   it('preserves key order and whitespace from the original manifest', async () => {

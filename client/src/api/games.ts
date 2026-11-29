@@ -34,12 +34,14 @@ export interface Game {
   install: string | null;
   uninstall: string | null;
   play: string | null;
+  join: string | null;
   stop: string | null;
   query: string | null;
   // Blockly workspace JSON for visual editing
   installBlockly: Record<string, unknown> | null;
   uninstallBlockly: Record<string, unknown> | null;
   playBlockly: Record<string, unknown> | null;
+  joinBlockly: Record<string, unknown> | null;
   stopBlockly: Record<string, unknown> | null;
   queryBlockly: Record<string, unknown> | null;
   createdAt: string;

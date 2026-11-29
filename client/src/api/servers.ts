@@ -98,6 +98,48 @@ export interface ListServersParams {
   status?: ServerStatus;
 }
 
+export interface MatchmakingServer {
+  serverId: number;
+  gameId: string;
+  name: string;
+  status: ServerStatus;
+  installStatus: ServerInstallStatus;
+  agentStatus: string | null;
+  ipAddress: string | null;
+  serverPort: number | null;
+  currentPlayers: number | null;
+  maxPlayers: number | null;
+  canAttemptJoin: boolean;
+}
+
+export interface MatchmakingConnection {
+  gameId: string;
+  serverId: number;
+  ipAddress: string;
+  serverPort: number;
+  connect: string;
+  currentPlayers: number;
+  maxPlayers: number;
+  queriedAt: string;
+  verified: true;
+}
+
+export type ListGameServersParams = Pick<ListServersParams, 'page' | 'perPage' | 'search' | 'status'>;
+
+export async function listGameServers(gameId: string, params?: ListGameServersParams) {
+  const { data } = await api.get<{ items: MatchmakingServer[]; meta: PaginationMeta }>(
+    `/games/${encodeURIComponent(gameId)}/servers`, { params },
+  );
+  return data;
+}
+
+export async function getGameServerConnection(gameId: string, serverId: number) {
+  const { data } = await api.get<MatchmakingConnection>(
+    `/games/${encodeURIComponent(gameId)}/servers/${serverId}/connection`,
+  );
+  return data;
+}
+
 export interface CreateServerPayload {
   /** Optional: a blank name is derived from the game on the server. */
   name?: string;

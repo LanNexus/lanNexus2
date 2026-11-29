@@ -733,6 +733,80 @@ unscheduled ready event. Manual starts and get-or-start starts use atomic startu
 claims; get-or-start install claims likewise prevent competing requests from
 dispatching duplicate work.
 
+### Selected-server Join
+
+Join is a separate game/client operation, not get-or-start or an agent command.
+The game editor shows **Join Server** immediately after **Play**; dedicated-server
+editors retain five operations. Existing Play behavior is unchanged.
+
+Authenticated routes in `games.routes.ts` delegate to the
+`servers.matchmaking.controller.ts`, `.service.ts`, `.resource.ts` and
+`.validation.ts` modules in `server/src/modules/servers/`:
+
+| Method | Path | Contract |
+|---|---|---|
+| `GET` | `/api/v1/games/:id/servers` | One game's servers, ordered by server ID; optional `page`, `perPage` (max 100), `search`, `status`; returns `{ items, meta }` |
+| `GET` | `/api/v1/games/:id/servers/:serverId/connection` | Fresh, read-only selected-server health verification; no query parameters |
+
+Both enforce game visibility (desktop sessions only see Published games, even
+for admins), strict parameters and `Cache-Control: no-store`; connection also
+enforces game/server association. Listing includes all statuses unless filtered.
+Items contain `serverId`, `gameId`, `name`, `status`, `installStatus`,
+`agentStatus`, `ipAddress`, `serverPort`, `currentPlayers`, `maxPlayers`,
+`canAttemptJoin`. Agent/endpoint/player fields may be null. `canAttemptJoin`
+checks saved running status, online assigned agent, valid IP/ports, supported
+GameDig type and query policy; it is not verified health or a capacity guarantee.
+Browsing performs no GameDig fanout and exposes no scripts, credentials or configs.
+
+Connection requires a running server on an online assigned agent, valid stored
+launch `serverPort`, and supported resolved GameDig type/query port. Missing type
+fails closed; there is no `game.type` fallback. It queries only the assigned
+agent's stored IP and resolved query port, bypassing positive cache, with 1-second
+socket timeout, 2.5-second attempt timeout and zero retries. Assignment, status,
+PID, IP, visibility and resolved configuration are rechecked after the probe.
+The flat response is `{ gameId, serverId, ipAddress, serverPort, connect,
+currentPlayers, maxPlayers, queriedAt, verified: true }`; counts come from the
+query, `queriedAt` is ISO datetime text, and `connect` uses the saved launch
+endpoint with IPv6 brackets, never GameDig's returned connect address.
+
+Connection allows 60 requests/session/60 seconds (`429` with `Retry-After`).
+Process-local admission allows four concurrent probes, one per server, with no
+queue; busy admission or the 10,000-session limiter cap returns `503` with
+`Retry-After: 1`. Other failures: `400` invalid/unsupported/policy-blocked config,
+`404` hidden/missing/mismatched target, `409` not running/offline/changed selection,
+`502` failed health query. `GAMEDIG_SSRF_DENY_PRIVATE=true` remains the default;
+trusted-LAN operators must explicitly set it to `false` in `server/.env` and
+restart. There is no automatic LAN bypass. Neither endpoint installs, starts,
+stops, writes readiness attempts or broadcasts `server:ready`. Success verifies
+endpoint reachability, not process identity, free slots or ongoing health.
+
+The external native client must list, let the player select, check immediately
+before launch, validate returned IDs/IP/port, then inject bare lexical
+`gameServerIp: string` and `gameServerPort: number` before executing `game.join`
+with existing `run`, executable, player and install-path context. Use a fresh scope
+per attempt and discard it on failure or selection change. No new lookup or
+acquisition helper belongs in Join; its runtime must not provide `getOrStartServer`.
+Missing Join or failed health prevents launch, without Play fallback or
+`server:ready` wait. Admins choose arguments with existing Run/IP/port blocks.
+Legacy `game_server_address` still concatenates IP + ':' + port without IPv6
+brackets; use canonical formatting where needed. Native selection UI and Join
+execution are not implemented or verified in this repository.
+
+Games persist nullable `join`/`joinBlockly` (`join`/`join_blockly` DB columns),
+independent of Play. Create omission yields null; PATCH omission preserves each
+field and explicit null clears it (clear both to remove the pair). API/resources,
+WebSocket game payloads, exports and repo imports preserve both; older manifests
+missing the pair default both to null. No scripts are copied. Normal API startup
+applies the included migration; do not migrate the active database as doc
+verification. See [GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md) for the runtime example.
+
+MCP `operation: 'join'` is game-only; server Join is rejected before lookup/read/
+write. `list_block_types` accepts optional operation context. Join toolbox and
+UI/API/headless workspace validation reject `get_or_start_server` even nested,
+shadow or disabled via `client/src/blocky/operation-context.ts`. Raw admin JS is
+trusted, not statically sandboxed. Join retains revisions and atomic workspace/
+generated-code saves, never mapping to Play.
+
 ### Endpoint readiness
 
 With a resolved GameDig type, process liveness alone never certifies readiness.

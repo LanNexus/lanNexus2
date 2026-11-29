@@ -33,6 +33,7 @@ const SCRIPT_TABS = [
   { key: 'install', label: 'Install' },
   { key: 'uninstall', label: 'Uninstall' },
   { key: 'play', label: 'Play' },
+  { key: 'join', label: 'Join Server' },
   { key: 'stop', label: 'Stop' },
   { key: 'query', label: 'Query' },
 ] as const;
@@ -346,7 +347,7 @@ onUnmounted(() => {
 
       <!-- Run Scripts -->
       <div
-        v-if="game.install || game.uninstall || game.play || game.stop || game.query"
+        v-if="game.install || game.uninstall || game.play || game.join || game.stop || game.query"
         class="mb-6"
       >
         <div class="bg-base-100 rounded-xl p-6 shadow">

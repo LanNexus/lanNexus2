@@ -155,7 +155,7 @@ export async function queryGameServer(
   if (options.port !== undefined) queryOptions.port = options.port;
   if (options.socketTimeout !== undefined) queryOptions.socketTimeout = options.socketTimeout;
   if (options.attemptTimeout !== undefined) queryOptions.attemptTimeout = options.attemptTimeout;
-  if (options.maxRetries !== undefined && options.maxRetries > 0) queryOptions.maxRetries = options.maxRetries;
+  if (options.maxRetries !== undefined && options.maxRetries >= 0) queryOptions.maxRetries = options.maxRetries;
 
   try {
     const raw = await GameDig.query(queryOptions);

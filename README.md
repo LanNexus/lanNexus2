@@ -198,6 +198,57 @@ quota, and disk monitoring are recommended. Library bytes live in
 `server/data/library-files`, outside static uploads, and are served only through
 the public download endpoint. Very large uploads have not been verified end to end.
 
+## Join Server
+
+Games have a separate **Join Server** script tab immediately after **Play**.
+Admins compose the client launch with existing Run, executable and server IP/port
+blocks. Nullable `join`/`joinBlockly` are independent of Play; dedicated-server
+editors and agent commands have no Join. Existing Play/get-or-start is unchanged.
+This repo implements editor, persistence, MCP and matchmaking API support, not
+the external native selection menu or native Join execution.
+
+Paths use the default `API_PREFIX`. Browser cookie and desktop bearer sessions
+are supported, with existing game visibility rules (desktop admins also cannot
+access Draft games):
+
+| Method | Path | Result |
+|---|---|---|
+| `GET` | `/api/v1/games/:id/servers` | `{ items, meta }`; optional `page`, `perPage` (max 100), `search`, `status` |
+| `GET` | `/api/v1/games/:id/servers/:serverId/connection` | Fresh selected-server check; no query parameters |
+
+The list includes inactive/offline/unassigned servers and nullable endpoint/player
+fields. `canAttemptJoin` is saved-state eligibility, not health or a free slot.
+Immediately before Join, the native client must check the selected server,
+validate returned IDs/IP/port, and inject bare `gameServerIp` (string) and
+`gameServerPort` (number) into a fresh invocation scope before executing
+`game.join` with existing runtime context and administrator-configured arguments.
+No new lookup or `getOrStartServer` helper belongs in Join. Missing Join or failed
+health prevents launch, without Play fallback or waiting for `server:ready`.
+
+The flat connection response is `{ gameId, serverId, ipAddress, serverPort,
+connect, currentPlayers, maxPlayers, queriedAt, verified: true }`. It requires a
+running server, online assigned agent and supported GameDig type/query port;
+missing type fails closed. It freshly queries the saved agent IP/query port,
+rechecks selection/configuration after the probe, and returns the saved launch
+port. `connect` brackets IPv6; the legacy Blockly Address block still concatenates
+IP + ':' + port and needs care for IPv6 arguments.
+
+Both endpoints are `no-store`, with no install/start/stop, readiness writes or
+ready broadcasts. Checks allow 60/session/minute (`429` with `Retry-After`);
+process-local admission permits four concurrent probes, one per server, with
+`503`/`Retry-After: 1` when busy. Health proves reachability, not process identity,
+player capacity or ongoing health. SSRF defaults to deny-private: trusted-LAN
+operators must explicitly set `GAMEDIG_SSRF_DENY_PRIVATE=false` in `server/.env`
+and restart. This does not repair missing types or incorrect ports.
+
+API/WebSocket/export/repo round trips preserve Join. Omitted create fields and
+older manifests default to null; omitted PATCH fields remain unchanged, while
+explicit null clears each field. Clear both to remove the pair. The included
+migration applies on normal API startup; do not run it against a live database
+for documentation verification. See [GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md)
+for the runtime example and [AGENTS.md](AGENTS.md#selected-server-join) for exact
+fields and failure contracts.
+
 ## Server configuration
 
 Each game server's **Edit** page defines setting names and types: **Text**,
@@ -478,6 +529,12 @@ the same generator as the web editor and save both together. Open unsaved web
 forms are not merged and may later overwrite changes; coordinate edits before
 saving. Reviewing generated code is still important, and game-client runtime
 compatibility depends on the external client.
+
+Use `kind: "game", operation: "join"` to read/update Join; server Join is
+rejected. `list_block_types` accepts optional `operation: "join"` for the catalogue
+without Get or Start Server. Join workspace validation rejects acquisition blocks
+even nested, shadow or disabled; it does not sandbox raw administrator JavaScript
+or change Play. Join uses the same revision checks and atomic workspace/code save.
 
 For source deployments, install both server and client dependencies before
 using Blockly MCP; the standalone build bundles the Blockly compiler. The

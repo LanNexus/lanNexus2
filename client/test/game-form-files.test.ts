@@ -3,7 +3,7 @@ import { compileScript, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { useGamesStore } from '../src/stores/games';
-import { DEFAULT_SERVER_CONFIGS } from '../src/blocky';
+import { DEFAULT_SERVER_CONFIGS, validateWorkspaceOperation } from '../src/blocky';
 
 // Exercise the actual SFC setup and submit handler without rendering its Blockly
 // and artwork children. Only child views are stand-ins; Vue and the store are real.
@@ -14,9 +14,9 @@ const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.c
   .replace(/^import .*? from .*?;?\s*$/gm, '');
 const component = new Function(
   '_defineComponent', 'ref', 'computed', 'useGamesStore', 'DEFAULT_SERVER_CONFIGS',
-  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments',
+  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'validateWorkspaceOperation',
   `${javascript}\nreturn component;`,
-)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {});
+)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {}, validateWorkspaceOperation);
 
 const fields = ['archive', 'icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
 beforeEach(() => setActivePinia(createPinia()));
@@ -143,4 +143,32 @@ test('initially empty create and edit fields are omitted, including upload then 
     const payload = editor.submit();
     for (const field of fields) expect(payload).not.toHaveProperty(field);
   }
+});
+
+test('Join pair saves, reopens unchanged, flushes pending edits and clears explicitly', () => {
+  const workspace = { blocks: { languageVersion: 0, blocks: [{ type: 'start_block' }] } };
+  const editor = form({ join: 'trustedSavedJoin();', joinBlockly: workspace, play: 'playOnly();' });
+  const saved = editor.submit();
+  expect(saved).toMatchObject({ join: 'trustedSavedJoin();', joinBlockly: workspace, play: 'playOnly();' });
+  expect(form(saved).submit()).toMatchObject(saved);
+  editor.state.runScriptsRef.value = { flush() {
+    editor.state.scripts.value.join = 'pendingJoin();';
+  } };
+  expect(editor.submit().join).toBe('pendingJoin();');
+  editor.state.runScriptsRef.value = { flush() {
+    editor.state.scripts.value.join = '';
+    editor.state.blockly.value.join = {};
+  } };
+  expect(editor.submit()).toMatchObject({ join: null, joinBlockly: null });
+});
+
+test('Join form refuses nested disabled acquisition blocks but trusts raw JavaScript', () => {
+  const editor = form({ join: 'await getOrStartServer();', joinBlockly: null });
+  expect(editor.submit().join).toBe('await getOrStartServer();');
+  editor.state.blockly.value.join = { blocks: { blocks: [{ type: 'start_block', next: {
+    block: { type: 'get_or_start_server', enabled: false },
+  } }] } };
+  editor.state.scripts.value.join = 'mustNotSubmit();';
+  expect(editor.submit().join).not.toBe('mustNotSubmit();');
+  expect(editor.state.scriptError.value).toContain('cannot contain');
 });
