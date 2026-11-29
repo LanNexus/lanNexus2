@@ -332,8 +332,9 @@ The **Agent build** and **Server build** workflows run on relevant pushes and
 pull requests, or manually from the repository's **Actions** tab. Successful
 Linux and Windows builds publish downloadable artifacts on the workflow run.
 Extract the server artifact and its `.tar.gz` archive, then use `run.sh` or
-`run.ps1`. For the agent, extract the artifact and run `bun src/index.ts` from
-the extracted directory. The agent bundle requires Bun.
+`run.ps1`. The agent artifact contains a standalone executable: `lannexus-agent`
+inside a `.tar.gz` on Linux or `lannexus-agent.exe` on Windows. Both embed Bun
+and the lifecycle worker.
 
 See `AGENTS.md` for the full architecture reference.
 

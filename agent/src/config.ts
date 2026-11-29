@@ -1,6 +1,6 @@
 import { hostname, networkInterfaces } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { protectDataDirectory } from './core/platform';
+import { isStandalone, protectDataDirectory } from './core/platform';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import packageJson from '../package.json';
@@ -30,7 +30,7 @@ export interface AgentConfig {
   logLevel: LogLevel;
   /** Directory holding state, jobs, and logs. */
   dataDir: string;
-  /** Directory containing package.json. */
+  /** Source package directory or directory containing the standalone executable. */
   root: string;
 }
 
@@ -51,7 +51,7 @@ export const DEFAULT_INTERVAL = 15_000;
 export const DEFAULT_LOG_LEVEL: LogLevel = 'info';
 export const INFO_INTERVAL_MS = 60_000;
 
-export const CONFIG_HELP = `Usage: bun run start -- [options]
+export const CONFIG_HELP = `Usage: ${isStandalone ? 'lannexus-agent' : 'bun run start --'} [options]
 
   --server <url>
       Set the controller URL. Environment: AGENT_SERVER.
@@ -63,9 +63,9 @@ export const CONFIG_HELP = `Usage: bun run start -- [options]
       HTTPS permits execution by default; HTTP requires this explicit opt-in.
       The agent HTTP API never executes lifecycle scripts.`;
 
-/** Directory containing package.json, independent of the working directory. */
+/** Source package directory or directory containing the standalone executable. */
 export function projectRoot(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  return isStandalone ? dirname(process.execPath) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 }
 
 /**

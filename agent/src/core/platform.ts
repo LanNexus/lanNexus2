@@ -4,6 +4,10 @@ import { resolve, join, dirname, win32 } from 'node:path';
 
 const protectedDirectories = new Map<string, { dev: number; ino: number; birthtimeMs: number }>();
 
+declare const LANNEXUS_AGENT_STANDALONE: boolean;
+export const isStandalone = typeof LANNEXUS_AGENT_STANDALONE !== 'undefined' && LANNEXUS_AGENT_STANDALONE;
+export const lifecycleWorkerFlag = '--lifecycle-worker';
+
 export function backendReady(): boolean {
   return process.platform === 'linux' || process.platform === 'win32';
 }

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bun --watch run src/index.ts",
     "start": "bun run src/index.ts",
-    "build": "bun build --target=bun src/index.ts src/core/script-worker.ts --outdir dist/src --entry-naming=\"[name].ts\"",
+    "build": "bun build --compile --define LANNEXUS_AGENT_STANDALONE=true --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile dist/lannexus-agent",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

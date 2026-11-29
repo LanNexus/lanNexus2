@@ -970,7 +970,10 @@ through `cmd.exe` on Windows with literal argv and the install-root working
 directory, and directly on Linux, without implicit batch-file handling. `runCommand` passes
 command text to `/bin/sh -c` on Linux or `cmd.exe /d /s /c` on Windows. Saved
 Linux scripts, paths, and archives are never automatically converted for Windows.
-Workers disable automatic `.env` loading with `--no-env-file`. Linux receives
+Source workers disable automatic `.env` loading with `--no-env-file`; the
+standalone executable disables it at build time and re-launches itself in
+worker mode. Only the standalone agent's main process reads `.env` beside the
+executable. Linux receives
 PATH and install-root HOME/TMPDIR plus LANG; Windows receives SystemRoot/WINDIR,
 system ComSpec, System32-only PATH, install-root TEMP/TMP, and the agent account's
 profile as USERPROFILE/HOME. Arbitrary parent variables and agent tokens are not

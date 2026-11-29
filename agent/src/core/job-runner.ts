@@ -2,13 +2,13 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs';
 import { mkdir, rm, readdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { fork, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { AgentConfig } from '../config';
 import type { AgentLogger } from '../logger';
 import type { ServerClient } from '../api/server-client';
 import { executionCommandSchema, commandExpired, type ExecutionCommand, type CommandAcceptance } from './lifecycle-commands';
 import { MAX_COMMAND_BYTES } from '../api/lifecycle-protocol';
-import { backendReady, protectDataDirectory, terminateWindowsProcessTree, workerEnvironment } from './platform';
+import { backendReady, isStandalone, lifecycleWorkerFlag, protectDataDirectory, terminateWindowsProcessTree, workerEnvironment } from './platform';
 
 export const MAX_MANAGED_SERVERS = 8;
 export const MAX_COMMAND_HISTORY = 1024;
@@ -414,9 +414,9 @@ export class JobRunner {
         await mkdir(root, { recursive: true, mode: 0o700 });
       }
       const env = workerEnvironment(root);
-      worker = fork(resolve(import.meta.dir, 'script-worker.ts'), [], {
+      const workerArgs = isStandalone ? [lifecycleWorkerFlag] : ['--no-env-file', resolve(import.meta.dir, 'script-worker.ts')];
+      worker = spawn(process.execPath, workerArgs, {
         cwd: root, detached: process.platform !== 'win32', env,
-        execPath: process.execPath, execArgv: ['--no-env-file'],
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'], windowsHide: true,
       });
       this.workers.add(worker);

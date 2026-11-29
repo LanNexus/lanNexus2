@@ -5,8 +5,9 @@ install/start/stop/uninstall commands, and forwards host information and logs.
 
 ## Requirements and trust
 
-- Bun 1.x on native Linux or Windows. Windows smoke coverage does not establish
-  compatibility with deployed game servers or reliable descendant cleanup.
+- Native Linux or Windows. The standalone executable includes Bun; running
+  from source or building the executable requires Bun 1.x. Windows smoke coverage
+  does not establish compatibility with deployed game servers or reliable descendant cleanup.
 - Linux requires `/bin/sh` for shell commands; Windows uses `cmd.exe`. Install
   any executables and game-server dependencies required by your scripts.
   Built-in ZIP extraction does not require system `unzip`.
@@ -15,7 +16,16 @@ install/start/stop/uninstall commands, and forwards host information and logs.
 
 ## Quick start
 
-From `agent/`:
+Run `./lannexus-agent` on Linux or `.\lannexus-agent.exe` on Windows. For example:
+
+```bash
+./lannexus-agent --server https://lannexus.example.com --name "Game Host"
+```
+
+To build locally, run `bun install --frozen-lockfile` and `bun run build` from
+`agent/`. The native executable is written to `dist/`.
+
+To run directly from source, use `agent/`:
 
 ```bash
 bun install
@@ -50,8 +60,8 @@ can interrupt running servers; use `start` for persistent hosts.
 
 ### Native Windows setup
 
-Use native Windows Bun, not WSL, for Windows game-server executables. From
-`agent/` in PowerShell, install dependencies and start the agent:
+Use the native Windows agent, not WSL, for Windows game-server executables.
+When running from source, use native Windows Bun and run from `agent/` in PowerShell:
 
 ```powershell
 bun install
@@ -94,7 +104,8 @@ process-tree containment.
 ## Configuration
 
 Options accept `--key value` or `--key=value`. CLI values override environment
-variables; Bun loads `.env` automatically.
+variables. The standalone agent reads `.env` beside the executable for values
+not set in its environment. Source runs use Bun's normal `.env` loading.
 
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
@@ -106,7 +117,7 @@ variables; Bun loads `.env` automatically.
 | `--ip` | `AGENT_IP` | detected LAN IPv4 | Address reported to the controller. |
 | `--interval` | `AGENT_INTERVAL` | `15000` | Heartbeat interval in milliseconds. |
 | `--log-level` | `LOG_LEVEL` | `info` | Local console/file minimum: `debug`, `info`, `warn`, `error`. Remote forwarding includes all levels. |
-| `--data-dir` | `AGENT_DATA_DIR` | `<agent>/data` | State directory; relative paths resolve against `agent/`. |
+| `--data-dir` | `AGENT_DATA_DIR` | `<agent>/data` | State directory; relative paths resolve against the source package or executable directory. |
 
 ## Commands and HTTP health
 

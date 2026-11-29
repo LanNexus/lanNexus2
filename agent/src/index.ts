@@ -1,12 +1,24 @@
 import { join } from 'node:path';
+import { parseEnv } from 'node:util';
 import { projectRoot, resolveConfig } from './config';
 import { AgentLogger } from './logger';
 import { Agent } from './core/agent';
 import { discoverController } from './api/discovery';
+import { isStandalone, lifecycleWorkerFlag } from './core/platform';
 
 async function main(): Promise<void> {
   let config: ReturnType<typeof resolveConfig>;
   try {
+    if (isStandalone) {
+      // Automatic env loading is disabled in the binary so the worker cannot
+      // load files from its install directory. Only the agent reads this file.
+      const envFile = Bun.file(join(projectRoot(), '.env'));
+      if (await envFile.exists()) {
+        for (const [key, value] of Object.entries(parseEnv(await envFile.text()))) {
+          process.env[key] ??= value;
+        }
+      }
+    }
     config = resolveConfig(process.argv.slice(2));
   } catch (error) {
     const bootstrap = new AgentLogger({
@@ -39,4 +51,12 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+if (isStandalone && process.argv[2] === lifecycleWorkerFlag) {
+  if (!process.connected) {
+    console.error('The lifecycle worker requires an agent IPC channel');
+    process.exit(1);
+  }
+  await import('./core/script-worker');
+} else {
+  void main();
+}

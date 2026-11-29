@@ -43,13 +43,20 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck agent
         run: bun run typecheck
-      - name: Build agent and lifecycle worker
+      - name: Compile standalone agent
         run: bun run build
-      - name: Upload agent bundle
+      - name: Smoke-test the standalone agent and lifecycle worker
+        env:
+          AGENT_TEST_BINARY: dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: bun test ./tests/standalone.test.ts
+      - name: Archive Linux executable
+        if: runner.os == 'Linux'
+        run: tar -czf dist/lannexus-agent.tar.gz -C dist lannexus-agent
+      - name: Upload standalone agent
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lannexus-agent-${{ matrix.os }}
-          path: agent/dist/
+          path: agent/dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
           if-no-files-found: error
       - name: Run Linux runtime and lifecycle tests
         if: runner.os == 'Linux'
