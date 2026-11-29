@@ -9,11 +9,16 @@ import { brandingSchema, getBranding, saveBranding, saveBrandingLogo, removeBran
 import { handleMulterError } from '@/middleware/upload';
 import { getIntegrations, saveIntegrations } from '@/modules/integrations/integrations.controller';
 import { updateIntegrationsSchema } from '@/modules/integrations/integrations.validation';
+import { getCloudSettings, saveCloudSettings, pushCloudCatalog } from '@/modules/cloud/cloud.controller';
+import { saveCloudSettingsSchema } from '@/modules/cloud/cloud.validation';
 
 export const adminRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
 
+adminRouter.get('/cloud', authenticate, adminOnly, getCloudSettings);
+adminRouter.put('/cloud', authenticate, adminOnly, validate(saveCloudSettingsSchema), saveCloudSettings);
+adminRouter.post('/cloud/push', authenticate, adminOnly, pushCloudCatalog);
 adminRouter.get('/integrations', authenticate, adminOnly, getIntegrations);
 adminRouter.patch('/integrations', authenticate, adminOnly, validate(updateIntegrationsSchema), saveIntegrations);
 adminRouter.get('/branding', authenticate, adminOnly, async () => getBranding());

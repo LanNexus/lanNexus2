@@ -1,7 +1,10 @@
 import { z } from 'zod';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { parseEnv } from 'node:util';
 import { bundledAssetsRoot } from '@/config/standalone';
+import { cloudTokenSchema, cloudUrlSchema } from '@/modules/cloud/cloud.validation';
+import { identitySecret } from '@lannexus/cloud-identity';
 
 // Optional env vars may be set to an empty string in .env. Treat those as
 // absent so derived defaults can take over.
@@ -84,7 +87,7 @@ const transferTimeout = (defaultValue: number) => z.preprocess(
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   LAN_NEXUS_ROOT: z.string().min(1).optional(),
-  PORT: z.coerce.number().int().min(1).max(65535).default(80),
+  PORT: z.coerce.number().int().min(1).max(65535).default(bundledAssetsRoot ? 80 : 3000),
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
   UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
@@ -92,6 +95,10 @@ const envSchema = z.object({
     (value) => value === '' ? undefined : value,
     z.string().min(32).max(512).optional(),
   ),
+  CLOUD_URL: z.preprocess(emptyToUndefined, cloudUrlSchema.optional()),
+  CLOUD_PUSH_TOKEN: z.preprocess(emptyToUndefined, cloudTokenSchema.optional()),
+  CLOUD_IDENTITY_URL: z.preprocess(emptyToUndefined, cloudUrlSchema.optional()),
+  CLOUD_IDENTITY_TOKEN: z.preprocess(emptyToUndefined, identitySecret.optional()),
 
   // mDNS/DNS-SD responder. Advertises <MDNS_HOSTNAME>.<MDNS_DOMAIN> on the LAN
   // so devices can reach the app at http://<MDNS_HOSTNAME>.local:<client port>.
@@ -159,7 +166,21 @@ const envSchema = z.object({
   SERVER_STARTING_TIMEOUT_MS: optionalNumber.default(120000),
 });
 
-const parsed = envSchema.safeParse(process.env);
+function sourcePortFallback(): string | undefined {
+  if (bundledAssetsRoot || process.execArgv.some(
+    (arg) => arg === '--no-env-file' || arg === '--env-file' || arg.startsWith('--env-file='),
+  )) return undefined;
+
+  // Bun loads server/.env when launched from server/. The repository file
+  // supplies a shared port only if Bun hasn't already loaded one.
+  const rootEnv = path.resolve(import.meta.dir, '../../..', '.env');
+  if (existsSync(rootEnv)) return parseEnv(readFileSync(rootEnv, 'utf8')).PORT;
+}
+
+const parsed = envSchema.safeParse({
+  ...process.env,
+  PORT: process.env.PORT ?? sourcePortFallback(),
+});
 
 if (!parsed.success) {
   console.error('Invalid environment variables:');

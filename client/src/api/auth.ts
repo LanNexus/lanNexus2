@@ -15,6 +15,41 @@ export interface AuthConfig {
   serverName: string;
   mode: 'basic' | 'discord';
   protocolVersion: number;
+  cloudEnabled?: boolean;
+  cloudSignupUrl?: string;
+  cloudSignInUrl?: string;
+  cloudShareUrl?: string;
+}
+
+export interface CloudProfile {
+  username: string;
+  displayName: string;
+  email: string;
+  avatarOptions?: Record<string, unknown> | null;
+  themeMode?: string;
+  pendingUsername: string | null;
+  pending: boolean;
+  conflicts: ('username' | 'displayName' | 'password' | 'email' | 'avatar' | 'themeMode')[];
+}
+
+export async function cloudLogin(username: string, password: string) {
+  const { data } = await api.post<AuthUser>('/auth/cloud/login', { username, password });
+  return data;
+}
+
+export async function getCloudProfile() {
+  const { data } = await api.get<{ profile: CloudProfile | null }>('/auth/cloud/profile');
+  return data.profile;
+}
+
+export async function saveCloudProfile(profile: { username?: string; displayName?: string; email?: string }) {
+  const { data } = await api.put<{ profile: CloudProfile }>('/auth/cloud/profile', profile);
+  return data.profile;
+}
+
+export async function linkCloudProfile(code: string) {
+  const { data } = await api.post<{ user: AuthUser; profile: CloudProfile }>('/auth/cloud/link', { code });
+  return data;
 }
 
 export async function getAuthConfig() {

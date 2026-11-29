@@ -14,9 +14,11 @@ Copy-Item repo\.env.example repo\.env
 ```
 
 Edit each file with the settings you need. Both files are ignored by Git.
-There is no client `.env` file: Vite's API and upload proxies are configured in
-`client/vite.config.ts` and target `http://localhost` (port 80). If the API
-uses a custom port, set the same `PORT` in Vite's process environment.
+Vite stays on port 5173 and proxies to the API on port 3000 by default.
+For source development, both use `PORT` from `server/.env`, falling back to
+the repository-root `.env`. An exported `PORT` takes precedence. Restart both
+processes after changing the port. The standalone server defaults to port 80
+and reads `.env` beside its executable.
 
 The API and repo services start with their defaults, so no variables are
 required for a local development setup. The template files are convenient
@@ -29,7 +31,7 @@ starting points; the tables below describe all currently supported settings.
 | Variable | Default when unset | Description |
 |---|---|---|
 | `NODE_ENV` | `development` | One of `development`, `staging`, `production`, or `test`. |
-| `PORT` | `80` | API HTTP port. |
+| `PORT` | `3000` in source runs; `80` in the standalone build | API HTTP port. |
 | `API_PREFIX` | `/api/v1` | Prefix used for API routes. |
 | `SERVER_NAME` | `LAN Nexus Server` | Name advertised to native clients and shown in desktop sign-in. |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enables the native-client UDP discovery responder on port `50000`. |

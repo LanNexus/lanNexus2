@@ -11,6 +11,6 @@ export function clearSessionCookie(): string {
 
 export function parseSessionCookie(cookieHeader: string | undefined): string | null {
   if (!cookieHeader) return null;
-  const match = cookieHeader.match(new RegExp(`${SESSION_COOKIE_NAME}=([^;]+)`));
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`));
   return match?.[1] ?? null;
 }

@@ -8,17 +8,18 @@ afterEach(() => {
   api.defaults.adapter = originalAdapter;
 });
 
-test('saves the sign-in name independently of the logo', async () => {
+test('saves the branding text independently of the logo', async () => {
+  const settings = { signInName: 'Friday LAN', slogan: 'Play together', description: 'A monthly LAN party.' };
   api.defaults.adapter = async (config) => {
     expect(config.method).toBe('patch');
     expect(config.url).toBe('/admin/branding');
-    expect(JSON.parse(config.data)).toEqual({ signInName: 'Friday LAN' });
+    expect(JSON.parse(config.data)).toEqual(settings);
     return {
-      data: { logoUrl: null, signInName: 'Friday LAN' },
+      data: { logoUrl: null, ...settings },
       status: 200, statusText: 'OK', headers: {}, config,
     };
   };
-  expect(await updateBranding('Friday LAN')).toEqual({ logoUrl: null, signInName: 'Friday LAN' });
+  expect(await updateBranding(settings)).toEqual({ logoUrl: null, ...settings });
 });
 
 test('uploads SVG branding as a multipart file instead of JSON', async () => {

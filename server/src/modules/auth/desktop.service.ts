@@ -1,11 +1,12 @@
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { basicCredentials, desktopLogins, eventMembers, gameKeys, playSessions, serverIdentity, sessions, users, oauthAccounts } from '@/db/schema';
+import { basicCredentials, cloudIdentities, desktopLogins, eventMembers, gameKeys, playSessions, serverIdentity, sessions, users, oauthAccounts } from '@/db/schema';
 import { generateSessionToken, hashToken } from '@/auth/crypto';
 import { createSession } from '@/auth/session';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '@/shared/errors';
 import { UserResource } from '@/modules/auth/auth.resource';
 import type { BasicLoginInput, DesktopPollInput, DesktopStartInput } from '@/modules/auth/desktop.validation';
+import { requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
 
 export const DESKTOP_LOGIN_TTL_MS = 5 * 60_000;
 
@@ -29,6 +30,7 @@ export async function basicLogin(input: BasicLoginInput) {
       }).where(eq(users.id, account.id)).returning().get()!;
     }
 
+    requireLocalRegistration();
     const account = tx.insert(users).values({
       displayName: input.displayName,
       avatarOptions: input.avatarOptions ?? null,
@@ -94,7 +96,8 @@ export function finishDesktopLogin(requestId: string, oauthState: string, userId
       if (!credential || credential.revoked || credential.userId === null) throw new UnauthorizedError('Basic account link credential was revoked');
       const source = tx.select().from(users).where(eq(users.id, credential.userId)).get();
       if (!source || source.role !== 'user' || source.email !== null || source.passwordHash !== null
-        || tx.select().from(oauthAccounts).where(eq(oauthAccounts.userId, source.id)).get()) {
+        || tx.select().from(oauthAccounts).where(eq(oauthAccounts.userId, source.id)).get()
+        || tx.select().from(cloudIdentities).where(eq(cloudIdentities.userId, source.id)).get()) {
         throw new ConflictError('Only an unlinked basic player account can be merged');
       }
       if (source.id !== userId) {

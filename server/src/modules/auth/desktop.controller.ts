@@ -13,6 +13,7 @@ import { bindDesktopApproval, basicLogin, cancelDesktopLogin, getServerId, pendi
 import { basicLoginSchema, desktopStartSchema, desktopPollSchema, desktopForgetSchema } from '@/modules/auth/desktop.validation';
 import { renderDesktopSignInPage } from '@/modules/auth/desktop.view';
 import { getSignInBranding } from '@/modules/admin/branding';
+import { cloudHandoffCallback, cloudIdentityOnline, cloudRegistrationRequired, identityEnabled } from '@/modules/cloud/cloud-identity.service';
 
 const attempts = new Map<string, { count: number; expiresAt: number }>();
 
@@ -42,7 +43,20 @@ export function noDesktopCache(_req: Request, res: Response, next: NextFunction)
 }
 
 export async function desktopConfig() {
-  return { serverId: getServerId(), serverName: getSignInBranding().serverName, mode: isDiscordConfigured() ? 'discord' : 'basic', protocolVersion: 1 };
+  const cloudEnabled = identityEnabled();
+  const callback = cloudEnabled && cloudIdentityOnline() ? cloudHandoffCallback() : null;
+  return {
+    serverId: getServerId(), serverName: getSignInBranding().serverName,
+    mode: isDiscordConfigured() ? 'discord' : 'basic', protocolVersion: 1,
+    ...(cloudEnabled ? { cloudEnabled: true } : {}),
+    ...(cloudRegistrationRequired() ? {
+      cloudSignupUrl: new URL('/account?register=1', env.CLOUD_IDENTITY_URL!).href,
+    } : {}),
+    ...(callback ? {
+      cloudSignInUrl: new URL(`${env.API_PREFIX}/auth/cloud/start`, callback.origin).href,
+      cloudShareUrl: new URL(`${env.API_PREFIX}/auth/cloud/share`, callback.origin).href,
+    } : {}),
+  };
 }
 
 export async function desktopBasic(req: Request) {

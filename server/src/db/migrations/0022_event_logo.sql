@@ -1,0 +1,1 @@
+ALTER TABLE `events` ADD `logo_url` text;

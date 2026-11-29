@@ -9,6 +9,7 @@ import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { hashPassword } from '../../auth/crypto';
 import { AdminUserResource } from './admin.resource';
 import type { ListUsersInput, CreateUserInput, UpdateUserInput } from './admin.validation';
+import { identityForUser, requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
 
 export async function listUsers(req: Request) {
   const input = req.query as ListUsersInput;
@@ -43,6 +44,7 @@ export async function listUsers(req: Request) {
 }
 
 export async function createUser(req: Request) {
+  requireLocalRegistration();
   const input = req.body as CreateUserInput;
 
   const existing = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
@@ -77,7 +79,7 @@ export async function getUser(req: Request) {
     throw new NotFoundError('User not found');
   }
 
-  return AdminUserResource.make(user);
+  return AdminUserResource.make({ ...user, cloudLinked: Boolean(identityForUser(targetId)) });
 }
 
 export async function updateUser(req: Request) {
@@ -89,37 +91,27 @@ export async function updateUser(req: Request) {
     throw new ForbiddenError('You cannot demote yourself');
   }
 
-  const [existing] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
-  if (!existing) {
-    throw new NotFoundError('User not found');
-  }
+  return db.transaction(tx => {
+    const existing = tx.select().from(users).where(eq(users.id, targetId)).get();
+    if (!existing) throw new NotFoundError('User not found');
 
-  if (existing.email === null && input.role !== undefined && input.role !== 'user') {
-    throw new ForbiddenError('Basic players must link a verified Discord account before becoming staff');
-  }
-
-  // Check email uniqueness if changing email
-  if (input.email && input.email !== existing.email) {
-    const duplicate = await db
-      .select()
-      .from(users)
-      .where(and(eq(users.email, input.email), ne(users.id, targetId)))
-      .limit(1);
-    if (duplicate.length > 0) {
-      throw new ConflictError('Email already registered');
+    const identity = identityForUser(targetId);
+    if (existing.email === null && !identity?.account && input.role !== undefined && input.role !== 'user') {
+      throw new ForbiddenError('Basic players must link a verified account before becoming staff');
     }
-  }
+    if (identity && ((input.displayName !== undefined && input.displayName !== existing.displayName) ||
+      (input.email !== undefined && input.email !== existing.email) || input.avatarOptions !== undefined)) {
+      throw new ConflictError('The user manages these settings through their shared Cloud profile');
+    }
 
-  const updates: Record<string, unknown> = {};
-  if (input.email !== undefined) updates.email = input.email;
-  if (input.displayName !== undefined) updates.displayName = input.displayName;
-  if (input.role !== undefined) updates.role = input.role;
-  if (input.avatarOptions !== undefined) updates.avatarOptions = input.avatarOptions;
+    if (input.email && input.email !== existing.email) {
+      const duplicate = tx.select().from(users).where(and(eq(users.email, input.email), ne(users.id, targetId))).get();
+      if (duplicate) throw new ConflictError('Email already registered');
+    }
 
-  await db.update(users).set(updates).where(eq(users.id, targetId));
-
-  const [updated] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
-  return AdminUserResource.make(updated!);
+    const updated = tx.update(users).set(input).where(eq(users.id, targetId)).returning().get()!;
+    return AdminUserResource.make({ ...updated, cloudLinked: Boolean(identity) });
+  }, { behavior: 'immediate' });
 }
 
 export async function deleteUser(req: Request, res: Response) {
@@ -135,7 +127,12 @@ export async function deleteUser(req: Request, res: Response) {
     throw new NotFoundError('User not found');
   }
 
-  await db.delete(users).where(eq(users.id, targetId));
+  db.transaction(tx => {
+    if (identityForUser(targetId)?.account) {
+      throw new ConflictError('Remove the Cloud account from this LAN’s enrollment before deleting the local account');
+    }
+    tx.delete(users).where(eq(users.id, targetId)).run();
+  }, { behavior: 'immediate' });
 
   res.status(204);
 }

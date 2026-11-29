@@ -8,6 +8,7 @@ import { authRouter } from '@/modules/auth/auth.routes';
 import { desktopAuthRouter } from '@/modules/auth/desktop.routes';
 import { oauthRouter } from '@/modules/oauth/oauth.routes';
 import { adminRouter } from '@/modules/admin/admin.routes';
+import { brandingRouter } from '@/modules/admin/branding.routes';
 import { errorHandler } from '@/middleware/error';
 import { createSession } from '@/auth/session';
 import { hashToken } from '@/auth/crypto';
@@ -24,6 +25,7 @@ app.use('/api/v1/auth/discord/callback', (req, _res, next) => {
 });
 app.use('/api/v1', authRouter, desktopAuthRouter, oauthRouter);
 app.use('/api/v1/admin', adminRouter);
+app.use('/api/v1/branding', brandingRouter);
 app.use(errorHandler);
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -159,7 +161,8 @@ try {
     }
     await db.delete(users).where(eq(users.id, player.id));
     const brandingHeaders = { Authorization: `Bearer ${adminSession.token}` };
-    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), { logoUrl: null, signInName: null });
+    const emptyBranding = { logoUrl: null, signInName: null, slogan: null, description: null };
+    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), emptyBranding);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
     async function uploadLogo(bytes: Uint8Array, name = 'logo.png') {
       const body = new FormData();
@@ -188,46 +191,58 @@ try {
     const uploaded = await uploadLogo(png);
     assert.equal(uploaded.status, 200);
     const expectedLogo = `data:image/png;base64,${png.toString('base64')}`;
-    assert.deepEqual(await uploaded.json(), { logoUrl: expectedLogo, signInName: null });
+    assert.deepEqual(await uploaded.json(), { ...emptyBranding, logoUrl: expectedLogo });
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
     assert.equal((await uploadLogo(gif, 'replacement.gif')).status, 200);
     assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), {
+      ...emptyBranding,
       logoUrl: `data:image/gif;base64,${gif.toString('base64')}`,
-      signInName: null,
     });
     assert.equal((await uploadLogo(png)).status, 200);
-    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), { logoUrl: expectedLogo, signInName: null });
+    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), { ...emptyBranding, logoUrl: expectedLogo });
     const brandedLogin = await (await request('/auth/desktop/start', profile)).json();
     const brandedPage = await (await realFetch(new URL(brandedLogin.verificationUrl, origin))).text();
     assert(brandedPage.includes(`class="server-logo" src="${expectedLogo}"`));
     assert(!brandedPage.includes('<span class="server">'));
     assert.equal((await realFetch(`${brandingUrl}/logo`, { method: 'DELETE', headers: brandingHeaders })).status, 204);
-    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), { logoUrl: null, signInName: null });
+    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), emptyBranding);
     const unbrandedPage = await (await realFetch(new URL(brandedLogin.verificationUrl, origin))).text();
     assert(unbrandedPage.includes('<span class="server">'));
-    async function saveName(signInName: unknown, token = adminSession.token) {
+    async function saveBranding(settings: object, token = adminSession.token) {
       return realFetch(brandingUrl, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ signInName }),
+        body: JSON.stringify(settings),
       });
     }
-    const savedName = await saveName('  My <LAN>  ');
+    const savedName = await saveBranding({ signInName: '  My <LAN>  ' });
     assert.equal(savedName.status, 200);
-    assert.deepEqual(await savedName.json(), { logoUrl: null, signInName: 'My <LAN>' });
-    assert.equal((await saveName('Not allowed', basic.token)).status, 401);
-    assert.equal((await saveName('a'.repeat(256))).status, 400);
-    assert.equal((await saveName(123)).status, 400);
+    assert.deepEqual(await savedName.json(), { ...emptyBranding, signInName: 'My <LAN>' });
+    assert.equal((await saveBranding({ signInName: 'Not allowed' }, basic.token)).status, 401);
+    assert.equal((await saveBranding({ signInName: 'a'.repeat(256) })).status, 400);
+    assert.equal((await saveBranding({ signInName: 123 })).status, 400);
     const namedPage = await (await realFetch(new URL(brandedLogin.verificationUrl, origin))).text();
     assert(namedPage.includes('sign in to <strong>My &lt;LAN&gt;</strong>'));
     assert(namedPage.includes('<span class="server">My &lt;LAN&gt;</span>'));
     assert.equal((await (await request('/auth/config')).json()).serverName, 'My <LAN>');
     assert.equal((await uploadLogo(png)).status, 200);
-    assert.equal((await (await realFetch(brandingUrl, { headers: brandingHeaders })).json()).signInName, 'My <LAN>');
+    const savedText = await saveBranding({ slogan: '  Play together  ', description: '  A local LAN.\nAll welcome.  ' });
+    const brandingText = { slogan: 'Play together', description: 'A local LAN.\nAll welcome.' };
+    assert.equal(savedText.status, 200);
+    assert.deepEqual(await savedText.json(), { logoUrl: expectedLogo, signInName: 'My <LAN>', ...brandingText });
+    const publicBrandingText = `${origin}/api/v1/branding/text`;
+    assert.deepEqual(await (await realFetch(publicBrandingText)).json(), brandingText);
+    assert.equal((await saveBranding({ slogan: 'Not allowed' }, basic.token)).status, 401);
+    assert.equal((await saveBranding({ slogan: 'a'.repeat(121) })).status, 400);
+    assert.equal((await saveBranding({ description: 'a'.repeat(2001) })).status, 400);
     assert.equal((await realFetch(`${brandingUrl}/logo`, { method: 'DELETE', headers: brandingHeaders })).status, 204);
-    assert.equal((await (await realFetch(brandingUrl, { headers: brandingHeaders })).json()).signInName, 'My <LAN>');
-    assert.equal((await saveName('   ')).status, 200);
-    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), { logoUrl: null, signInName: null });
+    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), {
+      logoUrl: null, signInName: 'My <LAN>', ...brandingText,
+    });
+    assert.equal((await saveBranding({ signInName: '   ' })).status, 200);
+    assert.deepEqual(await (await realFetch(publicBrandingText)).json(), brandingText);
+    assert.equal((await saveBranding({ slogan: null, description: '  ' })).status, 200);
+    assert.deepEqual(await (await realFetch(brandingUrl, { headers: brandingHeaders })).json(), emptyBranding);
     assert.equal((await (await request('/auth/config')).json()).serverName, config.serverName);
     assert.equal((await request('/auth/desktop/cancel', {
       requestId: brandedLogin.requestId, pollSecret: brandedLogin.pollSecret,

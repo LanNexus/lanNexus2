@@ -1,9 +1,19 @@
 import { api } from './axios';
 
+export interface EventTicketType {
+  name: string;
+  pricing: 'fixed' | 'pay-what-you-want';
+  price: string | null;
+}
+
 export interface Event {
   id: string;
   name: string;
   description: string | null;
+  venue: string | null;
+  prices: string | null;
+  ticketTypes: EventTicketType[];
+  logoUrl: string | null;
   startDate: string;
   endDate: string;
   activityCount: number;
@@ -38,18 +48,40 @@ export async function getEvent(id: string) {
   return data;
 }
 
-export async function createEvent(payload: {
+export interface CreateEventPayload {
   name: string;
   description?: string | null;
+  venue?: string | null;
+  prices?: string | null;
+  ticketTypes?: EventTicketType[];
   startDate: string;
   endDate: string;
-}) {
-  const { data } = await api.post<Event>('/events', payload);
+}
+
+export type UpdateEventPayload = Partial<CreateEventPayload> & { logoUrl?: null };
+
+function eventFormData(payload: Partial<CreateEventPayload>, logo: File) {
+  const form = new FormData();
+  for (const field of ['name', 'description', 'venue', 'prices', 'startDate', 'endDate'] as const) {
+    const value = payload[field];
+    if (value !== undefined) form.append(field, value ?? '');
+  }
+  if (payload.ticketTypes !== undefined) form.append('ticketTypes', JSON.stringify(payload.ticketTypes));
+  form.append('logo', logo);
+  return form;
+}
+
+export async function createEvent(payload: CreateEventPayload, logo?: File) {
+  const { data } = logo
+    ? await api.postForm<Event>('/events', eventFormData(payload, logo))
+    : await api.post<Event>('/events', payload);
   return data;
 }
 
-export async function updateEvent(id: string, payload: Partial<Event>) {
-  const { data } = await api.patch<Event>(`/events/${id}`, payload);
+export async function updateEvent(id: string, payload: UpdateEventPayload, logo?: File) {
+  const { data } = logo
+    ? await api.patchForm<Event>(`/events/${id}`, eventFormData(payload, logo))
+    : await api.patch<Event>(`/events/${id}`, payload);
   return data;
 }
 

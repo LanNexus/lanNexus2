@@ -1,6 +1,7 @@
 import type { ServerConfigField } from '@/modules/servers/servers.config';
 import type { RepoUploadJob } from '@/modules/repos/upload-jobs.service';
 import type { RepoImportJob } from '@/modules/repos/import-jobs.service';
+import type { EventTicketType } from '@/modules/events/events.validation';
 
 /**
  * All WebSocket event types broadcast to clients.
@@ -158,6 +159,10 @@ export interface SerializedEvent {
   id: string;
   name: string;
   description: string | null;
+  venue: string | null;
+  prices: string | null;
+  ticketTypes: EventTicketType[];
+  logoUrl: string | null;
   startDate: string;
   endDate: string;
   activityCount: number;

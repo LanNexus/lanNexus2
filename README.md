@@ -28,10 +28,9 @@ bun install
 bun run dev
 ```
 
-The server listens on `http://localhost` (port 80) by default. Set `PORT` to
-use another port if 80 is occupied or your OS requires extra privileges to
-bind it. On first start the server creates `server/data/lannexus2.db` and
-applies migrations automatically.
+The development server listens on `http://localhost:3000` by default. Set
+`PORT` in `server/.env` to use another API port. On first start the server
+creates `server/data/lannexus2.db` and applies migrations automatically.
 
 **2. Web client** (`client/`)
 
@@ -42,8 +41,8 @@ npm run dev
 ```
 
 Vite serves the app at `http://localhost:5173` and proxies `/api`, `/uploads`,
-and `/ws` to API port 80 by default. If you set a different API port, set the
-same `PORT` in the environment that starts Vite.
+and `/ws` to API port 3000 by default. Vite reads the same `PORT` setting for
+its proxy target; its own port stays 5173. Restart both services after changing `PORT`.
 
 Signed-in web clients automatically connect to `/ws` for live game creation,
 updates, and deletion. Game lists retain their filters and pagination, and loaded
@@ -295,7 +294,7 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | `80` | API port |
+| `PORT` | `3000` in source runs; `80` in the standalone build | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
 | `SERVER_NAME` | `LAN Nexus Server` | Name shown in native client discovery |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enable the native client UDP discovery responder |
@@ -325,7 +324,8 @@ database migrations, and default branding embedded. Run `.\dist\lanNexus2.exe`
 on Windows or `./dist/lanNexus2` on macOS/Linux. On startup, the server unpacks
 its bundled assets into a temporary directory. The optional `.env`, default
 SQLite database, and uploads live beside the executable. The app is available
-from the API port (default `http://localhost`, port 80).
+from the API port (default `http://localhost`, port 80). To change it, set
+`PORT` in the `.env` beside the executable and restart.
 
 Install the client and server dependencies with `bun install --frozen-lockfile`
 in `client/` and `server/` before building.

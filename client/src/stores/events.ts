@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import * as eventsApi from '../api/events';
-import type { Event, EventMember, EventUser, ListEventsParams, PaginatedEvents } from '../api/events';
+import type { CreateEventPayload, Event, EventMember, EventUser, ListEventsParams, PaginatedEvents, UpdateEventPayload } from '../api/events';
 import { wsService } from '../services/websocket';
 
 export const useEventsStore = defineStore('events', () => {
@@ -70,18 +70,12 @@ export const useEventsStore = defineStore('events', () => {
     }
   }
 
-  async function createEvent(payload: {
-    name: string;
-    description?: string | null;
-    startDate: string;
-    endDate: string;
-  }) {
-    const event = await eventsApi.createEvent(payload);
-    return event;
+  async function createEvent(payload: CreateEventPayload, logo?: File) {
+    return eventsApi.createEvent(payload, logo);
   }
 
-  async function updateEvent(id: string, payload: Partial<Event>) {
-    const updated = await eventsApi.updateEvent(id, payload);
+  async function updateEvent(id: string, payload: UpdateEventPayload, logo?: File) {
+    const updated = await eventsApi.updateEvent(id, payload, logo);
     const idx = events.value.findIndex((e) => e.id === id);
     if (idx !== -1) events.value[idx] = updated;
     if (current.value?.id === id) current.value = updated;

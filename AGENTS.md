@@ -1450,10 +1450,11 @@ Standard Vue Router with lazy-loaded routes:
 ### Dev proxy
 
 Vite proxy in `vite.config.ts`:
-- `/api` and `/uploads` → `http://localhost`
-- `/ws` → `ws://localhost`
+- `/api` and `/uploads` → `http://localhost:3000`
+- `/ws` → `ws://localhost:3000`
 
-Set `PORT` in Vite's process environment when the API listens on a custom port.
+For source development, Vite reads the API `PORT` from `server/.env`, falling
+back to the repository-root `.env`. An exported `PORT` takes precedence.
 
 `server.allowedHosts: ['.local']` lets the Vite dev server accept the mDNS `<name>.local` Host header.
 
@@ -1465,8 +1466,8 @@ The project runs as plain processes — no containers.
 
 | Service | Directory | Port | Description |
 |---|---|---|---|
-| `app` | `server/` | 80 | Express API — restarts on changes via `bun --watch run src/server.ts`, auto-migrates on start |
-| `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to port 80 by default |
+| `app` | `server/` | 3000 | Express API — restarts on changes via `bun --watch run src/server.ts`, auto-migrates on start |
+| `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to port 3000 by default |
 | `repo` | `repo/` | 4000 | Standalone game and game-server repo service (Bun + Hono + SQLite) — JSON API only |
 | `agent` | `agent/` | 3001 | Host agent (Bun) — authenticated lifecycle/logging over `/ws/agent`; HTTP health only |
 
@@ -1474,7 +1475,7 @@ The project runs as plain processes — no containers.
 
 - Each service runs directly on the host with its own package manager: `bun` for `server/`, `repo/`, and `agent/`, `npm` for `client/`.
 - The API opens `server/data/lannexus2.db` (SQLite) and applies pending migrations on startup.
-- The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to API port 80 by default.
+- The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to API port 3000 by default.
 - The repo service serves its JSON API under `/games` and `/servers`. It has no HTML interface; game and game-server export archives are uploaded, listed, downloaded, renamed, and deleted through the API. Write endpoints can require a bearer token (`REPO_AUTH_TOKEN`); reads stay public.
 
 ### Environment variables
@@ -1483,7 +1484,7 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | 80 | API port |
+| `PORT` | 3000 in source runs; 80 in the standalone build | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
 | `MDNS_ENABLED` | `true` | Enable the built-in mDNS/DNS-SD responder |
 | `MDNS_HOSTNAME` | `lannexus` | Single DNS label advertised as `<hostname>.<domain>` |

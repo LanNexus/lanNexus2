@@ -1,17 +1,23 @@
 import type { Request, Response } from 'express';
 import multer from 'multer';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { serverIdentity } from '@/db/schema';
 import { BadRequestError } from '@/shared/errors';
-import { Resvg } from '@resvg/resvg-js';
+import { rasterizeSvgLogo } from '@/shared/utils/svg-logo';
 import { z } from 'zod';
 import { env } from '@/config';
 
 const LOGO_KEY = 'branding.logo';
 const NAME_KEY = 'branding.name';
+const SLOGAN_KEY = 'branding.slogan';
+const DESCRIPTION_KEY = 'branding.description';
 export const brandingSchema = z.object({
-  signInName: z.string().trim().max(255).nullable(),
+  signInName: z.string().trim().max(255).nullish(),
+  slogan: z.string().trim().max(120).nullish(),
+  description: z.string().trim().max(2000).nullish(),
+}).refine((input) => Object.values(input).some((value) => value !== undefined), {
+  message: 'Provide at least one branding field.',
 });
 export type BrandingInput = z.infer<typeof brandingSchema>;
 export const uploadBrandingLogo = multer({
@@ -19,26 +25,51 @@ export const uploadBrandingLogo = multer({
   limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0 },
 }).single('logo');
 
-export function getBranding() {
+export function getBrandingLogo() {
   const logo = db.select().from(serverIdentity).where(eq(serverIdentity.key, LOGO_KEY)).get();
-  const name = db.select().from(serverIdentity).where(eq(serverIdentity.key, NAME_KEY)).get();
-  return { logoUrl: logo?.value ?? null, signInName: name?.value ?? null };
+  return { logoUrl: logo?.value ?? null };
+}
+
+export function getBrandingText() {
+  const rows = db.select().from(serverIdentity)
+    .where(inArray(serverIdentity.key, [SLOGAN_KEY, DESCRIPTION_KEY])).all();
+  return {
+    slogan: rows.find((row) => row.key === SLOGAN_KEY)?.value ?? null,
+    description: rows.find((row) => row.key === DESCRIPTION_KEY)?.value ?? null,
+  };
+}
+
+function getSignInName() {
+  return db.select().from(serverIdentity).where(eq(serverIdentity.key, NAME_KEY)).get()?.value ?? null;
+}
+
+export function getBranding() {
+  return { ...getBrandingLogo(), signInName: getSignInName(), ...getBrandingText() };
 }
 
 export function getSignInBranding() {
-  const branding = getBranding();
-  return { serverName: branding.signInName ?? env.SERVER_NAME, logoUrl: branding.logoUrl };
+  return { serverName: getSignInName() ?? env.SERVER_NAME, ...getBrandingLogo() };
 }
 
 export async function saveBranding(req: Request) {
   const input = req.body as BrandingInput;
-  if (input.signInName) {
-    db.insert(serverIdentity).values({ key: NAME_KEY, value: input.signInName })
-      .onConflictDoUpdate({ target: serverIdentity.key, set: { value: input.signInName } }).run();
-  } else {
-    db.delete(serverIdentity).where(eq(serverIdentity.key, NAME_KEY)).run();
-  }
-  return getBranding();
+  const values = {
+    [NAME_KEY]: input.signInName,
+    [SLOGAN_KEY]: input.slogan,
+    [DESCRIPTION_KEY]: input.description,
+  };
+  return db.transaction((tx) => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) continue;
+      if (value) {
+        tx.insert(serverIdentity).values({ key, value })
+          .onConflictDoUpdate({ target: serverIdentity.key, set: { value } }).run();
+      } else {
+        tx.delete(serverIdentity).where(eq(serverIdentity.key, key)).run();
+      }
+    }
+    return getBranding();
+  });
 }
 
 function imageMime(bytes: Buffer): string {
@@ -51,31 +82,9 @@ function imageMime(bytes: Buffer): string {
 
 export async function saveBrandingLogo(req: Request, res: Response) {
   if (!req.file) throw new BadRequestError('Choose a logo image to upload.');
-  let bytes = req.file.buffer;
-  let mime: string;
-  const svg = bytes.toString('utf8');
-  if (/<svg(?:\s|>)/i.test(svg)) {
-    let renderer: Resvg;
-    try {
-      renderer = new Resvg(bytes);
-    } catch {
-      throw new BadRequestError('Invalid SVG logo. Upload a valid SVG document.');
-    }
-    if (renderer.width > 2048 || renderer.height > 2048) {
-      throw new BadRequestError('SVG logo dimensions must not exceed 2048 by 2048 pixels.');
-    }
-    if (renderer.imagesToResolve().length > 0) {
-      throw new BadRequestError('SVG logos must not reference external images. Embed images in the SVG instead.');
-    }
-    try {
-      bytes = renderer.render().asPng();
-    } catch {
-      throw new BadRequestError('Unable to render SVG logo. Upload a simpler SVG or a PNG image.');
-    }
-    mime = 'image/png';
-  } else {
-    mime = imageMime(bytes);
-  }
+  const png = rasterizeSvgLogo(req.file.buffer);
+  const bytes = png ?? req.file.buffer;
+  const mime = png ? 'image/png' : imageMime(bytes);
   const value = `data:${mime};base64,${bytes.toString('base64')}`;
   db.insert(serverIdentity).values({ key: LOGO_KEY, value })
     .onConflictDoUpdate({ target: serverIdentity.key, set: { value } }).run();

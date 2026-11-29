@@ -155,9 +155,30 @@ onMounted(async () => {
       <!-- Event info -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
+          <img v-if="current.logoUrl" :src="current.logoUrl" alt="" class="mb-3 h-28 w-full object-contain object-left" />
           <div v-if="current.description" class="text-sm opacity-70 mb-3">
             {{ current.description }}
           </div>
+          <dl v-if="current.venue || current.ticketTypes?.length || current.prices" class="mb-3 grid gap-4 sm:grid-cols-2">
+            <div v-if="current.venue">
+              <dt class="text-sm font-semibold">Venue</dt>
+              <dd class="whitespace-pre-wrap break-words">{{ current.venue }}</dd>
+            </div>
+            <div v-if="current.ticketTypes?.length || current.prices">
+              <dt class="text-sm font-semibold">Tickets</dt>
+              <dd v-if="current.ticketTypes?.length">
+                <ul class="space-y-2">
+                  <li v-for="(ticket, index) in current.ticketTypes" :key="index" class="break-words">
+                    <span class="font-medium">{{ ticket.name }}</span>
+                    <span v-if="ticket.pricing === 'fixed'" class="block text-sm opacity-80">{{ ticket.price }}</span>
+                    <span v-else-if="ticket.price" class="block text-sm opacity-80">Pay what you want · Suggested: {{ ticket.price }}</span>
+                    <span v-else class="block text-sm opacity-80">Free · Pay what you want</span>
+                  </li>
+                </ul>
+              </dd>
+              <dd v-else class="whitespace-pre-wrap break-words">{{ current.prices }}</dd>
+            </div>
+          </dl>
           <div class="stats shadow">
             <div class="stat">
               <div class="stat-title">Starts</div>

@@ -1,11 +1,7 @@
 import { createAsyncRouter } from '../../shared/utils/async-handler';
-import { getBranding } from './branding';
+import { getBrandingLogo, getBrandingText } from './branding';
 
 export const brandingRouter = createAsyncRouter();
 
-// Public: the navbar shows the server branding logo (when set) next to the
-// product logo. Only the logo URL is exposed; the sign-in name stays admin-only.
-brandingRouter.get('/', async () => {
-  const { logoUrl } = getBranding();
-  return { logoUrl };
-});
+brandingRouter.get('/', async () => getBrandingLogo());
+brandingRouter.get('/text', async () => getBrandingText());

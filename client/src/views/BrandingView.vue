@@ -10,9 +10,12 @@ const auth = useAuthStore();
 const router = useRouter();
 const logoUrl = ref<string | null>(null);
 const signInName = ref('');
+const slogan = ref('');
+const description = ref('');
 const file = ref<File | null>(null);
 const input = ref<HTMLInputElement | null>(null);
 const loading = ref(true);
+const brandingLoaded = ref(false);
 const saving = ref(false);
 const error = ref('');
 const message = ref('');
@@ -32,6 +35,9 @@ onMounted(async () => {
     const branding = await getBranding();
     logoUrl.value = branding.logoUrl;
     signInName.value = branding.signInName ?? '';
+    slogan.value = branding.slogan ?? '';
+    description.value = branding.description ?? '';
+    brandingLoaded.value = true;
   } catch (err) {
     showError(err);
   } finally {
@@ -39,14 +45,21 @@ onMounted(async () => {
   }
 });
 
-async function saveName() {
+async function saveDetails() {
+  if (!brandingLoaded.value) return;
   saving.value = true;
   error.value = '';
   message.value = '';
   try {
-    const branding = await updateBranding(signInName.value);
+    const branding = await updateBranding({
+      signInName: signInName.value,
+      slogan: slogan.value,
+      description: description.value,
+    });
     signInName.value = branding.signInName ?? '';
-    message.value = 'Server name saved. Discovery and new sign-in pages will use this name.';
+    slogan.value = branding.slogan ?? '';
+    description.value = branding.description ?? '';
+    message.value = 'Branding details saved.';
   } catch (err) {
     showError(err);
   } finally {
@@ -102,25 +115,32 @@ async function remove() {
   <PageLayout title="Server Branding" :loading="loading">
     <div class="card bg-base-100 shadow-md max-w-xl">
       <div class="card-body">
-        <h2 class="card-title">Desktop sign-in logo</h2>
-        <p class="text-sm opacity-70">
-          Your logo replaces the server name on the right of the desktop sign-in header.
-          Without a logo, the server name is shown.
-        </p>
+        <h2 class="card-title">Branding details</h2>
         <div v-if="error" role="alert" class="alert alert-error">{{ error }}</div>
         <div v-if="message" role="status" class="alert alert-success">{{ message }}</div>
-        <form class="flex flex-col gap-3 my-3" @submit.prevent="saveName">
+        <form class="flex flex-col gap-3 my-3" @submit.prevent="saveDetails">
           <label for="branding-name" class="font-medium">Server name</label>
           <input id="branding-name" v-model="signInName" type="text" maxlength="255"
-            class="input input-bordered w-full" :disabled="saving" aria-describedby="name-help" />
+            class="input input-bordered w-full" :disabled="saving || !brandingLoaded" aria-describedby="name-help" />
           <p id="name-help" class="text-sm opacity-70">
             Shown in UDP discovery, desktop connections, and Discord sign-in pages.
             Leave blank to use the configured SERVER_NAME.
           </p>
+          <label for="branding-slogan" class="font-medium">Slogan</label>
+          <input id="branding-slogan" v-model="slogan" type="text" maxlength="120"
+            class="input input-bordered w-full" :disabled="saving || !brandingLoaded" aria-describedby="branding-text-help" />
+          <label for="branding-description" class="font-medium">Description</label>
+          <textarea id="branding-description" v-model="description" rows="4" maxlength="2000"
+            class="textarea textarea-bordered w-full" :disabled="saving || !brandingLoaded" aria-describedby="branding-text-help"></textarea>
+          <p id="branding-text-help" class="text-sm opacity-70">
+            Shown on your homepage and on Cloud after the next catalog push. Leave blank to use the default copy.
+          </p>
           <div class="card-actions justify-end">
-            <button type="submit" class="btn btn-primary" :disabled="saving">Save name</button>
+            <button type="submit" class="btn btn-primary" :disabled="saving || !brandingLoaded">Save details</button>
           </div>
         </form>
+        <h2 class="card-title">Server logo</h2>
+        <p class="text-sm opacity-70">The logo replaces the server name in the desktop sign-in header.</p>
         <div v-if="logoUrl" class="rounded-box bg-base-200 p-6 flex justify-center my-3">
           <img :src="logoUrl" alt="Current server logo" class="max-h-24 max-w-full object-contain" />
         </div>

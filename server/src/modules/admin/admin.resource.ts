@@ -6,6 +6,7 @@ export type AdminUserSerializable = {
   displayName: string | null;
   avatarOptions?: unknown;
   role: string;
+  cloudLinked?: boolean;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -18,6 +19,7 @@ export class AdminUserResource extends Resource<AdminUserSerializable> {
       displayName: this.data.displayName,
       avatarOptions: this.data.avatarOptions,
       role: this.data.role,
+      ...(this.data.cloudLinked ? { cloudLinked: true } : {}),
       createdAt: this.data.createdAt,
       updatedAt: this.data.updatedAt,
     };

@@ -9,6 +9,7 @@ export interface AdminUser {
   role: string;
   createdAt: string;
   updatedAt: string;
+  cloudLinked?: boolean;
 }
 
 export interface PaginatedUsers {
@@ -56,13 +57,18 @@ export async function deleteUser(id: number) {
   await api.delete(`/admin/users/${id}`);
 }
 
-export interface ServerBranding {
+export interface BrandingText {
+  slogan: string | null;
+  description: string | null;
+}
+
+export interface ServerBranding extends BrandingText {
   logoUrl: string | null;
   signInName: string | null;
 }
 
-export async function updateBranding(signInName: string) {
-  const { data } = await api.patch<ServerBranding>('/admin/branding', { signInName });
+export async function updateBranding(settings: Partial<Omit<ServerBranding, 'logoUrl'>>) {
+  const { data } = await api.patch<ServerBranding>('/admin/branding', settings);
   return data;
 }
 
@@ -73,6 +79,11 @@ export async function getBranding() {
 
 export async function getBrandingLogo() {
   const { data } = await api.get<{ logoUrl: string | null }>('/branding');
+  return data;
+}
+
+export async function getBrandingText() {
+  const { data } = await api.get<BrandingText>('/branding/text');
   return data;
 }
 
@@ -114,5 +125,29 @@ export async function getIntegrationSettings() {
 
 export async function updateIntegrationSettings(settings: UpdateIntegrationSettings) {
   const { data } = await api.patch<IntegrationSettings>('/admin/integrations', settings);
+  return data;
+}
+
+export interface CloudSettings {
+  url: string | null;
+  hasToken: boolean;
+  configured: boolean;
+  signIn: { enabled: boolean; cachedAccounts: number; lastSyncAt: string | null };
+}
+
+export type CloudCounts = Record<'games' | 'servers' | 'events' | 'activities', number>;
+
+export async function getCloudSettings() {
+  const { data } = await api.get<CloudSettings>('/admin/cloud');
+  return data;
+}
+
+export async function saveCloudSettings(settings: { url: string | null; token?: string | null }) {
+  const { data } = await api.put<CloudSettings>('/admin/cloud', settings);
+  return data;
+}
+
+export async function pushCloudCatalog() {
+  const { data } = await api.post<{ counts: CloudCounts; unavailableArtwork?: number }>('/admin/cloud/push', {});
   return data;
 }

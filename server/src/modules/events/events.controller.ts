@@ -7,6 +7,7 @@ import { NotFoundError, BadRequestError } from '../../shared/errors';
 import { EventResource } from './events.resource';
 import { parsePagination } from '../../shared/utils/pagination';
 import { broadcast } from '../../ws';
+import { removeEventLogo, saveEventLogo } from '@/modules/events/events.logo';
 import type {
   CreateEventInput,
   UpdateEventInput,
@@ -72,18 +73,26 @@ export async function getEvent(req: Request) {
 
 export async function createEvent(req: Request) {
   const input = req.body as CreateEventInput;
-  const id = crypto.randomUUID();
+  const logoUrl = req.file ? await saveEventLogo(req.file) : null;
+  let row;
+  try {
+    row = db.insert(events).values({
+      id: crypto.randomUUID(),
+      name: input.name,
+      description: req.file && input.description === '' ? null : input.description ?? null,
+      venue: input.venue ?? null,
+      prices: input.ticketTypes === undefined ? input.prices ?? null : null,
+      ticketTypes: input.ticketTypes,
+      logoUrl,
+      startDate: new Date(input.startDate),
+      endDate: new Date(input.endDate),
+    }).returning().get()!;
+  } catch (error) {
+    await removeEventLogo(logoUrl);
+    throw error;
+  }
 
-  await db.insert(events).values({
-    id,
-    name: input.name,
-    description: input.description ?? null,
-    startDate: new Date(input.startDate),
-    endDate: new Date(input.endDate),
-  });
-
-  const [row] = await db.select().from(events).where(eq(events.id, id)).limit(1);
-  const resource = EventResource.make({ ...row!, activityCount: 0 });
+  const resource = EventResource.make({ ...row, activityCount: 0 });
   broadcast({ type: 'event:created', payload: resource as never });
   return resource;
 }
@@ -92,41 +101,52 @@ export async function updateEvent(req: Request) {
   const input = req.body as UpdateEventInput;
 
   const id = String(req.params.id);
-  const [existing] = await db.select().from(events).where(eq(events.id, id)).limit(1);
-  if (!existing) throw new NotFoundError('Event not found');
+  const where = eq(events.id, id);
+  const uploadedLogo = req.file ? await saveEventLogo(req.file) : null;
+  const { startDate, endDate, description, name } = input;
+  const changes = {
+    name,
+    logoUrl: uploadedLogo ?? input.logoUrl,
+    description: req.file && description === '' ? null : description,
+    venue: input.venue,
+    prices: input.ticketTypes === undefined ? input.prices : null,
+    ticketTypes: input.ticketTypes,
+    startDate: startDate === undefined ? undefined : new Date(startDate),
+    endDate: endDate === undefined ? undefined : new Date(endDate),
+  };
 
-  if (input.startDate || input.endDate) {
-    const effectiveStart = input.startDate ? new Date(input.startDate) : existing.startDate;
-    const effectiveEnd = input.endDate ? new Date(input.endDate) : existing.endDate;
-    if (effectiveEnd < effectiveStart) {
-      throw new BadRequestError('End date must be on or after start date');
-    }
+  let result;
+  try {
+    result = db.transaction((tx) => {
+      const existing = tx.select().from(events).where(where).get();
+      if (!existing) throw new NotFoundError('Event not found');
+      if ((changes.endDate ?? existing.endDate) < (changes.startDate ?? existing.startDate)) {
+        throw new BadRequestError('End date must be on or after start date');
+      }
+      const row = tx.update(events).set(changes).where(where).returning().get()!;
+      const count = tx.select({ count: sql<number>`count(*)` })
+        .from(activities).where(eq(activities.eventId, id)).get();
+      return {
+        resource: EventResource.make({ ...row, activityCount: Number(count?.count ?? 0) }),
+        obsoleteLogo: existing.logoUrl !== row.logoUrl ? existing.logoUrl : null,
+      };
+    }, { behavior: 'immediate' });
+  } catch (error) {
+    await removeEventLogo(uploadedLogo);
+    throw error;
   }
 
-  const updateValues: Record<string, unknown> = { ...input };
-  if (input.startDate) updateValues.startDate = new Date(input.startDate);
-  if (input.endDate) updateValues.endDate = new Date(input.endDate);
-
-  await db.update(events).set(updateValues).where(eq(events.id, id));
-
-  const [row] = await db.select().from(events).where(eq(events.id, id)).limit(1);
-  const [activityCountResult] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(activities)
-    .where(eq(activities.eventId, id));
-
-  const resource = EventResource.make({ ...row!, activityCount: Number(activityCountResult?.count ?? 0) });
-  broadcast({ type: 'event:updated', payload: resource as never });
-  return resource;
+  broadcast({ type: 'event:updated', payload: result.resource as never });
+  await removeEventLogo(result.obsoleteLogo);
+  return result.resource;
 }
 
 export async function deleteEvent(req: Request) {
   const id = String(req.params.id);
-  const [existing] = await db.select().from(events).where(eq(events.id, id)).limit(1);
-  if (!existing) throw new NotFoundError('Event not found');
-
-  await db.delete(events).where(eq(events.id, id));
+  const deleted = db.delete(events).where(eq(events.id, id)).returning({ logoUrl: events.logoUrl }).get();
+  if (!deleted) throw new NotFoundError('Event not found');
   broadcast({ type: 'event:deleted', payload: { id } });
+  await removeEventLogo(deleted.logoUrl);
 }
 
 /** Get all activities for an event */

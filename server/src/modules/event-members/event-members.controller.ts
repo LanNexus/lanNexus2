@@ -7,6 +7,7 @@ import { NotFoundError, ConflictError } from '../../shared/errors';
 import { isUniqueConstraintError } from '../../db/errors';
 import { EventMemberResource } from './event-members.resource';
 import type { AddMemberInput } from './event-members.validation';
+import { eventPricing } from '@/modules/events/events.pricing';
 
 export async function listMembers(req: Request) {
   const eventId = String(req.params.eventId);
@@ -118,6 +119,10 @@ export async function listMyEvents(req: Request) {
       id: events.id,
       name: events.name,
       description: events.description,
+      venue: events.venue,
+      prices: events.prices,
+      ticketTypes: events.ticketTypes,
+      logoUrl: events.logoUrl,
       startDate: events.startDate,
       endDate: events.endDate,
       createdAt: events.createdAt,
@@ -128,7 +133,7 @@ export async function listMyEvents(req: Request) {
     .where(eq(eventMembers.userId, userId))
     .orderBy(desc(events.startDate));
 
-  return rows;
+  return rows.map(row => ({ ...row, ...eventPricing(row.prices, row.ticketTypes) }));
 }
 
 export async function searchUsers(req: Request) {

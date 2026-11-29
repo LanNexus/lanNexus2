@@ -1,4 +1,7 @@
 import { Resource } from '../../shared/resources/resource';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
+import { ROLES } from '@/shared/permissions';
+import { effectiveIdentityValue, identityForUser } from '@/modules/cloud/cloud-identity.service';
 
 /** Fields we're willing to expose for a user in API responses. */
 export type UserSerializable = {
@@ -30,4 +33,13 @@ export class UserResource extends Resource<UserSerializable> {
 
     return result;
   }
+}
+
+export function serializeAuthUser(user: UserSerializable) {
+  const identity = identityForUser(user.id);
+  const resource = UserResource.make(identity ? { ...user, email: effectiveIdentityValue(identity, 'email') || null } : user);
+  if (user.role === ROLES.ADMIN) {
+    resource.integrationSetupRequired = !getIntegrationSettings().setupCompleted;
+  }
+  return resource;
 }

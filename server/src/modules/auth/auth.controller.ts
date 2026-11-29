@@ -6,21 +6,15 @@ import { eq, ne, and } from 'drizzle-orm';
 import { ConflictError, UnauthorizedError, BadRequestError, ForbiddenError } from '../../shared/errors';
 import { isUniqueConstraintError } from '../../db/errors';
 import { hashPassword, verifyPassword } from '../../auth/crypto';
-import { createSession, createSessionCookie, clearSessionCookie, invalidateSession } from '../../auth/session';
-import { UserResource, type UserSerializable } from './auth.resource';
+import { createSession, createSessionSync, createSessionCookie, clearSessionCookie, invalidateSession } from '../../auth/session';
+import { serializeAuthUser } from './auth.resource';
 import type { RegisterInput, LoginInput, UpdateProfileInput, UpdatePasswordInput } from './auth.validation';
-import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
-import { ROLES } from '@/shared/permissions';
-
-function serializeAuthUser(user: UserSerializable) {
-  const resource = UserResource.make(user);
-  if (user.role === ROLES.ADMIN) {
-    resource.integrationSetupRequired = !getIntegrationSettings().setupCompleted;
-  }
-  return resource;
-}
+import { identityForUser, queueIdentityEdits, requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
+import { updateCloudPassword } from '@/modules/cloud/cloud-identity.controller';
+import { profileSchema } from '@lannexus/cloud-identity';
 
 export async function register(req: Request, res: Response) {
+  requireLocalRegistration();
   const input = req.body as RegisterInput;
 
   const existing = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
@@ -68,6 +62,7 @@ export async function login(req: Request, res: Response) {
     throw new UnauthorizedError('Invalid email or password');
   }
 
+  if (identityForUser(user.id)) throw new UnauthorizedError('Use your Cloud username to sign in to this account');
   if (!user.passwordHash) {
     throw new UnauthorizedError('This account uses Discord login — please log in with Discord');
   }
@@ -77,7 +72,11 @@ export async function login(req: Request, res: Response) {
     throw new UnauthorizedError('Invalid email or password');
   }
 
-  const { token } = await createSession(user.id);
+  const { token } = db.transaction(tx => {
+    const latest = tx.select({ hash: users.passwordHash }).from(users).where(eq(users.id, user.id)).get();
+    if (latest?.hash !== user.passwordHash || identityForUser(user.id)) throw new UnauthorizedError('Invalid email or password');
+    return createSessionSync(user.id);
+  }, { behavior: 'immediate' });
 
   res.setHeader('Set-Cookie', createSessionCookie(token));
   return serializeAuthUser(user);
@@ -101,6 +100,20 @@ export async function updateProfile(req: Request) {
     throw new ForbiddenError('Basic players cannot claim an email; sign in with Discord to link an account');
   }
   const userId = req.user!.id;
+  if (identityForUser(userId)) {
+    if (!req.is('application/json')) throw new BadRequestError('Expected application/json');
+    const shared = profileSchema.safeParse({
+      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+      ...(input.avatarOptions !== undefined ? { avatar: input.avatarOptions === null ? '' : JSON.stringify(input.avatarOptions) } : {}),
+      ...(input.themeMode !== undefined ? { themeMode: input.themeMode } : {}),
+    });
+    if (!shared.success) throw new BadRequestError('Invalid shared Cloud profile');
+    queueIdentityEdits(userId, shared.data, req.sessionId!);
+    const user = db.select().from(users).where(eq(users.id, userId)).get();
+    if (!user) throw new BadRequestError('User not found');
+    return serializeAuthUser(user);
+  }
 
   // Check email uniqueness if changing email
   if (input.email && input.email !== req.user!.email) {
@@ -120,7 +133,10 @@ export async function updateProfile(req: Request) {
   if (input.avatarOptions !== undefined) updates.avatarOptions = input.avatarOptions;
   if (input.themeMode !== undefined) updates.themeMode = input.themeMode;
 
-  await db.update(users).set(updates).where(eq(users.id, userId));
+  db.transaction(tx => {
+    if (identityForUser(userId)) throw new ConflictError('Account was linked while saving; try again');
+    tx.update(users).set(updates).where(eq(users.id, userId)).run();
+  }, { behavior: 'immediate' });
 
   // Fetch updated user to return
   const [updated] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
@@ -137,6 +153,11 @@ export async function updatePassword(req: Request, res: Response) {
   }
   const input = req.body as UpdatePasswordInput;
   const userId = req.user!.id;
+  if (identityForUser(userId)) {
+    if (!req.is('application/json')) throw new BadRequestError('Expected application/json');
+    res.setHeader('Cache-Control', 'no-store');
+    return updateCloudPassword(req, res, input.currentPassword, input.newPassword);
+  }
 
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) {
@@ -152,7 +173,11 @@ export async function updatePassword(req: Request, res: Response) {
   }
 
   const newHash = await hashPassword(input.newPassword);
-  await db.update(users).set({ passwordHash: newHash }).where(eq(users.id, userId));
+  db.transaction(tx => {
+    const latest = tx.select({ hash: users.passwordHash }).from(users).where(eq(users.id, userId)).get();
+    if (!latest || latest.hash !== user.passwordHash || identityForUser(userId)) throw new ConflictError('Password changed while saving');
+    tx.update(users).set({ passwordHash: newHash }).where(eq(users.id, userId)).run();
+  }, { behavior: 'immediate' });
 
   res.status(204);
 }

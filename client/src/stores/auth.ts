@@ -5,17 +5,65 @@ import type { AuthUser } from '../api/auth';
 import { useThemeStore } from './theme';
 
 export const useAuthStore = defineStore('auth', () => {
+  const skipCloudSignInKey = 'lannexus-signed-out';
+  const pendingCloudShareKey = 'lannexus-cloud-share';
   const user = ref<AuthUser | null>(null);
   const loading = ref(false);
   /** True once the session has been resolved, so guards can tell "not loaded yet" from "logged out". */
   const loaded = ref(false);
   let loadRequest: Promise<void> | null = null;
   const discordEnabled = ref(false);
+  const cloudEnabled = ref(false);
+  const cloudSignupUrl = ref<string>();
+  const cloudSignInUrl = ref<string>();
+  const cloudShareUrl = ref<string>();
+  const cloudAutoSignInAllowed = ref(sessionStorage.getItem(skipCloudSignInKey) !== '1');
 
   async function loadConfig() {
-    discordEnabled.value = false;
     const config = await authApi.getAuthConfig();
     discordEnabled.value = config.mode === 'discord';
+    cloudEnabled.value = config.cloudEnabled === true;
+    cloudSignupUrl.value = config.cloudSignupUrl;
+    cloudSignInUrl.value = config.cloudSignInUrl;
+    cloudShareUrl.value = config.cloudShareUrl;
+  }
+
+  function allowCloudAutoSignIn() {
+    sessionStorage.removeItem(skipCloudSignInKey);
+    cloudAutoSignInAllowed.value = true;
+  }
+
+  function tryCloudAutoSignIn() {
+    if (user.value || !cloudAutoSignInAllowed.value || !cloudSignInUrl.value) return false;
+    const target = new URL(cloudSignInUrl.value);
+    if (target.origin !== window.location.origin) return false;
+    target.searchParams.set('silent', '1');
+    target.searchParams.set('landing', 'home');
+    window.location.replace(target.href);
+    return true;
+  }
+
+  function goToCloudSignIn() {
+    if (!cloudSignInUrl.value) return false;
+    window.location.replace(cloudSignInUrl.value);
+    return true;
+  }
+
+  async function shareCloudSession() {
+    if (sessionStorage.getItem(pendingCloudShareKey) !== '1') return false;
+    if (!user.value) {
+      sessionStorage.removeItem(pendingCloudShareKey);
+      return false;
+    }
+    try {
+      await loadConfig();
+    } catch {
+      return false;
+    }
+    if (!cloudShareUrl.value || new URL(cloudShareUrl.value).origin !== window.location.origin) return false;
+    sessionStorage.removeItem(pendingCloudShareKey);
+    window.location.replace(cloudShareUrl.value);
+    return true;
   }
 
   function loadUser(): Promise<void> {
@@ -25,6 +73,7 @@ export const useAuthStore = defineStore('auth', () => {
     loadRequest = (async () => {
       try {
         user.value = await authApi.me();
+        allowCloudAutoSignIn();
         useThemeStore().initFromUser(user.value?.themeMode);
       } catch {
         user.value = null;
@@ -39,6 +88,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(email: string, password: string) {
     user.value = await authApi.login(email, password);
+    sessionStorage.removeItem(pendingCloudShareKey);
+    allowCloudAutoSignIn();
+  }
+
+  async function loginWithCloud(username: string, password: string) {
+    user.value = await authApi.cloudLogin(username, password);
+    allowCloudAutoSignIn();
+    sessionStorage.setItem(pendingCloudShareKey, '1');
   }
 
   async function register(
@@ -48,10 +105,15 @@ export const useAuthStore = defineStore('auth', () => {
     avatarOptions?: Record<string, unknown>,
   ) {
     user.value = await authApi.register(email, password, displayName, avatarOptions);
+    sessionStorage.removeItem(pendingCloudShareKey);
+    allowCloudAutoSignIn();
   }
 
   async function logout() {
     await authApi.logout();
+    sessionStorage.setItem(skipCloudSignInKey, '1');
+    sessionStorage.removeItem(pendingCloudShareKey);
+    cloudAutoSignInAllowed.value = false;
     user.value = null;
   }
 
@@ -74,5 +136,9 @@ export const useAuthStore = defineStore('auth', () => {
     discordEnabled.value = discordConfigured;
   }
 
-  return { user, loading, loaded, discordEnabled, loadConfig, loadUser, login, register, logout, updateProfile, updatePassword, applyIntegrationStatus };
+  return {
+    user, loading, loaded, discordEnabled, cloudEnabled, cloudSignupUrl, cloudSignInUrl,
+    loadConfig, loadUser, login, tryCloudAutoSignIn, goToCloudSignIn, shareCloudSession,
+    loginWithCloud, register, logout, updateProfile, updatePassword, applyIntegrationStatus,
+  };
 });

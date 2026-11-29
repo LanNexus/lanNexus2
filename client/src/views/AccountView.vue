@@ -9,7 +9,10 @@ import AvatarPicker from '../components/AvatarPicker.vue';
 import { useThemeStore } from '../stores/theme';
 import type { ThemeMode } from '../stores/theme';
 import { Icon } from '@iconify/vue';
-import { getDiscordLoginUrl, getDiscordStatus, unlinkDiscord } from '../api/auth';
+import {
+  getCloudProfile, getDiscordLoginUrl, getDiscordStatus, linkCloudProfile, saveCloudProfile,
+  unlinkDiscord, type CloudProfile,
+} from '../api/auth';
 
 const theme = useThemeStore();
 const sessionsStore = usePlaySessionsStore();
@@ -34,6 +37,78 @@ const displayName = ref('');
 const profileError = ref('');
 const profileSuccess = ref('');
 const profileSubmitting = ref(false);
+const cloudProfile = ref<CloudProfile | null>(null);
+const cloudUsername = ref('');
+const cloudDisplayName = ref('');
+const cloudEmail = ref('');
+const cloudCode = ref('');
+const cloudError = ref('');
+const cloudSubmitting = ref(false);
+const cloudReady = ref(false);
+let cloudRequest = 0;
+
+function showCloudProfile(profile: CloudProfile | null, resetDraft = false) {
+  const old = cloudProfile.value;
+  if (resetDraft || cloudUsername.value === (old?.pendingUsername ?? old?.username ?? '')) {
+    cloudUsername.value = profile?.pendingUsername ?? profile?.username ?? '';
+  }
+  if (resetDraft || cloudDisplayName.value === (old?.displayName ?? '')) {
+    cloudDisplayName.value = profile?.displayName ?? '';
+  }
+  if (resetDraft || cloudEmail.value === (old?.email ?? '')) {
+    cloudEmail.value = profile?.email ?? '';
+  }
+  cloudProfile.value = profile;
+  if (profile && user.value) {
+    user.value.displayName = profile.displayName;
+    user.value.email = profile.email || null;
+    if (JSON.stringify(user.value.avatarOptions) !== JSON.stringify(profile.avatarOptions) && profile.avatarOptions !== undefined) {
+      user.value.avatarOptions = profile.avatarOptions;
+    }
+    if (profile.themeMode && profile.themeMode !== user.value.themeMode) {
+      user.value.themeMode = profile.themeMode;
+      theme.initFromUser(profile.themeMode);
+    }
+  }
+}
+
+async function refreshCloudProfile() {
+  const request = ++cloudRequest;
+  try {
+    const profile = await getCloudProfile();
+    if (request !== cloudRequest || cloudSubmitting.value) return;
+    showCloudProfile(profile);
+    cloudReady.value = true;
+  } catch {
+    // Keep the current draft and retry on the next refresh.
+  }
+}
+
+async function submitCloudProfile() {
+  cloudSubmitting.value = true;
+  cloudError.value = '';
+  try {
+    if (!cloudProfile.value) {
+      const result = await linkCloudProfile(cloudCode.value.trim());
+      user.value = result.user;
+      cloudCode.value = '';
+      showCloudProfile(result.profile, true);
+    } else {
+      const profile = cloudProfile.value;
+      const fields = {
+        ...(cloudUsername.value !== (profile.pendingUsername ?? profile.username) ? { username: cloudUsername.value } : {}),
+        ...(cloudDisplayName.value !== profile.displayName ? { displayName: cloudDisplayName.value } : {}),
+        ...(cloudEmail.value !== profile.email ? { email: cloudEmail.value } : {}),
+      };
+      if (Object.keys(fields).length) showCloudProfile(await saveCloudProfile(fields), true);
+    }
+  } catch (err: any) {
+    cloudError.value = err?.response?.data?.message || 'Could not save Cloud account settings';
+  } finally {
+    cloudSubmitting.value = false;
+    void refreshCloudProfile();
+  }
+}
 
 // Password form
 const currentPassword = ref('');
@@ -70,6 +145,11 @@ onMounted(async () => {
     email.value = user.value.email ?? '';
     displayName.value = user.value.displayName || '';
   }
+  void refreshCloudProfile();
+  timer = setInterval(() => {
+    now.value = Date.now();
+    if (!cloudReady.value || cloudProfile.value || auth.cloudEnabled) void refreshCloudProfile();
+  }, 10000);
   await sessionsStore.fetchAllSessions({ mode: 'active' });
   try {
     await auth.loadConfig();
@@ -79,7 +159,6 @@ onMounted(async () => {
   } catch {
     discordError.value = 'Failed to load Discord settings. Please refresh to try again.';
   }
-  timer = setInterval(() => { now.value = Date.now(); }, 10000);
 });
 
 onUnmounted(() => {
@@ -108,7 +187,7 @@ async function submitProfile() {
   try {
     await auth.updateProfile({
       email: email.value,
-      displayName: displayName.value || null,
+      ...(cloudProfile.value ? {} : { displayName: displayName.value || null }),
     });
     profileSuccess.value = 'Profile updated successfully';
   } catch (err: any) {
@@ -146,7 +225,10 @@ async function submitPassword() {
       currentPassword: currentPassword.value,
       newPassword: newPassword.value,
     });
-    passwordSuccess.value = 'Password changed successfully';
+    passwordSuccess.value = cloudProfile.value
+      ? 'Password changed on this LAN. It will sync to Cloud when available.'
+      : 'Password changed successfully';
+    if (cloudProfile.value) void refreshCloudProfile();
     currentPassword.value = '';
     newPassword.value = '';
     confirmPassword.value = '';
@@ -185,7 +267,7 @@ async function submitPassword() {
       </div>
 
       <!-- Profile Section -->
-      <div class="card bg-base-100 shadow-md">
+      <div v-if="cloudReady && !cloudProfile" class="card bg-base-100 shadow-md">
         <div class="card-body">
           <h2 class="card-title">Profile</h2>
 
@@ -216,6 +298,36 @@ async function submitPassword() {
               <button type="submit" class="btn btn-primary" :disabled="profileSubmitting">
                 <span v-if="profileSubmitting" class="loading loading-spinner loading-sm"></span>
                 Save Profile
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div v-if="cloudReady && (cloudProfile || auth.cloudEnabled)" class="card bg-base-100 shadow-md">
+        <div class="card-body">
+          <h2 class="card-title">Cloud account</h2>
+          <p v-if="cloudError" class="alert alert-error text-sm">{{ cloudError }}</p>
+          <p v-if="cloudProfile?.conflicts.length" class="alert alert-warning text-sm">
+            Cloud did not accept the offline change to {{ cloudProfile.conflicts.join(', ') }}. The Cloud values are active.
+          </p>
+          <p v-if="cloudProfile?.pendingUsername" role="status" class="text-sm">
+            Still sign in as {{ cloudProfile.username }} until Cloud confirms {{ cloudProfile.pendingUsername }}.
+          </p>
+          <p v-else-if="cloudProfile?.pending" role="status" class="text-sm">Changes are waiting to sync to Cloud.</p>
+          <form class="flex flex-col gap-3" @submit.prevent="submitCloudProfile">
+            <template v-if="cloudProfile">
+              <FormField v-model="cloudUsername" label="Username" id="cloud-username" autocomplete="username" required />
+              <FormField v-model="cloudDisplayName" label="Display name" id="cloud-display-name" autocomplete="name" required />
+              <FormField v-model="cloudEmail" label="Email" id="cloud-email" type="email" autocomplete="email" />
+            </template>
+            <template v-else>
+              <p class="text-sm">Generate a link code on Cloud while online. Link before signing in here with your Cloud username to keep this LAN account and its history.</p>
+              <FormField v-model="cloudCode" label="Cloud link code" id="cloud-code" type="password" autocomplete="off" required />
+            </template>
+            <div class="card-actions justify-end">
+              <button class="btn btn-primary" type="submit" :disabled="cloudSubmitting">
+                {{ cloudProfile ? 'Save shared profile' : 'Link Cloud account' }}
               </button>
             </div>
           </form>
@@ -301,7 +413,8 @@ async function submitPassword() {
                type="password"
                autocomplete="current-password"
              />
-            <p class="text-sm opacity-70">Leave the current password blank only if you have never set one.</p>
+             <p v-if="cloudProfile" class="text-sm opacity-70">This changes your shared Cloud password.</p>
+             <p v-else class="text-sm opacity-70">Leave the current password blank only if you have never set one.</p>
 
             <FormField
               v-model="newPassword"

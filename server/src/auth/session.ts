@@ -1,9 +1,10 @@
 import { db } from '../db/client';
-import { sessions, users } from '../db/schema';
+import { cloudIdentities, sessions, users } from '../db/schema';
 import { eq } from 'drizzle-orm';
 import { generateSessionToken, hashToken } from './crypto';
 import { createSessionCookie, clearSessionCookie, parseSessionCookie } from './cookie';
 import type { Role } from '../shared/permissions/roles';
+import { UnauthorizedError } from '@/shared/errors';
 
 const SESSION_REFRESH_INTERVAL_MS = 1000 * 60 * 60 * 24 * 15; // 15 days
 const SESSION_MAX_DURATION_MS = SESSION_REFRESH_INTERVAL_MS * 2; // 30 days
@@ -28,7 +29,11 @@ export type SessionValidationResult =
   | { session: Session; user: SessionUser; fresh: boolean }
   | { session: null; user: null; fresh: boolean };
 
-export async function createSession(userId: number, kind: Session['kind'] = 'web'): Promise<{ session: Session; token: string }> {
+export async function createSession(userId: number, kind: Session['kind'] = 'web') {
+  return createSessionSync(userId, kind);
+}
+
+export function createSessionSync(userId: number, kind: Session['kind'] = 'web'): { session: Session; token: string } {
   const token = generateSessionToken();
   const sessionId = hashToken(token);
   const session: Session = {
@@ -38,12 +43,13 @@ export async function createSession(userId: number, kind: Session['kind'] = 'web
     kind,
   };
 
-  await db.insert(sessions).values({
-    id: session.id,
-    userId: session.userId,
-    expiresAt: session.expiresAt,
-    kind,
-  });
+  db.transaction(tx => {
+    const identity = tx.select({ username: cloudIdentities.username }).from(cloudIdentities).where(eq(cloudIdentities.userId, userId)).get();
+    if (identity && (identity.username === null || kind === 'desktop-basic')) {
+      throw new UnauthorizedError('Cloud account cannot use this sign-in method');
+    }
+    tx.insert(sessions).values({ id: session.id, userId, expiresAt: session.expiresAt, kind }).run();
+  }, { behavior: 'immediate' });
 
   return { session, token };
 }
@@ -55,9 +61,11 @@ export async function validateSessionToken(token: string): Promise<SessionValida
     .select({
       session: sessions,
       user: users,
+      identity: { id: cloudIdentities.id, username: cloudIdentities.username },
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
+    .leftJoin(cloudIdentities, eq(sessions.userId, cloudIdentities.userId))
     .where(eq(sessions.id, sessionId))
     .limit(1);
 
@@ -65,9 +73,9 @@ export async function validateSessionToken(token: string): Promise<SessionValida
     return { session: null, user: null, fresh: false };
   }
 
-  const { session: sessionRow, user: userRow } = result[0]!;
+  const { session: sessionRow, user: userRow, identity } = result[0]!;
 
-  if (Date.now() >= sessionRow.expiresAt.getTime()) {
+  if ((identity && (identity.username === null || sessionRow.kind === 'desktop-basic')) || Date.now() >= sessionRow.expiresAt.getTime()) {
     await db.delete(sessions).where(eq(sessions.id, sessionId));
     return { session: null, user: null, fresh: false };
   }

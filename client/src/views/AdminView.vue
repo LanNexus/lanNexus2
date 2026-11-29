@@ -15,6 +15,7 @@ const store = useAdminStore();
 const router = useRouter();
 
 const error = ref('');
+const authConfigLoaded = ref(false);
 
 // Redirect non-admins
 onMounted(() => {
@@ -23,6 +24,7 @@ onMounted(() => {
     return;
   }
   fetchUsers();
+  void auth.loadConfig().then(() => { authConfigLoaded.value = true; }).catch(() => undefined);
 });
 
 async function fetchUsers(page = store.meta.page) {
@@ -71,6 +73,7 @@ function handlePageChange(page: number) {
       />
       <!-- Create user card -->
       <div
+        v-if="authConfigLoaded && !auth.cloudSignupUrl"
         class="card bg-base-100 shadow-md hover:shadow-xl transition-all cursor-pointer border-2 border-dashed border-base-300 flex items-center justify-center min-h-[140px]"
         @click="router.push('/users/new')"
       >

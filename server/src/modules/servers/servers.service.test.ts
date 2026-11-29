@@ -250,6 +250,6 @@ describe('archiveUrlForAgent', () => {
       'import { env } from "@/config"; console.log(JSON.stringify([env.PORT, env.AGENT_ACCESS_URL]));',
     ], { env: childEnv, cwd: fileURLToPath(new URL('../../../', import.meta.url)) });
     expect(child.exitCode).toBe(0);
-    expect(JSON.parse(child.stdout.toString())).toEqual([80, 'http://localhost']);
+    expect(JSON.parse(child.stdout.toString())).toEqual([3000, 'http://localhost:3000']);
   });
 });

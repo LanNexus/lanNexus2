@@ -33,6 +33,7 @@ import {
   Shield,
   CodeXml,
   Settings,
+  Cloud,
 } from 'lucide-vue-next';
 import HomeView from '../views/HomeView.vue';
 
@@ -68,7 +69,8 @@ export interface NavItem {
  */
 export const adminPages: NavItem[] = [
   { path: '/admin/integrations', name: 'admin-integrations', component: () => import('../views/IntegrationsView.vue'), label: 'Integrations', description: 'Set up Discord sign-in, game metadata, and artwork providers', nav: false, icon: Settings, admin: true },
-  { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', description: 'Customize the sign-in name and server logo', nav: false, icon: Pencil, admin: true },
+  { path: '/admin/cloud', name: 'admin-cloud', component: () => import('../views/AdminCloudView.vue'), label: 'Cloud', description: 'Push the catalog to LanNexus Cloud', nav: false, icon: Cloud, admin: true },
+  { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', description: 'Customize the name, slogan, description, and logo', nav: false, icon: Pencil, admin: true },
   { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', description: 'Register and manage remote game repositories', nav: false, icon: HardDriveDownload, admin: true },
   { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', description: 'Browse and import games from every registered repository', nav: false, icon: Download, admin: true },
   { path: '/agents', name: 'agents', component: () => import('../views/AgentsView.vue'), label: 'Agents', description: 'Monitor and manage host agents', nav: false, icon: Server, admin: true },
@@ -80,6 +82,7 @@ export const adminPages: NavItem[] = [
 export const navItems: NavItem[] = [
   { path: '/', name: 'home', component: HomeView, label: 'Home', nav: false, icon: Home },
   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), label: 'Login', nav: false, icon: LogIn },
+  { path: '/login/local', name: 'login-local', component: () => import('../views/LoginView.vue'), label: 'Local sign-in', nav: false, icon: LogIn },
   { path: '/games', name: 'games', component: () => import('../views/GamesView.vue'), label: 'Games', nav: true, icon: Gamepad2 },
   { path: '/servers', name: 'servers', component: () => import('../views/ServersView.vue'), label: 'Servers', nav: true, icon: ServerCog },
   { path: '/files', name: 'file-library', component: () => import('../views/FileLibraryView.vue'), label: 'File Library', nav: true, icon: Download },

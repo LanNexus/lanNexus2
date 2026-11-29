@@ -22,6 +22,7 @@ function formatDate(dateStr: string): string {
     class="card bg-base-100 shadow-md hover:shadow-xl transition-all"
   >
     <div class="card-body">
+      <img v-if="event.logoUrl" :src="event.logoUrl" alt="" class="mb-2 h-20 w-full object-contain object-left" loading="lazy" />
       <h2 class="card-title">{{ event.name }}</h2>
       <p v-if="event.description" class="text-sm opacity-70 line-clamp-2">
         {{ event.description }}

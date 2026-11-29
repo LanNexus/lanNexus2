@@ -72,8 +72,8 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     await store.updateUser(id, {
-      ...(email.value ? { email: email.value } : {}),
-      displayName: displayName.value || null,
+      ...(!targetUser.value?.cloudLinked && email.value ? { email: email.value } : {}),
+      ...(targetUser.value?.cloudLinked ? {} : { displayName: displayName.value || null }),
       role: role.value,
     });
     router.push('/users');
@@ -103,6 +103,7 @@ async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
 
           <form v-if="!loading" @submit.prevent="handleSubmit" class="flex flex-col gap-3 mt-2">
             <FormField
+              v-if="!targetUser?.cloudLinked"
               v-model="email"
               label="Email"
               id="email"
@@ -114,6 +115,7 @@ async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
             />
 
             <FormField
+              v-if="!targetUser?.cloudLinked"
               v-model="displayName"
               label="Display Name"
               id="displayName"
@@ -122,6 +124,7 @@ async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
               autocomplete="off"
               :error="fieldErrors.displayName?.[0]"
             />
+            <p v-else class="text-sm">Display name: {{ targetUser.displayName }} (managed through Cloud)</p>
 
             <FormField
               v-model="role"
@@ -148,6 +151,7 @@ async function handleSaveAvatar(avatarOptions: Record<string, unknown>) {
       </div>
 
       <AvatarPicker
+        v-if="!targetUser?.cloudLinked"
         :self="false"
         :initial-options="targetUser?.avatarOptions ?? null"
         :seed-name="targetUser?.displayName || targetUser?.email || null"

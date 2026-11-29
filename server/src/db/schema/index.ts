@@ -16,3 +16,5 @@ export { libraryFiles, type LibraryFile, type NewLibraryFile } from './library-f
 export { libraryFolders } from './library-folders';
 export { gameLibraryFiles, serverLibraryFiles } from './library-file-links';
 export { integrationSettings } from './integration-settings';
+export { cloudSettings } from './cloud-settings';
+export { cloudIdentities, cloudIdentityPair } from './cloud-identity';

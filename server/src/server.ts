@@ -12,6 +12,7 @@ import { getSignInBranding } from '@/modules/admin/branding';
 import { startReadinessCoordinator, stopReadinessCoordinator } from '@/modules/servers/servers.readiness';
 import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
 import { backfillLibraryFileHashes } from '@/modules/library-files/library-files.backfill';
+import { startCloudIdentitySync } from '@/modules/cloud/cloud-identity.service';
 
 getIntegrationSettings();
 const app = createApp();
@@ -57,6 +58,7 @@ process.on('uncaughtException', (err) => {
 server.listen(env.PORT, async () => {
   startReadinessCoordinator();
   server.once('close', stopReadinessCoordinator);
+  server.once('close', startCloudIdentitySync());
   console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}`);
 
   const hashBackfill = new AbortController();

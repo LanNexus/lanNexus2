@@ -12,6 +12,7 @@ import { OAuth2RequestError, type Discord, type OAuth2Tokens } from 'arctic';
 import { denyDesktopLogin, finishDesktopLogin, pendingDesktopLoginByOAuthState } from '@/modules/auth/desktop.service';
 import { renderDesktopSignInPage, type DesktopSignInFailure } from '@/modules/auth/desktop.view';
 import { getSignInBranding } from '@/modules/admin/branding';
+import { requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
 
 const PROVIDER_DISCORD = 'discord';
 const desktopApprovals = new Map<string, Promise<DesktopSignInFailure | null>>();
@@ -235,6 +236,7 @@ async function findOrCreateUser(discordUser: DiscordUser, tokens: OAuth2Tokens):
       return existing.userId;
     }
     const byEmail = tx.select().from(users).where(eq(users.email, discordUser.email!)).get();
+    if (!byEmail) requireLocalRegistration();
     const user = byEmail ?? tx.insert(users).values({
       email: discordUser.email!,
       passwordHash: null,

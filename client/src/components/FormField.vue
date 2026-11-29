@@ -4,6 +4,7 @@ const props = withDefaults(
     label: string;
     type?: string;
     step?: string | number;
+    min?: string | number;
     horizontal?: boolean;
     modelValue: string | number;
     required?: boolean;
@@ -93,6 +94,7 @@ function preventNonNumericText(event: InputEvent | ClipboardEvent | DragEvent) {
       :name="name"
       :type="type"
       :step="step"
+      :min="min"
       :value="modelValue"
       :required="required"
       :placeholder="placeholder"
