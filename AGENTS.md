@@ -266,7 +266,7 @@ Unique index on `(provider, provider_account_id)` prevents duplicate links.
 ### Discord Developer Portal setup
 
 1. Go to [Discord Developer Portal](https://discord.com/developers/applications) → New Application.
-2. Under **OAuth2** → **Redirects**, add your callback URL: `http://localhost:3000/api/v1/auth/discord/callback` (and the production URL when deploying).
+2. Under **OAuth2** → **Redirects**, add your callback URL: `http://localhost/api/v1/auth/discord/callback` (and the production URL when deploying).
 3. Paste the **Application ID** and **Client Secret** into **Admin > Integrations**.
 4. If overriding the callback URL, enter the same redirect URL you registered.
 5. No bot scope needed — only `identify` and `email` are requested.
@@ -556,7 +556,7 @@ index.ts         # public exports
 2. **No full RFC 6762 state machine** — no probe/announce conflict resolution; two instances with the same `MDNS_HOSTNAME` both answer. Passive conflict detection only logs a warning.
 3. **macOS may already own UDP 5353** — `mDNSResponder` can prevent binding.
 4. **Docker bridge networks block multicast** — use `network_mode: host` or a macvlan network, or set `MDNS_INTERFACE`; the responder warns when it selects a container bridge interface.
-5. **`MDNS_SERVICE_PORT` is the advertised SRV port** — set it to the Vite port (`5173`) for a dev client, or to `PORT` when the packaged build serves the client from the API.
+5. **`MDNS_SERVICE_PORT` is the advertised SRV port** — defaults to `5173` for source runs and to `PORT` for packaged builds.
 6. **Firewall** — allow inbound UDP `5353` on the server's private/LAN profile.
 
 ## Game Servers
@@ -831,7 +831,7 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 | Variable | Default | Description |
 |---|---|---|
 | `AGENT_API_PORT` | 3001 | Legacy agent-port fallback; lifecycle execution uses WebSocket |
-| `AGENT_ACCESS_URL` | `http://localhost:3000` | Archive URL base; must match the agent's configured controller origin |
+| `AGENT_ACCESS_URL` | `http://localhost` (uses `PORT`) | Archive URL base; must match the agent's configured controller origin |
 | `AGENT_HTTP_TIMEOUT_MS` | 5000 | Timeout awaiting lifecycle command acknowledgment (legacy variable name) |
 | `AGENT_HEARTBEAT_TIMEOUT_MS` | 90000 | Agent liveness timeout; an agent with no contact (WebSocket message, pong, or agent-authenticated HTTP request) for this long is marked offline. Keep above the contact cadences (agent heartbeat 15s default, server ping 30s) — smaller values flap healthy agents offline/online and are intended for tests |
 | `SERVER_STARTING_TIMEOUT_MS` | 120000 | Startup readiness budget; expiry requests managed stop, not an unconfirmed stopped reset |
@@ -909,7 +909,7 @@ bun run start -- --server https://<controller-host> --name "Living Room PC"
 bun run start -- --allow-insecure-execution
 ```
 
-`--server` accepts a bare IP (HTTP, port 3000) or a full URL. The agent registers
+`--server` accepts a bare IP (HTTP, port 80) or a full URL. The agent registers
 with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600),
 opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
 for the same controller. Without `--server` or `AGENT_SERVER`, the agent uses
@@ -1039,7 +1039,7 @@ Deleting `data/` also deletes installations and retained logs, not just identity
 3. **Agent events are admin-only** — `broadcast(event, { roles: [ROLES.ADMIN] })` keeps agent status and logs consistent with the admin-only REST endpoints.
 4. **Registration is public but throttled** — self-registration is a deliberate LAN workflow; the endpoint is rate-limited per address and validates the reported IP. Treat the LAN as trusted.
 5. **HTTP never executes jobs** — health is public; all legacy lifecycle paths return 410. Execution requires the authenticated controller socket, HTTPS or explicit insecure opt-in, and durable command acceptance. Helpers provide safety guards, not a sandbox for malicious administrator JS.
-6. **`--server 192.168.1.10` assumes port 3000** — pass a full URL for any other port. `https://` URLs keep their default port.
+6. **`--server 192.168.1.10` assumes port 80** — pass a full URL for any other port. `https://` URLs keep their default port.
 7. **Agent status is contact-driven, never polled** — online/offline derives purely from contact recency (socket open, pongs, WebSocket messages, agent-authenticated HTTP reports); the controller never probes the agent's HTTP health listener for liveness. `AGENT_HEARTBEAT_TIMEOUT_MS` below ~60s risks flapping healthy agents given the 30s ping cadence.
 
 ## Permission System
@@ -1450,9 +1450,10 @@ Standard Vue Router with lazy-loaded routes:
 ### Dev proxy
 
 Vite proxy in `vite.config.ts`:
-- `/api` → `http://localhost:3000`
-- `/uploads` → `http://localhost:3000`
-- `/ws` → `ws://localhost:3000`
+- `/api` and `/uploads` → `http://localhost`
+- `/ws` → `ws://localhost`
+
+Set `PORT` in Vite's process environment when the API listens on a custom port.
 
 `server.allowedHosts: ['.local']` lets the Vite dev server accept the mDNS `<name>.local` Host header.
 
@@ -1464,8 +1465,8 @@ The project runs as plain processes — no containers.
 
 | Service | Directory | Port | Description |
 |---|---|---|---|
-| `app` | `server/` | 3000 | Express API — restarts on changes via `bun --watch run src/server.ts`, auto-migrates on start |
-| `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to `http://localhost:3000` |
+| `app` | `server/` | 80 | Express API — restarts on changes via `bun --watch run src/server.ts`, auto-migrates on start |
+| `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to port 80 by default |
 | `repo` | `repo/` | 4000 | Standalone game and game-server repo service (Bun + Hono + SQLite) — JSON API only |
 | `agent` | `agent/` | 3001 | Host agent (Bun) — authenticated lifecycle/logging over `/ws/agent`; HTTP health only |
 
@@ -1473,7 +1474,7 @@ The project runs as plain processes — no containers.
 
 - Each service runs directly on the host with its own package manager: `bun` for `server/`, `repo/`, and `agent/`, `npm` for `client/`.
 - The API opens `server/data/lannexus2.db` (SQLite) and applies pending migrations on startup.
-- The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to `http://localhost:3000`.
+- The client's Vite dev server proxies `/api`, `/uploads`, and `/ws` to API port 80 by default.
 - The repo service serves its JSON API under `/games` and `/servers`. It has no HTML interface; game and game-server export archives are uploaded, listed, downloaded, renamed, and deleted through the API. Write endpoints can require a bearer token (`REPO_AUTH_TOKEN`); reads stay public.
 
 ### Environment variables
@@ -1482,19 +1483,19 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | 3000 | API port |
+| `PORT` | 80 | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
 | `MDNS_ENABLED` | `true` | Enable the built-in mDNS/DNS-SD responder |
 | `MDNS_HOSTNAME` | `lannexus` | Single DNS label advertised as `<hostname>.<domain>` |
 | `MDNS_DOMAIN` | `local` | Dotted DNS domain; non-`local` values warn because OS mDNS resolvers only resolve `.local` |
 | `MDNS_INTERFACE` | unset | Optional interface name or IPv4 address override; invalid values fall back to auto-selection |
 | `MDNS_SERVICE_NAME` | `lanNexus2` | DNS-SD instance name; no leading/trailing/consecutive dots |
-| `MDNS_SERVICE_PORT` | `5173` | Advertised SRV port; set to the API `PORT` when the packaged build serves the client |
+| `MDNS_SERVICE_PORT` | `5173` in source runs; API `PORT` in packaged builds | Advertised SRV port |
 | `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` | Raw game/server archive upload limit (50 GiB); agent install limit is unchanged |
 | `SERVER_IMPORT_MAX_BYTES` | `68719476736` | Server export ZIP import limit (64 GiB) |
 | `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite file path (relative to `server/`); `:memory:` is supported |
-| `APP_URL` | `http://localhost:5173` | Canonical public URL; used for `FRONTEND_URL`, `CORS_ORIGIN`, and the default Discord callback |
+| `APP_URL` | `http://localhost:5173` in source runs; local API URL in packaged builds | Canonical public URL; used for `FRONTEND_URL`, `CORS_ORIGIN`, and the default Discord callback |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
 | `IGDB_HTTP_TIMEOUT_MS` | `10000` | Timeout for IGDB API/token requests |
@@ -1522,7 +1523,7 @@ cd client && npm install && npm run dev
 cd repo && bun install && bun run dev
 
 # Terminal 4 — host agent (optional, trusted LAN only: unencrypted execution)
-cd agent && bun install && bun run start -- --server http://localhost:3000 --allow-insecure-execution
+cd agent && bun install && bun run start -- --server http://localhost --allow-insecure-execution
 ```
 
 Open `http://localhost:5173`.
@@ -1531,9 +1532,9 @@ Open `http://localhost:5173`.
 
 The API runs a native client UDP discovery responder on `0.0.0.0:50000`. It accepts only `lannexus://get_ip` and unicasts JSON (`protocol`, `port`, `serverName`, `version`, `maintenance`) to the sender's IP and source port. The native client binds port `0` for an OS-assigned reply port. It advertises HTTP on `PORT`, not the Vite port. `SERVER_NAME` defaults to `LAN Nexus Server`; set `UDP_DISCOVERY_ENABLED=false` to disable discovery. Allow server UDP `50000`, client application UDP replies, and the API's TCP port through LAN firewalls. Startup/socket failures are logged without stopping HTTP.
 
-The API runs a built-in mDNS/DNS-SD responder (no Avahi or systemd-resolved) that advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`), so other devices on the LAN reach the app at `http://lannexus.local:5173` (the client proxy then talks to the API on `localhost:3000` of the host). Set `MDNS_INTERFACE` when the host has multiple LAN interfaces and `MDNS_ENABLED=false` to opt out. The advertised `MDNS_SERVICE_PORT` defaults to the Vite port (`5173`); set it to the API `PORT` when a packaged build serves the client from the API.
+The API runs a built-in mDNS/DNS-SD responder (no Avahi or systemd-resolved) that advertises `<MDNS_HOSTNAME>.<MDNS_DOMAIN>` (default `lannexus.local`). The advertised `MDNS_SERVICE_PORT` defaults to the Vite port (`5173`) in source runs and the API `PORT` in packaged builds. Set `MDNS_INTERFACE` when the host has multiple LAN interfaces and `MDNS_ENABLED=false` to opt out.
 
-When using Discord login, register the callback URL that matches how you reach the server, e.g. `http://<host-ip>:3000/api/v1/auth/discord/callback` in the Discord Developer Portal.
+When using Discord login, register the callback URL that matches how you reach the server, e.g. `http://<host-ip>/api/v1/auth/discord/callback` in the Discord Developer Portal.
 
 ### Gotchas
 

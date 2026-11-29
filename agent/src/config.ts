@@ -160,12 +160,14 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
       ? dataDirRaw
       : resolve(root, dataDirRaw);
 
-  const savedServer = serverRaw === undefined ? loadState(dataDir)?.serverUrl : undefined;
-  const server = serverRaw !== undefined
-    ? serverBaseUrl(serverRaw)
-    : savedServer && /^https?:\/\//i.test(savedServer) && URL.canParse(savedServer)
-      ? savedServer
-      : null;
+  const savedUrl = loadState(dataDir)?.serverUrl;
+  const savedServer = savedUrl && /^https?:\/\//i.test(savedUrl) && URL.canParse(savedUrl) ? savedUrl : null;
+  const configuredServer = serverRaw === undefined ? null : serverBaseUrl(serverRaw);
+  // Reuse the saved spelling when the endpoint is unchanged (for example,
+  // discovery saved an explicit :80). Identity and installed state use it as a key.
+  const server = configuredServer === null || (savedServer && serverBaseUrl(savedServer) === configuredServer)
+    ? savedServer
+    : configuredServer;
   const token = readString(args, 'token', 'AGENT_TOKEN') ?? null;
   if (server === null && token !== null) {
     throw new Error('Set --server or AGENT_SERVER when supplying a token without a saved controller');
@@ -198,9 +200,8 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
 }
 
 /**
- * Normalize a server base URL: add `http://` when no protocol is present, add
- * port 3000 for http(s) URLs without an explicit port, and strip trailing
- * slashes. `https://` URLs keep their default port.
+ * Add `http://` when no protocol is present, use standard HTTP/HTTPS ports
+ * when none is specified, and strip trailing slashes.
  */
 export function serverBaseUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -213,11 +214,6 @@ export function serverBaseUrl(raw: string): string {
     parsed = new URL(withProtocol);
   } catch {
     return withProtocol.replace(/\/+$/, '');
-  }
-
-  // Assume the default HTTP port when none is given. `https://` keeps 443.
-  if (parsed.port === '' && parsed.protocol !== 'https:') {
-    parsed.port = '3000';
   }
 
   // Keep any path, but drop the trailing slash.

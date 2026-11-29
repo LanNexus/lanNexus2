@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import type { Game, Server } from '../../db/schema';
 import { env } from '../../config';
 import {
@@ -240,10 +241,15 @@ describe('archiveUrlForAgent', () => {
     );
   });
 
-  it('defaults the access URL to http://localhost:3000', () => {
-    expect(env.AGENT_ACCESS_URL).toBe('http://localhost:3000');
-    expect(archiveUrlForAgent('/uploads/servers/archives/abc.zip')).toBe(
-      'http://localhost:3000/uploads/servers/archives/abc.zip',
-    );
+  it('defaults the HTTP port and archive origin when no settings are supplied', () => {
+    const childEnv = { ...process.env };
+    delete childEnv.PORT;
+    delete childEnv.AGENT_ACCESS_URL;
+    const child = Bun.spawnSync([
+      process.execPath, '--no-env-file', '-e',
+      'import { env } from "@/config"; console.log(JSON.stringify([env.PORT, env.AGENT_ACCESS_URL]));',
+    ], { env: childEnv, cwd: fileURLToPath(new URL('../../../', import.meta.url)) });
+    expect(child.exitCode).toBe(0);
+    expect(JSON.parse(child.stdout.toString())).toEqual([80, 'http://localhost']);
   });
 });

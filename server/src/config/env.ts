@@ -84,7 +84,7 @@ const transferTimeout = (defaultValue: number) => z.preprocess(
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   LAN_NEXUS_ROOT: z.string().min(1).optional(),
-  PORT: z.coerce.number().int().positive().default(3000),
+  PORT: z.coerce.number().int().min(1).max(65535).default(80),
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   SERVER_NAME: z.string().trim().min(1).max(255).default('LAN Nexus Server'),
   UDP_DISCOVERY_ENABLED: optionalBoolean.default(true),
@@ -100,7 +100,7 @@ const envSchema = z.object({
   MDNS_DOMAIN: z.preprocess(emptyToUndefined, dnsName).default('local'),
   MDNS_INTERFACE: optionalString,
   MDNS_SERVICE_NAME: z.preprocess(emptyToUndefined, serviceInstanceName).default('lanNexus2'),
-  MDNS_SERVICE_PORT: optionalPort.default(5173),
+  MDNS_SERVICE_PORT: optionalPort,
   HTTP_TRANSFER_TIMEOUT_MS: transferTimeout(21600000),
   ARCHIVE_UPLOAD_MAX_BYTES: bytes(53687091200),
   LIBRARY_URL_IMPORT_MAX_BYTES: bytes(53687091200),
@@ -188,15 +188,17 @@ const databasePath =
       ? data.DATABASE_PATH
       : path.resolve(APP_ROOT, data.DATABASE_PATH);
 
-const appUrl = data.APP_URL ?? 'http://localhost:5173';
+const apiUrl = new URL(`http://localhost:${data.PORT}`).origin;
+const appUrl = data.APP_URL ?? (bundledAssetsRoot ? apiUrl : 'http://localhost:5173');
 
 export const env = Object.freeze({
   ...data,
+  MDNS_SERVICE_PORT: data.MDNS_SERVICE_PORT ?? (bundledAssetsRoot ? data.PORT : 5173),
   DATABASE_PATH: databasePath,
   APP_URL: appUrl,
   FRONTEND_URL: data.FRONTEND_URL ?? appUrl,
   CORS_ORIGIN: data.CORS_ORIGIN ?? (data.APP_URL ? appUrl : '*'),
   // Agents download archives straight from the API server, not the client.
-  AGENT_ACCESS_URL: data.AGENT_ACCESS_URL ?? `http://localhost:${data.PORT}`,
+  AGENT_ACCESS_URL: data.AGENT_ACCESS_URL ?? apiUrl,
 });
 export type Env = typeof env;

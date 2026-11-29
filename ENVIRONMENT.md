@@ -15,7 +15,8 @@ Copy-Item repo\.env.example repo\.env
 
 Edit each file with the settings you need. Both files are ignored by Git.
 There is no client `.env` file: Vite's API and upload proxies are configured in
-`client/vite.config.ts` and target `http://localhost:3000`.
+`client/vite.config.ts` and target `http://localhost` (port 80). If the API
+uses a custom port, set the same `PORT` in Vite's process environment.
 
 The API and repo services start with their defaults, so no variables are
 required for a local development setup. The template files are convenient
@@ -28,7 +29,7 @@ starting points; the tables below describe all currently supported settings.
 | Variable | Default when unset | Description |
 |---|---|---|
 | `NODE_ENV` | `development` | One of `development`, `staging`, `production`, or `test`. |
-| `PORT` | `3000` | API HTTP port. |
+| `PORT` | `80` | API HTTP port. |
 | `API_PREFIX` | `/api/v1` | Prefix used for API routes. |
 | `SERVER_NAME` | `LAN Nexus Server` | Name advertised to native clients and shown in desktop sign-in. |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enables the native-client UDP discovery responder on port `50000`. |
@@ -37,7 +38,7 @@ starting points; the tables below describe all currently supported settings.
 | `MDNS_DOMAIN` | `local` | Dotted DNS domain. Non-`local` values log a warning because OS mDNS resolvers only resolve `.local`. |
 | `MDNS_INTERFACE` | unset | Optional interface name or IPv4 address override. Invalid values warn and fall back to auto-selection. |
 | `MDNS_SERVICE_NAME` | `lanNexus2` | DNS-SD instance name; must not start or end with a dot or contain empty labels. |
-| `MDNS_SERVICE_PORT` | `5173` | SRV port advertised to clients. Set this to `PORT` when the API serves the built client. |
+| `MDNS_SERVICE_PORT` | `5173` in source runs; API `PORT` in the packaged build | SRV port advertised to clients. |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite database path. Relative paths resolve from `server/`; `:memory:` uses an in-memory database. |
 | `LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, or `error`. The checked-in server template sets this to `debug`. |
 
@@ -69,15 +70,15 @@ Two instances with the same `MDNS_HOSTNAME` both answer; there is no full
 RFC 6762 probe/announce state machine. Passive conflict detection logs a
 warning, so give each server a unique `MDNS_HOSTNAME`.
 
-Set `MDNS_SERVICE_PORT` to the port clients should connect to: `5173` for the
-Vite dev server, or the API `PORT` (default `3000`) when the packaged build
-serves the client from the API. `MDNS_ENABLED=false` disables the responder.
+The advertised port defaults to `5173` for the Vite dev server and to the API
+`PORT` (default `80`) for the packaged build. Set `MDNS_SERVICE_PORT` to
+override it. `MDNS_ENABLED=false` disables the responder.
 
 ### Web URLs and CORS
 
 | Variable | Default when unset | Description |
 |---|---|---|
-| `APP_URL` | `http://localhost:5173` | Canonical URL of the web client. Used to derive the frontend URL, default CORS origin, and Discord callback URL. |
+| `APP_URL` | `http://localhost:5173` in source runs; local API URL in the packaged build | Canonical URL of the web client. Used to derive the frontend URL, default CORS origin, and Discord callback URL. |
 | `FRONTEND_URL` | `APP_URL` | Frontend destination for OAuth redirects. Set explicitly when it differs from `APP_URL`. |
 | `CORS_ORIGIN` | `APP_URL` if `APP_URL` is set; otherwise `*` | Browser origin allowed to call the API. For a cross-origin deployment, set this to the exact web-client origin. |
 

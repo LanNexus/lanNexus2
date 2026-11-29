@@ -26,5 +26,5 @@ This folder contains a [Bruno](https://www.usebruno.com/) API collection for tes
 
 ## Environments
 
-- **Local Development** — `http://localhost:3000` (default dev server)
+- **Local Development** — `http://localhost` (default API server)
 - Add a production environment by duplicating the `.bru` file and changing `baseUrl`

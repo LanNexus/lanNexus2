@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import vueMcpNext from '@xiaou66/vite-plugin-vue-mcp-next';
 
+const apiPort = process.env.PORT || '80';
+
 export default defineConfig({
   plugins: [vue(), vueMcpNext()],
   server: {
@@ -13,15 +15,15 @@ export default defineConfig({
     allowedHosts: ['.local'],
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: `http://localhost:${apiPort}`,
         changeOrigin: true,
       },
       '/uploads': {
-        target: 'http://localhost:3000',
+        target: `http://localhost:${apiPort}`,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:3000',
+        target: `ws://localhost:${apiPort}`,
         ws: true,
       },
     },

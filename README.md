@@ -4,7 +4,7 @@ A LAN game launcher: a central hub that organizes games, manages players, runs t
 
 | Service | Directory | Stack | Default URL |
 |---|---|---|---|
-| **API** | `server/` | Bun + Express + Drizzle ORM + SQLite | `http://localhost:3000` |
+| **API** | `server/` | Bun + Express + Drizzle ORM + SQLite | `http://localhost` (port 80) |
 | **Web client** | `client/` | Vue 3 + Pinia + Vite + TypeScript | `http://localhost:5173` |
 | **Game repo** | `repo/` | Bun + Hono + SQLite | `http://localhost:4000` |
 | **Agent** | `agent/` | Bun | agent HTTP API on `http://localhost:3001` |
@@ -28,7 +28,10 @@ bun install
 bun run dev
 ```
 
-The server listens on `http://localhost:3000`. On first start it creates the SQLite database at `server/data/lannexus2.db` and applies migrations automatically — no separate setup step.
+The server listens on `http://localhost` (port 80) by default. Set `PORT` to
+use another port if 80 is occupied or your OS requires extra privileges to
+bind it. On first start the server creates `server/data/lannexus2.db` and
+applies migrations automatically.
 
 **2. Web client** (`client/`)
 
@@ -38,7 +41,9 @@ npm install
 npm run dev
 ```
 
-Vite serves the app on `http://localhost:5173` and proxies `/api`, `/uploads`, and `/ws` to the API on `http://localhost:3000`. Open `http://localhost:5173` in a browser.
+Vite serves the app at `http://localhost:5173` and proxies `/api`, `/uploads`,
+and `/ws` to API port 80 by default. If you set a different API port, set the
+same `PORT` in the environment that starts Vite.
 
 Signed-in web clients automatically connect to `/ws` for live game creation,
 updates, and deletion. Game lists retain their filters and pagination, and loaded
@@ -290,7 +295,7 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | `3000` | API port |
+| `PORT` | `80` | API port |
 | `API_PREFIX` | `/api/v1` | API route prefix |
 | `SERVER_NAME` | `LAN Nexus Server` | Name shown in native client discovery |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enable the native client UDP discovery responder |
@@ -320,7 +325,7 @@ database migrations, and default branding embedded. Run `.\dist\lanNexus2.exe`
 on Windows or `./dist/lanNexus2` on macOS/Linux. On startup, the server unpacks
 its bundled assets into a temporary directory. The optional `.env`, default
 SQLite database, and uploads live beside the executable. The app is available
-from the API port (default `http://localhost:3000`).
+from the API port (default `http://localhost`, port 80).
 
 Install the client and server dependencies with `bun install --frozen-lockfile`
 in `client/` and `server/` before building.
@@ -461,7 +466,7 @@ browser. Use the host's IP address in place of `localhost` in `APP_URL`,
 
 The API also listens on UDP `50000` for the native client's `lannexus://get_ip` broadcast. It replies directly to the sender's IP and source port with JSON containing `protocol`, `port`, `serverName`, `version`, and `maintenance`. The native client binds an OS-assigned reply port rather than reserving `50001`. The advertised endpoint is HTTP on the API's configured `PORT`, not the Vite port or `APP_URL`; the client uses the reply's source IP to reach it. Older clients using `lanlauncher://get_ip` must be updated; that address is no longer accepted.
 
-Allow inbound UDP `50000`, UDP `5353`, and TCP `3000` (or your configured API
+Allow inbound UDP `50000`, UDP `5353`, and TCP `80` (or your configured API
 port) on the server's private/LAN firewall profile, and allow UDP replies for
 the native client application. Both devices must be on a network that permits
 LAN broadcasts and multicast. Set `UDP_DISCOVERY_ENABLED=false` to opt out of

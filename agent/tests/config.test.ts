@@ -29,12 +29,13 @@ afterAll(() => {
 });
 
 describe('serverBaseUrl', () => {
-  it('adds http and port 3000 to a bare IP', () => {
-    expect(serverBaseUrl('192.168.1.10')).toBe('http://192.168.1.10:3000');
+  it('uses the standard HTTP port for a bare IP', () => {
+    expect(serverBaseUrl('192.168.1.10')).toBe('http://192.168.1.10');
   });
 
-  it('adds port 3000 to an http URL without a port', () => {
-    expect(serverBaseUrl('http://example.com')).toBe('http://example.com:3000');
+  it('uses port 80 for HTTP with or without an explicit standard port', () => {
+    expect(serverBaseUrl('http://example.com')).toBe('http://example.com');
+    expect(serverBaseUrl('http://example.com:80')).toBe('http://example.com');
   });
 
   it('leaves an https URL without a port alone', () => {
@@ -47,12 +48,12 @@ describe('serverBaseUrl', () => {
   });
 
   it('strips trailing slashes before normalizing', () => {
-    expect(serverBaseUrl('http://example.com/')).toBe('http://example.com:3000');
+    expect(serverBaseUrl('http://example.com/')).toBe('http://example.com');
     expect(serverBaseUrl('http://example.com:8080/')).toBe('http://example.com:8080');
   });
 
-  it('appends the default port to the host of a URL that carries a path', () => {
-    expect(serverBaseUrl('http://example.com/lannexus')).toBe('http://example.com:3000/lannexus');
+  it('keeps a URL path with the default port', () => {
+    expect(serverBaseUrl('http://example.com/lannexus')).toBe('http://example.com/lannexus');
   });
 });
 
@@ -189,11 +190,13 @@ it('uses discovery only without an explicit or saved controller', () => {
     const serverUrl = 'http://192.168.1.10:80';
     saveState(dir, { serverUrl, token: 'saved-token', agentId: 1, name: 'Agent' });
     expect(resolveConfig(flags)).toMatchObject({ server: serverUrl, serverSource: 'saved' });
+    expect(resolveConfig([...flags, '--server', '192.168.1.10']))
+      .toMatchObject({ server: serverUrl, serverSource: 'configured' });
 
     process.env.AGENT_SERVER = 'https://controller.example';
     expect(resolveConfig(flags)).toMatchObject({ server: 'https://controller.example', serverSource: 'configured' });
     expect(resolveConfig([...flags, '--server', '127.0.0.1']))
-      .toMatchObject({ server: 'http://127.0.0.1:3000', serverSource: 'configured' });
+      .toMatchObject({ server: 'http://127.0.0.1', serverSource: 'configured' });
   } finally {
     if (previousServer === undefined) delete process.env.AGENT_SERVER;
     else process.env.AGENT_SERVER = previousServer;

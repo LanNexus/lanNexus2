@@ -109,7 +109,7 @@ not set in its environment. Source runs use Bun's normal `.env` loading.
 
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
-| `--server` | `AGENT_SERVER` | saved URL or UDP discovery | Controller base URL. Bare addresses use HTTP and port 3000; HTTPS defaults to 443. |
+| `--server` | `AGENT_SERVER` | saved URL or UDP discovery | Controller base URL. Bare addresses use HTTP port 80; HTTPS defaults to 443. Include the port for a nonstandard listener. |
 | `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
 | `--port` | `AGENT_PORT` | `3001` | Local HTTP health port. |
 | `--name` | `AGENT_NAME` | hostname | Registered host name. |
