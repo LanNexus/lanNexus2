@@ -106,12 +106,13 @@ function usesLibraryFiles(script: string | null | undefined): boolean {
 }
 
 function installArchive(server: Server | undefined, game: Game | undefined): string | null {
+  if (server?.steamAppId) return null;
   // A file-based install supplies its own packages unless a server archive is explicitly set.
   return server?.archive || (!usesLibraryFiles(server?.install) ? game?.archive : null) || null;
 }
 
 function canInstall(server: Server | undefined, game: Game | undefined): boolean {
-  return Boolean(installArchive(server, game) || server?.install?.trim());
+  return Boolean(server?.steamAppId || installArchive(server, game) || server?.install?.trim());
 }
 
 /** Build the agent WebSocket payload for one lifecycle operation. */
@@ -144,11 +145,12 @@ async function buildAgentPayload(
   switch (operation) {
     case 'install': {
       if (!canInstall(server, game)) {
-        throw new BadRequestError('This server needs an archive or an Install script');
+        throw new BadRequestError('This server needs a SteamCMD App ID, an archive, or an Install script');
       }
       const archive = installArchive(server, game);
       return {
         ...base,
+        ...(server.steamAppId ? { steam_app_id: server.steamAppId } : {}),
         archive: archive ? archiveUrlForAgent(archive) : null,
         archive_checksum:
           archive ? (server.archive ? server.archiveChecksum : null) ?? await checksumForArchiveUrl(archive) : null,
@@ -713,7 +715,7 @@ export async function getOrStart(req: Request, res: Response) {
   const stoppedByAgent = new Map(gameServers.filter(s => s.status === 'stopped' && s.agentId !== null)
     .map(s => [s.agentId, s]));
   if (!game.archive && !gameServers.some(s => canInstall(s, game))) {
-    throw new BadRequestError('This game needs an archive or a server with an Install script');
+    throw new BadRequestError('This game has no server install source');
   }
 
   const allServers = await db

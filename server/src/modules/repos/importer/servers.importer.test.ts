@@ -50,6 +50,7 @@ const ZIP_MANIFEST = {
   name: 'Remote Server',
   nameAuto: false,
   gameId: GAME_ID,
+  steamAppId: '1234567890',
   agentId: 999,
   archive_filename: 'archive/server-archive.zip',
   configs: [
@@ -208,6 +209,7 @@ describe('importServerFromRepo', () => {
 
     expect(result.name).toBe('Remote Server');
     expect(result.gameId).toBe(GAME_ID);
+    expect(result.steamAppId).toBe('1234567890');
     expect(result.agentId).toBeNull();
     expect(result.sourceRepoId).toBe(repoId);
     expect(result.sourceServerId).toBe(REMOTE_ID);
@@ -224,6 +226,7 @@ describe('importServerFromRepo', () => {
     expect(row).toBeDefined();
     expect(row!.sourceRepoId).toBe(repoId);
     expect(row!.sourceServerId).toBe(REMOTE_ID);
+    expect(row!.steamAppId).toBe('1234567890');
     expect(row!.agentId).toBeNull();
 
     const configs = await db
@@ -256,6 +259,7 @@ describe('importServerFromRepo', () => {
     };
     expect(event.type).toBe('server:created');
     expect(event.payload.id).toBe(result.id);
+    expect(event.payload.steamAppId).toBe('1234567890');
     expect(event.payload.sourceRepoId).toBe(repoId);
     expect(event.payload.sourceServerId).toBe(REMOTE_ID);
   });

@@ -10,8 +10,9 @@ import {
   createToolboxConfig,
   createBlocklyTheme,
   setWorkspaceServerContext,
+  validateWorkspaceOperation,
 } from '../blocky';
-import type { EditorType, ServerConfig, ServerLibraryFile } from '../blocky';
+import type { EditorType, ServerConfig, ServerLibraryFile, ScriptOperation } from '../blocky';
 
 defineOptions({ inheritAttrs: false });
 
@@ -23,6 +24,7 @@ const props = withDefaults(
     readOnly?: boolean;
     fullscreen?: boolean;
     editorType?: EditorType;
+    operation?: ScriptOperation;
     includeGameKey?: boolean;
     serverConfigs?: ServerConfig[];
     serverConfigFields?: { key: string }[];
@@ -47,6 +49,7 @@ const emit = defineEmits<{
 
 const workspaceDiv = ref<HTMLDivElement | null>(null);
 const loadFailed = ref(false);
+const validationError = ref('');
 let workspace: Blockly.WorkspaceSvg | null = null;
 let themeObserver: MutationObserver | undefined;
 let savedState = '';
@@ -62,6 +65,7 @@ function getState(): Record<string, unknown> {
 function flush(): { code: string; state: Record<string, unknown> } {
   if (props.readOnly) return { code: props.code, state: props.modelValue ?? {} };
   const state = getState();
+  validateWorkspaceOperation(state, props.operation);
   // Merely opening a saved workspace must not rewrite its companion script.
   if (workspace && JSON.stringify(state) !== savedState) edited = true;
   if (!workspace || !edited) {
@@ -92,7 +96,14 @@ function onChange(event: Blockly.Events.Abstract) {
     }
     return;
   }
-  const result = flush();
+  let result: ReturnType<typeof flush>;
+  try {
+    result = flush();
+    validationError.value = '';
+  } catch (error) {
+    validationError.value = error instanceof Error ? error.message : 'Invalid workspace';
+    return;
+  }
   const serialized = JSON.stringify(result.state);
   if (!edited || serialized === lastEmittedState) return;
   lastEmittedState = serialized;
@@ -136,6 +147,7 @@ onMounted(async () => {
       readOnly: props.readOnly,
       toolboxDefinition: props.readOnly ? undefined : createToolboxConfig({
         editorType: props.editorType,
+        operation: props.operation,
         includeGameKey: props.includeGameKey,
         serverConfigs: props.serverConfigs,
         serverConfigFields: props.serverConfigFields,
@@ -194,7 +206,8 @@ defineExpose({ getState, flush });
       :class="{ 'flex min-h-0 flex-1 flex-col': fullscreen }"
     >
       <div v-if="!readOnly || loadFailed" class="flex shrink-0 items-center justify-between pb-2">
-        <span v-if="loadFailed" class="text-error text-sm" role="alert">
+        <span v-if="validationError" class="text-error text-sm" role="alert">{{ validationError }}</span>
+        <span v-else-if="loadFailed" class="text-error text-sm" role="alert">
           {{ readOnly ? 'The saved Blockly workspace could not be displayed.' : 'The saved workspace could not be loaded. The original script has been preserved.' }}
         </span>
         <span v-else />

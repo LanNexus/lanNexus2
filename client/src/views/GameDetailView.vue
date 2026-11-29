@@ -337,7 +337,7 @@ onUnmounted(() => {
         class="mb-6"
       />
 
-      <RunScriptPreviews :key="game.id" :record="game" />
+      <RunScriptPreviews :key="game.id" :record="game" include-join />
 
       <!-- Currently Playing -->
       <div v-if="activeSessions.length > 0" class="mb-6">

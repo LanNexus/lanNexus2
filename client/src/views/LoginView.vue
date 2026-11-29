@@ -37,7 +37,7 @@ async function refreshSignInOptions(initial = false) {
   if (loadingConfig) return;
   loadingConfig = true;
   try {
-    await auth.loadConfig();
+    await auth.loadConfig({ background: !initial });
     configLoaded.value = true;
     configError.value = '';
   } catch {

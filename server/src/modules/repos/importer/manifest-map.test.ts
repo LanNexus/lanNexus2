@@ -85,6 +85,7 @@ describe('repoManifestSchema', () => {
       ['executable', 'e'.repeat(256)],
       ['executables', ['e'.repeat(256)]],
       ['install', 's'.repeat(16_001)],
+      ['join', 's'.repeat(16_001)],
       ['steamAppId', '1'.repeat(51)],
       ['rawgId', '2'.repeat(51)],
       ['igdbId', 'i'.repeat(51)],
@@ -104,6 +105,7 @@ describe('repoManifestSchema', () => {
       ['description', 'd'.repeat(16_000)],
       ['icon', 'i'.repeat(2000)],
       ['install', 's'.repeat(16_000)],
+      ['join', 's'.repeat(16_000)],
       ['executable', 'e'.repeat(255)],
       ['steamAppId', '1'.repeat(50)],
       ['igdbId', 'i'.repeat(50)],
@@ -124,6 +126,9 @@ describe('repoManifestSchema', () => {
       ['executables', [1, 2]],
       ['install', 7],
       ['installBlockly', 'workspace'],
+      ['join', 7],
+      ['joinBlockly', 'workspace'],
+      ['joinBlockly', []],
     ];
     for (const [field, value] of badTypes) {
       expect(repoManifestSchema.safeParse(baseManifest({ [field]: value })).success).toBe(false);
@@ -161,6 +166,20 @@ describe('repoManifestSchema', () => {
 });
 
 describe('buildGameInsert', () => {
+  it('preserves Join independently and defaults old or cleared manifests to null', () => {
+    const files: ExtractedMaps = { images: new Map(), archives: new Map() };
+    const pair = { join: 'join();', joinBlockly: { blocks: { blocks: [] } } };
+    const source = { repoId: 7, newId: 'join-copy' };
+    expect(buildGameInsert(repoManifestSchema.parse(baseManifest({ play: 'play();', ...pair })), files, source))
+      .toMatchObject({ play: 'play();', ...pair, sourceRepoId: 7, sourceGameId: 'remote-game', id: 'join-copy' });
+    for (const fields of [{}, { join: null, joinBlockly: null }]) {
+      expect(buildGameInsert(repoManifestSchema.parse(baseManifest({ play: 'play();', ...fields })), files, source))
+        .toMatchObject({ play: 'play();', join: null, joinBlockly: null });
+    }
+    expect(buildGameInsert(repoManifestSchema.parse(baseManifest({ join: '', joinBlockly: {} })), files, source))
+      .toMatchObject({ join: '', joinBlockly: {} });
+  });
+
   const extracted: ExtractedMaps = {
     images: new Map([
       ['images/icon.png', '/uploads/games/new-icon.png'],

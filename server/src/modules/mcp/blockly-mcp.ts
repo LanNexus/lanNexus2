@@ -14,7 +14,7 @@ import { broadcast } from '@/ws';
 import { generateHeadlessCode, getHeadlessBlockCatalog } from './blockly-compiler';
 
 const kindSchema = z.enum(['game', 'server']);
-const operationSchema = z.enum(['install', 'uninstall', 'play', 'stop', 'query']);
+const operationSchema = z.enum(['install', 'uninstall', 'play', 'join', 'stop', 'query']);
 type Kind = z.infer<typeof kindSchema>;
 type Operation = z.infer<typeof operationSchema>;
 type ScriptRow = typeof games.$inferSelect | typeof servers.$inferSelect;
@@ -42,22 +42,30 @@ function readTarget(kind: Kind, id: string): { row: ScriptRow; context: Workspac
 }
 
 function scriptState(target: { row: ScriptRow; context: WorkspaceContext }, operation: Operation) {
-  const workspaceKey = `${operation}Blockly` as 'installBlockly' | 'uninstallBlockly' | 'playBlockly' | 'stopBlockly' | 'queryBlockly';
-  const script = target.row[operation];
-  const workspace = target.row[workspaceKey];
+  const workspaceKey = `${operation}Blockly` as 'installBlockly' | 'uninstallBlockly' | 'playBlockly' | 'joinBlockly' | 'stopBlockly' | 'queryBlockly';
+  const row = target.row as typeof games.$inferSelect;
+  const script = row[operation];
+  const workspace = row[workspaceKey];
   const revision = createHash('sha256').update(JSON.stringify({ script, workspace, context: target.context })).digest('hex');
   return { script, workspace, revision };
 }
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 
+function assertOperation(kind: Kind, operation?: Operation) {
+  if (kind === 'server' && operation === 'join') throw new Error('Join Server is only available for games');
+}
+
 function createBlocklyServer(): McpServer {
   const server = new McpServer({ name: 'lannexus-blockly', version: '1.0.0' }, { maxToolInputElements: 10000 });
   server.registerTool('list_block_types', {
     description: 'List available Blockly types, inputs, field names, default serialized states, and connection types for a game or server editor.',
-    inputSchema: { kind: kindSchema },
+    inputSchema: { kind: kindSchema, operation: operationSchema.optional() },
     annotations: { readOnlyHint: true },
-  }, async ({ kind }) => result(getHeadlessBlockCatalog(kind)));
+  }, async ({ kind, operation }) => {
+    assertOperation(kind, operation);
+    return result(getHeadlessBlockCatalog(kind, operation));
+  });
   server.registerTool('list_script_targets', {
     description: 'List game or dedicated-server IDs and names. Results are limited to 100 per page.',
     inputSchema: { kind: kindSchema, offset: z.number().int().min(0).default(0) },
@@ -69,6 +77,7 @@ function createBlocklyServer(): McpServer {
     description: 'Read one saved Blockly workspace and its generated script. Save the returned revision before updating.',
     inputSchema: { kind: kindSchema, id: z.string().min(1).max(100), operation: operationSchema },
   }, async ({ kind, id, operation }) => {
+    assertOperation(kind, operation);
     const target = readTarget(kind, id);
     return result({ ...scriptState(target, operation), context: target.context });
   });
@@ -81,9 +90,10 @@ function createBlocklyServer(): McpServer {
     },
     annotations: { destructiveHint: true, readOnlyHint: false },
   }, async ({ kind, id, operation, expectedRevision, workspace }) => {
+    assertOperation(kind, operation);
     const target = readTarget(kind, id);
     if (scriptState(target, operation).revision !== expectedRevision) throw new Error('Script changed; read it again before updating');
-    const script = generateHeadlessCode(workspace, target.context);
+    const script = generateHeadlessCode(workspace, target.context, operation);
     if (script.length > 100000) throw new Error('Generated script exceeds 100000 characters');
     const workspaceKey = `${operation}Blockly`;
     const parsed = parseId(kind, id);

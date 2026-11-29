@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { Game } from '@/db/schema';
 import { GameResource } from '@/modules/games/games.resource';
+import type { SerializedGame } from '@/ws/events';
 
 function game(type: string, archive: string | null): Game {
   return {
@@ -12,6 +13,7 @@ function game(type: string, archive: string | null): Game {
     gamedigType: 'valve', queryPort: 27015,
     install: 'await installArchive();', uninstall: 'await removeInstall();',
     play: 'await run(executable);', stop: 'await stop();', query: 'return "query";',
+    join: null, joinBlockly: null,
     installBlockly: { blocks: [] }, uninstallBlockly: null, playBlockly: null,
     stopBlockly: null, queryBlockly: null,
     createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-01'),
@@ -19,7 +21,18 @@ function game(type: string, archive: string | null): Game {
 }
 
 describe('archive game serialization', () => {
-  it.each(['FPS', 'custom', 'archive', 'Other', 'Legacy Arena'])('serializes stored %s as exact Custom without changing the archive, scripts, or source', (type) => {
+  it('exposes Join independently in the API and WebSocket game contract', () => {
+    const source = game('FPS', null);
+    source.join = 'await run(executable, { connect: gameServerIp });';
+    source.joinBlockly = { blocks: { blocks: [] } };
+    const serialized: SerializedGame = new GameResource(source).toArray();
+    expect(serialized.join).toBe(source.join);
+    expect(serialized.joinBlockly).toEqual(source.joinBlockly);
+    expect(serialized.play).toBe(source.play);
+    expect(GameResource.make(game('FPS', null))).toMatchObject({ join: null, joinBlockly: null });
+  });
+
+  it.each(['FPS', 'custom', 'archive', 'Other', 'Legacy Arena', ''])('serializes stored %s as exact Custom without changing the archive, scripts, or source', (type) => {
     const source = game(type, '  /uploads/games/archives/fixture.zip  ');
     const original = structuredClone(source);
     Object.freeze(source);

@@ -36,11 +36,13 @@ export interface SerializedGame {
   install: string | null;
   uninstall: string | null;
   play: string | null;
+  join: string | null;
   stop: string | null;
   query: string | null;
   installBlockly: Record<string, unknown> | null;
   uninstallBlockly: Record<string, unknown> | null;
   playBlockly: Record<string, unknown> | null;
+  joinBlockly: Record<string, unknown> | null;
   stopBlockly: Record<string, unknown> | null;
   queryBlockly: Record<string, unknown> | null;
   createdAt: Date | string;
@@ -60,6 +62,7 @@ export interface SerializedServer {
   archive: string | null;
   archiveChecksum: string | null;
   executable: string | null;
+  steamAppId: string | null;
   gamedigType: string | null;
   queryPort: number | null;
   serverPort: number | null;

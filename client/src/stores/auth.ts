@@ -4,9 +4,18 @@ import * as authApi from '../api/auth';
 import type { AuthUser } from '../api/auth';
 import { useThemeStore } from './theme';
 
+function getSessionStorage() {
+  try {
+    return typeof window === 'undefined' ? undefined : window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const skipCloudSignInKey = 'lannexus-signed-out';
   const pendingCloudShareKey = 'lannexus-cloud-share';
+  const tabStorage = getSessionStorage();
   const user = ref<AuthUser | null>(null);
   const loading = ref(false);
   /** True once the session has been resolved, so guards can tell "not loaded yet" from "logged out". */
@@ -17,9 +26,10 @@ export const useAuthStore = defineStore('auth', () => {
   const cloudSignupUrl = ref<string>();
   const cloudSignInUrl = ref<string>();
   const cloudShareUrl = ref<string>();
-  const cloudAutoSignInAllowed = ref(sessionStorage.getItem(skipCloudSignInKey) !== '1');
+  const cloudAutoSignInAllowed = ref(tabStorage?.getItem(skipCloudSignInKey) !== '1');
 
-  async function loadConfig() {
+  async function loadConfig({ background = false } = {}) {
+    if (!background) discordEnabled.value = false;
     const config = await authApi.getAuthConfig();
     discordEnabled.value = config.mode === 'discord';
     cloudEnabled.value = config.cloudEnabled === true;
@@ -29,7 +39,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function allowCloudAutoSignIn() {
-    sessionStorage.removeItem(skipCloudSignInKey);
+    tabStorage?.removeItem(skipCloudSignInKey);
     cloudAutoSignInAllowed.value = true;
   }
 
@@ -50,9 +60,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function shareCloudSession() {
-    if (sessionStorage.getItem(pendingCloudShareKey) !== '1') return false;
+    if (tabStorage?.getItem(pendingCloudShareKey) !== '1') return false;
     if (!user.value) {
-      sessionStorage.removeItem(pendingCloudShareKey);
+      tabStorage.removeItem(pendingCloudShareKey);
       return false;
     }
     try {
@@ -61,7 +71,7 @@ export const useAuthStore = defineStore('auth', () => {
       return false;
     }
     if (!cloudShareUrl.value || new URL(cloudShareUrl.value).origin !== window.location.origin) return false;
-    sessionStorage.removeItem(pendingCloudShareKey);
+    tabStorage.removeItem(pendingCloudShareKey);
     window.location.replace(cloudShareUrl.value);
     return true;
   }
@@ -88,14 +98,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(email: string, password: string) {
     user.value = await authApi.login(email, password);
-    sessionStorage.removeItem(pendingCloudShareKey);
+    tabStorage?.removeItem(pendingCloudShareKey);
     allowCloudAutoSignIn();
   }
 
   async function loginWithCloud(username: string, password: string) {
     user.value = await authApi.cloudLogin(username, password);
     allowCloudAutoSignIn();
-    sessionStorage.setItem(pendingCloudShareKey, '1');
+    tabStorage?.setItem(pendingCloudShareKey, '1');
   }
 
   async function register(
@@ -105,14 +115,14 @@ export const useAuthStore = defineStore('auth', () => {
     avatarOptions?: Record<string, unknown>,
   ) {
     user.value = await authApi.register(email, password, displayName, avatarOptions);
-    sessionStorage.removeItem(pendingCloudShareKey);
+    tabStorage?.removeItem(pendingCloudShareKey);
     allowCloudAutoSignIn();
   }
 
   async function logout() {
     await authApi.logout();
-    sessionStorage.setItem(skipCloudSignInKey, '1');
-    sessionStorage.removeItem(pendingCloudShareKey);
+    tabStorage?.setItem(skipCloudSignInKey, '1');
+    tabStorage?.removeItem(pendingCloudShareKey);
     cloudAutoSignInAllowed.value = false;
     user.value = null;
   }

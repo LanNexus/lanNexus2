@@ -22,6 +22,7 @@ export interface AgentConfig {
   token: string | null;
   /** Permit lifecycle execution over the controller's insecure ws transport. Defaults to false. */
   allowInsecureExecution?: boolean;
+  steamcmdPath?: string;
   /** LAN IP reported to the server. */
   ip: string;
   /** Heartbeat interval in milliseconds. */
@@ -61,7 +62,9 @@ export const CONFIG_HELP = `Usage: ${isStandalone ? 'lannexus-agent' : 'bun run 
       Allow lifecycle scripts over the controller WebSocket when it uses HTTP.
       Default: false. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
       HTTPS permits execution by default; HTTP requires this explicit opt-in.
-      The agent HTTP API never executes lifecycle scripts.`;
+      The agent HTTP API never executes lifecycle scripts.
+  --steamcmd-path <absolute-path>
+      SteamCMD executable for anonymous installs. Environment: AGENT_STEAMCMD_PATH.`;
 
 /** Source package directory or directory containing the standalone executable. */
 export function projectRoot(): string {
@@ -154,6 +157,13 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
   }
 
   const dataDirRaw = readString(args, 'data-dir', 'AGENT_DATA_DIR');
+  const steamcmdPath = readString(args, 'steamcmd-path', 'AGENT_STEAMCMD_PATH');
+  if (args.has('steamcmd-path') && !args.get('steamcmd-path')?.trim()) {
+    throw new Error('Invalid steamcmd-path: expected an absolute executable path');
+  }
+  if (steamcmdPath !== undefined && !isAbsolute(steamcmdPath)) {
+    throw new Error('Invalid steamcmd-path: expected an absolute executable path');
+  }
   const dataDir = dataDirRaw === undefined
     ? join(root, 'data')
     : isAbsolute(dataDirRaw)
@@ -185,6 +195,7 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
     name: readString(args, 'name', 'AGENT_NAME') ?? hostname(),
     token,
     allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION'),
+    steamcmdPath,
     ip: readString(args, 'ip', 'AGENT_IP') ?? detectLanIp(),
     interval: parseInteger(
       readString(args, 'interval', 'AGENT_INTERVAL'),

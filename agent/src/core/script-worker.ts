@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import { terminateWindowsProcessTree } from './platform';
 
-interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string; userProfile?: string }
+interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string; userProfile?: string; steamcmdPath?: string }
 const input = JSON.parse(await Bun.stdin.text()) as WorkerInput;
 const { command, root, controller } = input;
 const send = (value: unknown) => process.send?.(value);
@@ -141,7 +141,15 @@ try {
     throw new Error('Saved Blockly workspace has no generated JavaScript; save the script again');
   }
   if (command.operation === 'install') {
-    if (typeof fields.archive === 'string') {
+    if (typeof fields.steam_app_id === 'string') {
+      if (!input.steamcmdPath) throw new Error('SteamCMD path is required for Steam installs; configure --steamcmd-path or AGENT_STEAMCMD_PATH');
+      await rm(await path(runtime.packageFile), { force: true });
+      try {
+        await launch(input.steamcmdPath, ['+force_install_dir', root, '+login', 'anonymous', '+app_update', fields.steam_app_id, 'validate', '+quit'], root, false);
+      } catch (error) {
+        throw new Error(`SteamCMD failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (typeof fields.archive === 'string') {
       if (typeof fields.archive_checksum !== 'string' || !/^[a-f\d]{64}$/i.test(fields.archive_checksum)) throw new Error('Install requires SHA-256 archive checksum');
       await downloadUpload(controller, fields.archive, runtime.packageFile, fields.archive_checksum);
       if (!hasScript) await extractZip(root, runtime.packageFile, root);

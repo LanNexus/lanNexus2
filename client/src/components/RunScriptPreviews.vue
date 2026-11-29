@@ -7,27 +7,31 @@ const scripts = [
   { key: 'install', workspace: 'installBlockly', label: 'Install' },
   { key: 'uninstall', workspace: 'uninstallBlockly', label: 'Uninstall' },
   { key: 'play', workspace: 'playBlockly', label: 'Play' },
+  { key: 'join', workspace: 'joinBlockly', label: 'Join Server' },
   { key: 'stop', workspace: 'stopBlockly', label: 'Stop' },
   { key: 'query', workspace: 'queryBlockly', label: 'Query' },
 ] as const;
 
 type Script = typeof scripts[number];
-type ScriptRecord = Record<Script['key'], string | null> & Record<Script['workspace'], Record<string, unknown> | null>;
+type ScriptRecord = Record<Exclude<Script['key'], 'join'>, string | null> &
+  Record<Exclude<Script['workspace'], 'joinBlockly'>, Record<string, unknown> | null> &
+  { join?: string | null; joinBlockly?: Record<string, unknown> | null };
 
 const props = defineProps<{
   record: ScriptRecord;
+  includeJoin?: boolean;
   showAgentDefaults?: boolean;
   serverConfigs?: ServerConfig[];
   serverConfigFields?: { key: string }[];
   serverLibraryFiles?: ServerLibraryFile[];
 }>();
 
-function savedWorkspace(state: Record<string, unknown> | null) {
+function savedWorkspace(state: Record<string, unknown> | null | undefined) {
   const blocks = state?.blocks as { blocks?: unknown } | undefined;
   return Array.isArray(blocks?.blocks) && blocks.blocks.length ? state : null;
 }
 
-const previews = computed(() => scripts.map(({ key, workspace, label }) => ({
+const previews = computed(() => scripts.filter(({ key }) => key !== 'join' || props.includeJoin).map(({ key, workspace, label }) => ({
   key,
   label,
   workspace: savedWorkspace(props.record[workspace]),

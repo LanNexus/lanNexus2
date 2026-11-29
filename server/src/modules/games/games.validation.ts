@@ -1,4 +1,16 @@
 import { z } from 'zod';
+import { validateWorkspaceOperation } from '@/modules/mcp/blockly-compiler';
+
+const joinWorkspaceSchema = z.record(z.unknown()).superRefine((workspace, context) => {
+  try {
+    validateWorkspaceOperation(workspace, 'join');
+  } catch (error) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: error instanceof Error ? error.message : 'Invalid Join Server workspace',
+    });
+  }
+});
 
 const IMAGE_FIELDS = ['icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
 
@@ -39,18 +51,20 @@ export const createGameSchema = z.object({
   // GameDig protocol type for server status queries
   gamedigType: z.string().min(1).max(64).optional(),
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
-  // Run scripts — JavaScript source strings executed by the Agent.
+  // Game scripts are executed by the player client, not the host agent.
   // Nullable so a cleared script is persisted as NULL (undefined would mean
   // "leave unchanged" on update, making it impossible to clear a script).
   install: z.string().max(100_000).nullable().optional(),
   uninstall: z.string().max(100_000).nullable().optional(),
   play: z.string().max(100_000).nullable().optional(),
+  join: z.string().max(100_000).nullable().optional(),
   stop: z.string().max(100_000).nullable().optional(),
   query: z.string().max(100_000).nullable().optional(),
   // Blockly workspace JSON for visual editing
   installBlockly: z.record(z.unknown()).optional(),
   uninstallBlockly: z.record(z.unknown()).optional(),
   playBlockly: z.record(z.unknown()).optional(),
+  joinBlockly: joinWorkspaceSchema.nullable().optional(),
   stopBlockly: z.record(z.unknown()).optional(),
   queryBlockly: z.record(z.unknown()).optional(),
   // Archive (zip file path, e.g. /uploads/games/archives/abc.zip)

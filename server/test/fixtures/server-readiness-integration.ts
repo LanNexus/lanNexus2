@@ -59,7 +59,7 @@ const [created] = await db.insert(servers).values({ name: 'Readiness instance', 
   archive: '/uploads/games/archives/readiness.zip', archiveChecksum: 'a'.repeat(64) }).returning();
 assert(created);
 const id = created.id;
-const commands: Array<{ commandId: string; operation: string; serverId: number }> = [];
+const commands: Array<{ commandId: string; operation: string; serverId: number; input: Record<string, unknown> }> = [];
 const events: Array<{ type: string; payload: { server?: { id: number }; id?: number } }> = [];
 const errors: unknown[] = [];
 const agent = new WebSocket(origin.replace('http:', 'ws:') + '/ws/agent', {
@@ -136,7 +136,29 @@ try {
   agent.send(JSON.stringify({ type: 'agent:hello', payload: { capabilities: ['lifecycle:v1'] } }));
   await new Promise<void>(resolve => { agent.once('pong', () => resolve()); agent.ping(); });
 
-  if (scenario === 'concurrentstart') {
+  if (scenario === 'steammanual' || scenario === 'steamautomatic') {
+    await db.update(games).set({ archive: null }).where(eq(games.id, gameId));
+    await db.update(servers).set({ steamAppId: '232330',
+      archive: scenario === 'steammanual' ? '/uploads/servers/archives/missing.zip' : null, archiveChecksum: null,
+      isInstalled: false, installStatus: 'idle', install: 'await log("configure");',
+      installBlockly: { blocks: { blocks: [] } } }).where(eq(servers.id, id));
+    if (scenario === 'steamautomatic') {
+      await db.insert(agents).values({ name: 'Other host', os: 'linux', ip: '127.0.0.2', status: 'online' });
+      const otherGameId = crypto.randomUUID();
+      await db.insert(games).values({ id: otherGameId, name: 'Other game', type: 'archive' });
+      await db.insert(servers).values({ name: 'Other instance', gameId: otherGameId, agentId: host.id, status: 'running' });
+    }
+    const response = await request(scenario === 'steammanual' ? `servers/${id}/install` : `games/${gameId}/get-or-start`, 'POST');
+    assert.equal(response.status, 202, await response.text());
+    await eventually(() => commands.some(command => command.operation === 'install'), 'SteamCMD install command');
+    const command = commands.find(command => command.operation === 'install')!;
+    assert.equal(command.serverId, id);
+    assert.equal(command.input.steam_app_id, '232330');
+    assert.equal(command.input.archive, null);
+    assert.equal(command.input.archive_checksum, null);
+    assert.equal(command.input.install_script, 'await log("configure");');
+    assert.equal((await row()).installStatus, 'installing');
+  } else if (scenario === 'concurrentstart') {
     const responses = await Promise.all(Array.from({ length: 4 }, () => request(`servers/${id}/start`, 'POST')));
     for (const response of responses) assert.equal(response.status, 202, await response.text());
     await eventually(() => commands.some(command => command.operation === 'start'), 'claimed start command');
@@ -167,6 +189,7 @@ try {
     assert.equal(new Set(targets).size, 1, 'every caller waits for the same install');
     assert.equal(targets[0], rows[0]!.id);
     assert.equal(commands.filter(command => command.operation === 'install').length, 1, 'only the install claimant dispatches');
+    assert.equal(Object.hasOwn(commands.find(command => command.operation === 'install')!.input, 'steam_app_id'), false);
     assert.equal(commands.filter(command => command.operation === 'start').length, 0);
     assert.equal(rows[0]!.installStatus, 'installing');
     for (const operation of ['start', 'stop']) {

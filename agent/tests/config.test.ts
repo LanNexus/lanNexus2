@@ -142,6 +142,28 @@ describe('execution transport config', () => {
   });
 });
 
+describe('SteamCMD config', () => {
+  it('uses an absolute CLI or environment path, with CLI precedence', () => {
+    const previous = process.env.AGENT_STEAMCMD_PATH;
+    const environmentPath = join(tmpdir(), 'steamcmd-env');
+    const cliPath = join(tmpdir(), 'steamcmd cli');
+    try {
+      delete process.env.AGENT_STEAMCMD_PATH;
+      expect(resolveConfig(['--server', 'localhost']).steamcmdPath).toBeUndefined();
+      process.env.AGENT_STEAMCMD_PATH = environmentPath;
+      expect(resolveConfig(['--server', 'localhost']).steamcmdPath).toBe(environmentPath);
+      expect(resolveConfig(['--server', 'localhost', '--steamcmd-path', cliPath]).steamcmdPath).toBe(cliPath);
+      expect(() => resolveConfig(['--server', 'localhost', '--steamcmd-path'])).toThrow('absolute executable path');
+      expect(() => resolveConfig(['--server', 'localhost', '--steamcmd-path', 'relative/steamcmd'])).toThrow('absolute executable path');
+      process.env.AGENT_STEAMCMD_PATH = 'relative/steamcmd';
+      expect(() => resolveConfig(['--server', 'localhost'])).toThrow('absolute executable path');
+    } finally {
+      if (previous === undefined) delete process.env.AGENT_STEAMCMD_PATH;
+      else process.env.AGENT_STEAMCMD_PATH = previous;
+    }
+  });
+});
+
 describe('loadState/saveState', () => {
   it('round-trips the persisted state', () => {
     const dir = makeTempDir('agent-config-');

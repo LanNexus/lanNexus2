@@ -19,6 +19,18 @@ describe('createGameSchema', () => {
       expect(updateGameSchema.safeParse({ icon }).success).toBe(false);
     }
   });
+
+  it('rejects acquisition blocks in Join through create, PATCH, and finder overrides', () => {
+    const joinBlockly = {
+      blocks: { blocks: [{ type: 'start', inputs: { DO: { block: { type: 'get_or_start_server', disabled: true } } } }] },
+    };
+    expect(createGameSchema.safeParse({ name: 'Game', type: 'FPS', joinBlockly }).success).toBe(false);
+    expect(updateGameSchema.safeParse({ joinBlockly }).success).toBe(false);
+    expect(importGameSchema.safeParse({ rawgId: '1', overrides: { joinBlockly } }).success).toBe(false);
+    expect(updateGameSchema.safeParse({ playBlockly: joinBlockly }).success).toBe(true);
+    expect(updateGameSchema.safeParse({ joinBlockly: null }).success).toBe(true);
+  });
+
   it('accepts platform metadata without defaulting omitted PATCH fields', () => {
     for (const platform of ['steam', 'archive'] as const) {
       expect(createGameSchema.parse({ name: 'Game', type: 'FPS', platform }).platform).toBe(platform);
@@ -131,8 +143,8 @@ describe('game platform', () => {
   });
 });
 
-describe('script fields (install/uninstall/play/stop/query)', () => {
-  const scriptFields = ['install', 'uninstall', 'play', 'stop', 'query'] as const;
+describe('script fields (install/uninstall/play/join/stop/query)', () => {
+  const scriptFields = ['install', 'uninstall', 'play', 'join', 'stop', 'query'] as const;
 
   describe('createGameSchema', () => {
     it('accepts null for every script field and preserves it', () => {
@@ -263,49 +275,56 @@ describe('script fields (install/uninstall/play/stop/query)', () => {
   });
 });
 
+describe('game Join contracts', () => {
+  it('preserves the independent pair on create, PATCH, and finder overrides', () => {
+    const pair = { join: 'await run(executable, { connect: gameServerIp });', joinBlockly: { blocks: { blocks: [] } } };
+    expect(createGameSchema.parse({ name: 'Game', type: 'FPS', play: 'play();', ...pair }))
+      .toMatchObject({ play: 'play();', ...pair });
+    expect(updateGameSchema.parse(pair)).toEqual(pair);
+    expect(importGameSchema.parse({ rawgId: '1', overrides: pair }).overrides).toEqual(pair);
+  });
+
+  it('preserves explicit clears and leaves omitted fields absent', () => {
+    const pair = { join: null, joinBlockly: null };
+    expect(updateGameSchema.parse(pair)).toEqual(pair);
+    expect(createGameSchema.parse({ name: 'Game', type: 'FPS', ...pair })).toMatchObject(pair);
+    expect(importGameSchema.parse({ igdbId: '1', overrides: pair }).overrides).toEqual(pair);
+    for (const parsed of [updateGameSchema.parse({ play: 'play();' }), createGameSchema.parse({ name: 'Game', type: 'FPS' })]) {
+      expect(parsed).not.toHaveProperty('join');
+      expect(parsed).not.toHaveProperty('joinBlockly');
+    }
+  });
+
+  it('enforces the existing script limit and record workspace shape', () => {
+    for (const schema of [createGameSchema.partial(), updateGameSchema]) {
+      expect(schema.safeParse({ join: 'a'.repeat(100_000), joinBlockly: {} }).success).toBe(true);
+      expect(schema.safeParse({ join: '' }).success).toBe(true);
+      expect(schema.safeParse({ join: 'a'.repeat(100_001) }).success).toBe(false);
+      expect(schema.safeParse({ join: 42 }).success).toBe(false);
+      expect(schema.safeParse({ joinBlockly: [] }).success).toBe(false);
+    }
+  });
+});
+
 describe('createGameSchema igdbId', () => {
   it('accepts an optional igdbId', () => {
-    const result = createGameSchema.safeParse({
-      name: 'Test Game',
-      type: 'FPS',
-      igdbId: '12345',
-    });
-    expect(result.success).toBe(true);
+    expect(createGameSchema.safeParse({ name: 'Test Game', type: 'FPS', igdbId: '12345' }).success).toBe(true);
   });
 
   it('accepts an igdbId of exactly 50 characters', () => {
-    const result = createGameSchema.safeParse({
-      name: 'Test Game',
-      type: 'FPS',
-      igdbId: 'i'.repeat(50),
-    });
-    expect(result.success).toBe(true);
+    expect(createGameSchema.safeParse({ name: 'Test Game', type: 'FPS', igdbId: 'i'.repeat(50) }).success).toBe(true);
   });
 
   it('rejects an igdbId longer than 50 characters', () => {
-    const result = createGameSchema.safeParse({
-      name: 'Test Game',
-      type: 'FPS',
-      igdbId: 'i'.repeat(51),
-    });
-    expect(result.success).toBe(false);
+    expect(createGameSchema.safeParse({ name: 'Test Game', type: 'FPS', igdbId: 'i'.repeat(51) }).success).toBe(false);
   });
 
   it('rejects a non-string igdbId', () => {
-    const result = createGameSchema.safeParse({
-      name: 'Test Game',
-      type: 'FPS',
-      igdbId: 12345,
-    });
-    expect(result.success).toBe(false);
+    expect(createGameSchema.safeParse({ name: 'Test Game', type: 'FPS', igdbId: 12345 }).success).toBe(false);
   });
 
   it('allows omitting igdbId', () => {
-    const result = createGameSchema.safeParse({
-      name: 'Test Game',
-      type: 'FPS',
-    });
-    expect(result.success).toBe(true);
+    expect(createGameSchema.safeParse({ name: 'Test Game', type: 'FPS' }).success).toBe(true);
   });
 });
 
@@ -319,15 +338,11 @@ describe('importGameSchema', () => {
   });
 
   it('accepts both rawgId and igdbId', () => {
-    expect(
-      importGameSchema.safeParse({ rawgId: 'rawg-1', igdbId: 'igdb-1' }).success,
-    ).toBe(true);
+    expect(importGameSchema.safeParse({ rawgId: 'rawg-1', igdbId: 'igdb-1' }).success).toBe(true);
   });
 
   it('accepts sgdbId alongside igdbId', () => {
-    expect(
-      importGameSchema.safeParse({ igdbId: 'igdb-1', sgdbId: 'sgdb-1' }).success,
-    ).toBe(true);
+    expect(importGameSchema.safeParse({ igdbId: 'igdb-1', sgdbId: 'sgdb-1' }).success).toBe(true);
   });
 
   it('rejects a request without rawgId or igdbId', () => {
@@ -339,12 +354,8 @@ describe('importGameSchema', () => {
   it('enforces the 50 character limit on ids', () => {
     expect(importGameSchema.safeParse({ rawgId: 'r'.repeat(51) }).success).toBe(false);
     expect(importGameSchema.safeParse({ igdbId: 'i'.repeat(51) }).success).toBe(false);
-    expect(
-      importGameSchema.safeParse({ igdbId: 'i'.repeat(50), sgdbId: 's'.repeat(51) }).success,
-    ).toBe(false);
-    expect(
-      importGameSchema.safeParse({ rawgId: 'r'.repeat(50), igdbId: 'i'.repeat(50) }).success,
-    ).toBe(true);
+    expect(importGameSchema.safeParse({ igdbId: 'i'.repeat(50), sgdbId: 's'.repeat(51) }).success).toBe(false);
+    expect(importGameSchema.safeParse({ rawgId: 'r'.repeat(50), igdbId: 'i'.repeat(50) }).success).toBe(true);
   });
 
   it('rejects non-string ids', () => {
@@ -356,50 +367,35 @@ describe('importGameSchema', () => {
 
 describe('finderDetailsSchema', () => {
   it('accepts a rawg provider', () => {
-    expect(
-      finderDetailsSchema.safeParse({ provider: 'rawg', externalId: '123' }).success,
-    ).toBe(true);
+    expect(finderDetailsSchema.safeParse({ provider: 'rawg', externalId: '123' }).success).toBe(true);
   });
 
   it('accepts an igdb provider', () => {
-    expect(
-      finderDetailsSchema.safeParse({ provider: 'igdb', externalId: '123' }).success,
-    ).toBe(true);
+    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: '123' }).success).toBe(true);
   });
 
   it('rejects an unsupported provider', () => {
-    expect(
-      finderDetailsSchema.safeParse({ provider: 'steamgriddb', externalId: '123' }).success,
-    ).toBe(false);
+    expect(finderDetailsSchema.safeParse({ provider: 'steamgriddb', externalId: '123' }).success).toBe(false);
   });
 
   it('requires a non-empty externalId', () => {
-    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: '' }).success).toBe(
-      false,
-    );
+    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: '' }).success).toBe(false);
     expect(finderDetailsSchema.safeParse({ provider: 'igdb' }).success).toBe(false);
   });
 
   it('enforces the externalId length limit', () => {
-    expect(
-      finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 'e'.repeat(50) }).success,
-    ).toBe(true);
-    expect(
-      finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 'e'.repeat(51) }).success,
-    ).toBe(false);
+    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 'e'.repeat(50) }).success).toBe(true);
+    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 'e'.repeat(51) }).success).toBe(false);
   });
 
   it('rejects a non-string externalId', () => {
-    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 123 }).success).toBe(
-      false,
-    );
+    expect(finderDetailsSchema.safeParse({ provider: 'igdb', externalId: 123 }).success).toBe(false);
   });
 });
 
 describe('downloadArtworkSchema', () => {
   it('accepts a partial selection without metadata provider IDs', () => {
-    expect(downloadArtworkSchema.parse({ sgdbId: '123', assets: { icon: 4 } }))
-      .toEqual({ sgdbId: '123', assets: { icon: 4 } });
+    expect(downloadArtworkSchema.parse({ sgdbId: '123', assets: { icon: 4 } })).toEqual({ sgdbId: '123', assets: { icon: 4 } });
   });
 
   it('rejects empty selections, invalid IDs, and unknown categories', () => {

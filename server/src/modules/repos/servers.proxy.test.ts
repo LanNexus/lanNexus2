@@ -51,6 +51,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     archive: null,
     archiveChecksum: null,
     executable: null,
+    steamAppId: null,
     gamedigType: null,
     queryPort: null,
     serverPort: null,

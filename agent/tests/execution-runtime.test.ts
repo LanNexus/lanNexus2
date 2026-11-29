@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
@@ -275,6 +275,68 @@ test('install downloads checksum-bound controller ZIP and records local installe
     const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
     expect(await Bun.file(join(root, 'instances', namespace, '7', '1', 'server.txt')).text()).toBe('installed');
   } finally { await runner.close(); controller.stop(true); }
+});
+
+test.skipIf(process.platform !== 'linux')('SteamCMD installs use literal arguments and sanitized environment before the saved script', async () => {
+  const root = await temporary(), dataDir = join(root, 'data space;literal');
+  const steamcmdPath = join(root, 'steamcmd mock');
+  await Bun.write(steamcmdPath, '#!/bin/sh\nprintf "%s\\n" "$@" > steam-args.txt\n[ -z "$AGENT_TOKEN" ] || exit 9\n[ "$6" != "999" ] || exit 17\nprintf installed > steam-installed.txt\n');
+  await chmod(steamcmdPath, 0o755);
+  const server = 'http://localhost:3000';
+  const reports: Array<Record<string, unknown>> = [];
+  const errors: string[] = [];
+  const capturedLogger = { info() {}, warn() {}, debug() {}, error(...args: unknown[]) { errors.push(args.map(String).join(' ')); } } as unknown as AgentLogger;
+  const client = { agentId: 7, token: 'secret', async reportRunStatus() {}, async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); } } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir, server, ip: '127.0.0.1', allowInsecureExecution: true, steamcmdPath } as AgentConfig, capturedLogger, client);
+  const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+  const instance = (id: number) => join(dataDir, 'instances', namespace, '7', String(id));
+  const script = "if (await Bun.file(installPath + '/steam-installed.txt').text() !== 'installed') throw new Error('SteamCMD did not finish'); await createFile(installPath, 'configured.txt', ['done']);";
+  const previousToken = process.env.AGENT_TOKEN;
+  process.env.AGENT_TOKEN = 'must-not-reach-steamcmd';
+  try {
+    for (const [id, appId, installScript] of [[1, '12345', script], [2, '42', null], [3, '999', script]] as const) {
+      const now = Date.now();
+      const command = { version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: id, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+        input: { game_server_id: id, steam_app_id: appId, install_script: installScript,
+          ...(id === 1 ? { archive: `${server}/uploads/servers/archives/unavailable.zip`, archive_checksum: '0'.repeat(64) } : {}) } };
+      expect((await runner.accept(command)).accepted).toBe(true);
+      for (let attempt = 0; reports.length < id && attempt < 200; attempt++) await Bun.sleep(25);
+      expect(reports[id - 1]).toMatchObject(id === 3 ? { isInstalled: false, installStatus: 'failed' } : { isInstalled: true, installStatus: 'idle' });
+      expect((await Bun.file(join(instance(id), 'steam-args.txt')).text()).trim().split('\n')).toEqual([
+        '+force_install_dir', instance(id), '+login', 'anonymous', '+app_update', appId, 'validate', '+quit',
+      ]);
+    }
+    expect(await Bun.file(join(instance(1), 'configured.txt')).text()).toBe('done');
+    expect(await Bun.file(join(instance(2), 'steam-installed.txt')).text()).toBe('installed');
+    expect(await Bun.file(join(instance(3), 'configured.txt')).exists()).toBe(false);
+    expect(errors.some(message => message.includes('SteamCMD failed: Process exited with code 17'))).toBe(true);
+    const now = Date.now();
+    expect((await runner.accept({ version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 4, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+      input: { game_server_id: 4, steam_app_id: '123;touch injected' } })).accepted).toBe(false);
+  } finally {
+    await runner.close();
+    if (previousToken === undefined) delete process.env.AGENT_TOKEN;
+    else process.env.AGENT_TOKEN = previousToken;
+  }
+});
+
+test('Steam install without configured executable fails before the saved script', async () => {
+  const root = await temporary(), server = 'http://localhost:3000';
+  const reports: Array<Record<string, unknown>> = [];
+  const errors: string[] = [];
+  const capturedLogger = { info() {}, warn() {}, debug() {}, error(...args: unknown[]) { errors.push(args.map(String).join(' ')); } } as unknown as AgentLogger;
+  const client = { agentId: 7, token: 'secret', async reportRunStatus() {}, async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); } } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir: root, server, ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig, capturedLogger, client);
+  try {
+    const now = Date.now();
+    expect((await runner.accept({ version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 1, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
+      input: { game_server_id: 1, steam_app_id: '42', install_script: "await createFile(installPath, 'configured.txt', ['done']);" } })).accepted).toBe(true);
+    for (let attempt = 0; !reports.length && attempt < 200; attempt++) await Bun.sleep(25);
+    expect(reports[0]).toMatchObject({ isInstalled: false, installStatus: 'failed' });
+    expect(errors.some(message => message.includes('configure --steamcmd-path or AGENT_STEAMCMD_PATH'))).toBe(true);
+    const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+    expect(await Bun.file(join(root, 'instances', namespace, '7', '1', 'configured.txt')).exists()).toBe(false);
+  } finally { await runner.close(); }
 });
 
 test('saved install script reads each command configuration snapshot in a credential-free worker', async () => {

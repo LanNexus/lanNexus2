@@ -6,7 +6,7 @@ import FormField from './FormField.vue';
 import RunScripts from './RunScripts.vue';
 import LibraryFileAttachments from './LibraryFileAttachments.vue';
 import { useGamesStore } from '../stores/games';
-import { DEFAULT_SERVER_CONFIGS } from '../blocky';
+import { DEFAULT_SERVER_CONFIGS, validateWorkspaceOperation } from '../blocky';
 
 const props = defineProps<{
   /** Existing game to edit. Omit for create mode. */
@@ -79,6 +79,7 @@ const scripts = ref<Record<string, string>>({
   install: props.game?.install ?? '',
   uninstall: props.game?.uninstall ?? '',
   play: props.game?.play ?? '',
+  join: props.game?.join ?? '',
   stop: props.game?.stop ?? '',
   query: props.game?.query ?? '',
 });
@@ -89,6 +90,7 @@ const blockly = ref<Record<string, BlocklyState>>({
   install: (props.game?.installBlockly ?? {}) as BlocklyState,
   uninstall: (props.game?.uninstallBlockly ?? {}) as BlocklyState,
   play: (props.game?.playBlockly ?? {}) as BlocklyState,
+  join: (props.game?.joinBlockly ?? {}) as BlocklyState,
   stop: (props.game?.stopBlockly ?? {}) as BlocklyState,
   query: (props.game?.queryBlockly ?? {}) as BlocklyState,
 });
@@ -166,9 +168,18 @@ function removeArchive() {
   archiveUrl.value = '';
 }
 
+const scriptError = ref('');
+
 function onSubmit() {
   // Flush any block edits that have not emitted a change event yet.
-  runScriptsRef.value?.flush();
+  try {
+    runScriptsRef.value?.flush();
+    validateWorkspaceOperation(blockly.value.join, 'join');
+    scriptError.value = '';
+  } catch (error) {
+    scriptError.value = error instanceof Error ? error.message : 'Invalid workspace';
+    return;
+  }
 
   const payload: Record<string, unknown> = {
     name: form.value.name,
@@ -193,11 +204,13 @@ function onSubmit() {
     install: scripts.value.install || null,
     uninstall: scripts.value.uninstall || null,
     play: scripts.value.play || null,
+    join: scripts.value.join || null,
     stop: scripts.value.stop || null,
     query: scripts.value.query || null,
     installBlockly: Object.keys(blockly.value.install).length ? blockly.value.install : undefined,
     uninstallBlockly: Object.keys(blockly.value.uninstall).length ? blockly.value.uninstall : undefined,
     playBlockly: Object.keys(blockly.value.play).length ? blockly.value.play : undefined,
+    joinBlockly: Object.keys(blockly.value.join).length ? blockly.value.join : null,
     stopBlockly: Object.keys(blockly.value.stop).length ? blockly.value.stop : undefined,
     queryBlockly: Object.keys(blockly.value.query).length ? blockly.value.query : undefined,
   };
@@ -468,17 +481,20 @@ function onSubmit() {
     <RunScripts
       ref="runScriptsRef"
       editor-type="both"
+      script-target="game"
       :include-game-key="form.needsKey"
       :server-configs="DEFAULT_SERVER_CONFIGS"
       :custom-vars="true"
       :install="scripts.install"
       :uninstall="scripts.uninstall"
       :play="scripts.play"
+      :join="scripts.join"
       :stop="scripts.stop"
       :query="scripts.query"
       :install-blockly="props.game?.installBlockly"
       :uninstall-blockly="props.game?.uninstallBlockly"
       :play-blockly="props.game?.playBlockly"
+      :join-blockly="props.game?.joinBlockly"
       :stop-blockly="props.game?.stopBlockly"
       :query-blockly="props.game?.queryBlockly"
       @change="scripts = $event"
@@ -486,6 +502,7 @@ function onSubmit() {
     />
 
     <!-- Actions -->
+    <p v-if="scriptError" class="text-error text-sm" role="alert">{{ scriptError }}</p>
     <div class="flex gap-2">
       <button type="submit" class="btn btn-primary" :disabled="submitting">
         <span v-if="submitting" class="loading loading-spinner loading-sm"></span>

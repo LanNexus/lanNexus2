@@ -18,6 +18,7 @@ export const lifecycleInputSchema = z.object({
   executable: nullableText,
   archive: z.string().url().max(8192).nullable().optional(),
   archive_checksum: z.string().regex(/^[a-f0-9]{64}$/i).nullable().optional(),
+  steam_app_id: z.string().regex(/^[1-9][0-9]{0,9}$/).nullable().optional(),
   max_players: z.number().int().min(0).max(1_000_000).nullable().optional(),
   server_config: z.unknown().optional(),
   library_files: z.array(z.object({

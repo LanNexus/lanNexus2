@@ -3,6 +3,7 @@ import { javascriptGenerator } from 'blockly/javascript';
 import { BLOCK_TYPES, registerBlocks, registerGenerators } from './blocks.js';
 import { createToolboxConfig, toolboxConfig } from './toolboxes.js';
 import { getServerToolboxContext, setWorkspaceServerContext } from './server-context';
+import { validateWorkspaceOperation, type ScriptOperation } from './operation-context';
 
 declare global {
     interface Window {
@@ -845,7 +846,9 @@ export const loadFromJSON = (
 export function generateHeadlessCode(
     state: Record<string, unknown>,
     context: import('./server-context').ServerWorkspaceContext = {},
+    operation?: ScriptOperation,
 ): string {
+    validateWorkspaceOperation(state, operation);
     ensureRegistered(Blockly);
     const workspace = new Blockly.Workspace();
     Blockly.Events.disable();
@@ -859,12 +862,12 @@ export function generateHeadlessCode(
     }
 }
 
-export function getHeadlessBlockCatalog(editorType: 'game' | 'server') {
+export function getHeadlessBlockCatalog(editorType: 'game' | 'server', operation?: ScriptOperation) {
     ensureRegistered(Blockly);
     const workspace = new Blockly.Workspace();
     Blockly.Events.disable();
     try {
-        const toolbox = createToolboxConfig({ editorType }) as Blockly.utils.toolbox.ToolboxInfo;
+        const toolbox = createToolboxConfig({ editorType, operation }) as Blockly.utils.toolbox.ToolboxInfo;
         const categories = [
             { kind: 'category' as const, name: 'Workspace', contents: [
                 { kind: 'block' as const, type: 'start_block' },

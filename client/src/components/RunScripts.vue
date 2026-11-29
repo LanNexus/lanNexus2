@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import BlocklyEditor from './BlocklyEditor.vue';
-import type { EditorType, ServerConfig, ServerLibraryFile } from '../blocky';
+import { validateWorkspaceOperation, type EditorType, type ServerConfig, type ServerLibraryFile, type ScriptOperation } from '../blocky';
 
 const props = defineProps<{
   /** Install script source */
@@ -10,6 +10,9 @@ const props = defineProps<{
   uninstall?: string;
   /** Play / start script source */
   play?: string;
+  join?: string;
+  joinBlockly?: Record<string, unknown> | null;
+  scriptTarget?: 'game' | 'server';
   /** Stop script source */
   stop?: string;
   /** Query / health-check script source */
@@ -54,6 +57,14 @@ const TABS: ScriptTab[] = [
   { key: 'query', label: 'Query', description: 'Health-check / status query for the server.' },
 ];
 
+const tabs = computed(() => {
+  const result = [...TABS];
+  if (props.scriptTarget === 'game') {
+    result.splice(3, 0, { key: 'join', label: 'Join Server', description: 'Connect the game client to the selected server.' });
+  }
+  return result;
+});
+
 const activeTab = ref('install');
 // Keep fullscreen outside the keyed editor so lifecycle tab switches retain it.
 const isFullscreen = ref(false);
@@ -93,6 +104,7 @@ const scripts = ref<Record<string, string>>({
   install: props.install ?? '',
   uninstall: props.uninstall ?? '',
   play: props.play ?? '',
+  ...(props.scriptTarget === 'game' ? { join: props.join ?? '' } : {}),
   stop: props.stop ?? '',
   query: props.query ?? '',
 });
@@ -103,11 +115,13 @@ const blocklyState = ref<Record<string, BlocklyState>>({
   install: (props.installBlockly ?? {}) as BlocklyState,
   uninstall: (props.uninstallBlockly ?? {}) as BlocklyState,
   play: (props.playBlockly ?? {}) as BlocklyState,
+  ...(props.scriptTarget === 'game' ? { join: (props.joinBlockly ?? {}) as BlocklyState } : {}),
   stop: (props.stopBlockly ?? {}) as BlocklyState,
   query: (props.queryBlockly ?? {}) as BlocklyState,
 });
 
 function onBlocklyChange(code: string, state: Record<string, unknown>) {
+  validateWorkspaceOperation(state, activeTab.value as ScriptOperation);
   scripts.value[activeTab.value] = code;
   blocklyState.value[activeTab.value] = state;
   emit('change', { ...scripts.value });
@@ -120,7 +134,8 @@ function onLoadFailed() {
   emit('update:blockly', { ...blocklyState.value });
 }
 
-const activeTabMeta = computed(() => TABS.find((t) => t.key === activeTab.value)!);
+const activeTabMeta = computed(() => tabs.value.find((t) => t.key === activeTab.value)!);
+const validationError = ref('');
 
 const editorRef = ref<InstanceType<typeof BlocklyEditor> | null>(null);
 
@@ -129,8 +144,11 @@ const editorRef = ref<InstanceType<typeof BlocklyEditor> | null>(null);
  * events are asynchronous, so this catches edits made just before a tab switch
  * or form submit that have not been emitted yet.
  */
-function flushActiveTab() {
+function flushActiveTab(validateSavedJoin = true) {
   const flushed = editorRef.value?.flush();
+  if (props.scriptTarget === 'game' && (validateSavedJoin || activeTab.value === 'join')) {
+    validateWorkspaceOperation(activeTab.value === 'join' && flushed ? flushed.state : blocklyState.value.join, 'join');
+  }
   if (!flushed) return;
   const key = activeTab.value;
   const stateChanged = JSON.stringify(blocklyState.value[key]) !== JSON.stringify(flushed.state);
@@ -150,8 +168,26 @@ const showCodeOnlyWarning = computed(() => {
 
 function handleTabSelect(key: string) {
   if (key === activeTab.value) return;
-  flushActiveTab();
+  try {
+    flushActiveTab(false);
+    validationError.value = '';
+  } catch (error) {
+    validationError.value = error instanceof Error ? error.message : 'Invalid workspace';
+    if (activeTab.value !== 'join') return;
+    const draft = editorRef.value?.getState?.();
+    if (draft) {
+      blocklyState.value.join = draft;
+      emit('update:blockly', { ...blocklyState.value });
+    }
+  }
   activeTab.value = key;
+  if (key === 'join') {
+    try {
+      validateWorkspaceOperation(blocklyState.value.join, 'join');
+    } catch (error) {
+      validationError.value = error instanceof Error ? error.message : 'Invalid workspace';
+    }
+  }
 }
 
 defineExpose({ flush: flushActiveTab });
@@ -161,19 +197,16 @@ defineExpose({ flush: flushActiveTab });
   <div class="card bg-base-100 shadow-md">
     <div class="card-body">
       <h2 class="card-title">Run Scripts</h2>
-      <p class="text-sm opacity-60">
-        Arrange blocks to build each lifecycle script. The generated JavaScript is executed by the Agent on the server.
-      </p>
 
       <Teleport to="body" :disabled="!isFullscreen">
         <div :class="isFullscreen ? 'fixed inset-0 z-[90] flex min-h-0 flex-col bg-base-100 p-4' : ''">
           <!-- Tab navigation -->
-          <div class="tabs tabs-boxed shrink-0 flex-wrap" :class="{ 'mt-4': !isFullscreen }">
+          <div class="tabs tabs-boxed !flex shrink-0 flex-wrap" :class="{ 'mt-4': !isFullscreen }">
             <button
-              v-for="tab in TABS"
+              v-for="tab in tabs"
               :key="tab.key"
               type="button"
-              class="tab"
+              class="tab shrink-0 whitespace-nowrap"
               :class="{ 'tab-active': activeTab === tab.key }"
               @click="handleTabSelect(tab.key)"
             >
@@ -187,6 +220,7 @@ defineExpose({ flush: flushActiveTab });
 
           <!-- Active tab description -->
           <p class="text-xs opacity-50 mt-3 shrink-0 flex-none">{{ activeTabMeta.description }}</p>
+          <p v-if="validationError" class="text-error text-sm" role="alert">{{ validationError }}</p>
 
           <!-- Code-only scripts have no blocks to edit; warn before replacing. -->
           <div v-if="showCodeOnlyWarning" class="alert alert-warning text-sm py-2 mt-3 shrink-0">
@@ -201,6 +235,7 @@ defineExpose({ flush: flushActiveTab });
               :model-value="blocklyState[activeTab] || undefined"
               :code="scripts[activeTab]"
               :editor-type="editorType"
+              :operation="activeTab as ScriptOperation"
               :include-game-key="includeGameKey"
               :server-configs="serverConfigs"
               :server-library-files="serverLibraryFiles"

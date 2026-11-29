@@ -23,6 +23,52 @@ const db = drizzle(sqlite, { schema });
 migrate(db, { migrationsFolder: path.join(import.meta.dir, 'migrations') });
 
 describe('SQLite schema and Drizzle (in-memory)', () => {
+  for (const source of ['feature branch', 'main'] as const) {
+    it(`upgrades an existing ${source} database without replaying its migrations`, () => {
+      const existing = new Database(':memory:');
+      try {
+        const migrationsFolder = path.join(import.meta.dir, 'migrations');
+        const migrations = readMigrationFiles({ migrationsFolder });
+        const earlier = migrations.filter(migration => migration.folderMillis <= 1795203226114);
+        const [repair, join, steam] = migrations.slice(-3);
+        const previous = source === 'main'
+          ? [
+              ...earlier,
+              { ...join!, folderMillis: 1795957304340 },
+              { ...steam!, folderMillis: 1795965517349 },
+              { ...repair!, folderMillis: 1795980000000 },
+            ]
+          : migrations.slice(0, -3);
+        existing.run('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)');
+        const record = existing.query('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
+        for (const migration of previous) {
+          for (const statement of migration.sql) existing.run(statement);
+          record.run(migration.hash, migration.folderMillis);
+        }
+        existing.run("INSERT INTO games(id,name,type,created_at,updated_at) VALUES ('existing-game','Existing','fps',1,1)");
+        if (source === 'main') {
+          existing.run("UPDATE games SET `join` = 'saved join script' WHERE id = 'existing-game'");
+        } else {
+          existing.run("INSERT INTO cloud_settings(id,url) VALUES (1,'https://cloud.example.test')");
+        }
+
+        applyMigrations(existing, migrationsFolder);
+        applyMigrations(existing, migrationsFolder);
+        expect(existing.query('SELECT `join` FROM games WHERE id = ?').get('existing-game')).toEqual({
+          join: source === 'main' ? 'saved join script' : null,
+        });
+        expect(existing.query('SELECT steam_app_id FROM servers').all()).toEqual([]);
+        expect(existing.query('SELECT url FROM cloud_settings WHERE id = 1').get()).toEqual(
+          source === 'main' ? null : { url: 'https://cloud.example.test' },
+        );
+        expect(existing.query('SELECT count(*) AS count FROM __drizzle_migrations').get()).toEqual({ count: migrations.length });
+        expect(existing.query('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally {
+        existing.close();
+      }
+    });
+  }
+
   it('preserves existing users, OAuth links and player history when making email nullable', () => {
     const existing = new Database(':memory:');
     try {

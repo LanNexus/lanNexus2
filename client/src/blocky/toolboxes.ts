@@ -3,6 +3,7 @@ import type * as Blockly from 'blockly';
 import { setCustomVars } from './blocks.js';
 import { bindServerToolboxContext } from './server-context';
 import type { ServerWorkspaceContext } from './server-context';
+import type { ScriptOperation } from './operation-context';
 
 export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
     "kind": "categoryToolbox",
@@ -233,6 +234,7 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
 };
 
 export interface ToolboxOptions extends ServerWorkspaceContext {
+    operation?: ScriptOperation;
     editorType?: 'game' | 'server' | 'both';
     includeGameKey?: boolean;
     customVars?: boolean | { name: string; value: string }[];
@@ -282,7 +284,7 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             colour: "#2ea85a",
             contents: [
                 { kind: "block", type: "run_block" },
-                ...(isServer ? [{ kind: "block" as const, type: "run_command" }] : []),
+                ...(isServer && options.operation !== 'join' ? [{ kind: "block" as const, type: "run_command" }] : []),
                 { kind: "block", type: "key_value_pair" },
                 { kind: "block", type: "key_equals_value_pair" }
             ]
@@ -422,6 +424,16 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             ]
         },
     ];
+
+    if (options.operation === 'join') {
+        const joinCategories = contents.filter((category) => 'name' in category && ['Run', 'Agent', 'Vars', 'Variables'].includes(category.name));
+        contents.splice(0, contents.length, ...joinCategories);
+        for (const category of contents) {
+            if ('contents' in category && Array.isArray(category.contents)) {
+                category.contents = category.contents.filter((entry) => !('type' in entry) || entry.type !== 'get_or_start_server');
+            }
+        }
+    }
 
     const toolbox: Blockly.utils.toolbox.ToolboxDefinition = {
         kind: "categoryToolbox",

@@ -19,6 +19,7 @@ export type UpdateConfigContentInput = z.infer<typeof updateConfigContentSchema>
 
 // Accepts only local server archive paths (e.g. /uploads/servers/archives/abc.zip)
 const archiveUrlSchema = z.string().regex(/^\/uploads\/servers\/archives\/[a-zA-Z0-9_-]+\.zip$/);
+export const steamAppIdSchema = z.string().regex(/^[1-9][0-9]{0,9}$/);
 
 const scriptFields = {
   // Nullable so a cleared script is persisted as NULL (undefined would mean
@@ -44,6 +45,7 @@ export const createServerSchema = z.object({
   archive: archiveUrlSchema.optional(),
   archiveChecksum: z.string().max(128).optional(),
   executable: z.string().min(1).max(255).optional(),
+  steamAppId: steamAppIdSchema.nullable().optional(),
   gamedigType: z.string().min(1).max(64).nullable().optional(),
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
   serverPort: z.coerce.number().int().min(1).max(65535).optional(),
