@@ -1,6 +1,7 @@
 import { api } from './axios';
 import { downloadAttachment } from './download';
 import type { PaginationMeta } from './games';
+import type { AgentLog } from './agents';
 
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
 export type ServerInstallStatus = 'idle' | 'installing' | 'failed';
@@ -178,13 +179,23 @@ export async function getServer(id: number) {
   return data;
 }
 
+export async function getServerLogs(id: number) {
+  const { data } = await api.get<{ items: AgentLog[] }>(`/servers/${id}/logs`);
+  return data;
+}
+
 export async function createServer(payload: CreateServerPayload) {
   const { data } = await api.post<Server>('/servers', payload);
   return data;
 }
 
+export async function cloneServer(id: number) {
+  const { data } = await api.post<Server>(`/servers/${id}/clone`);
+  return data;
+}
+
 export async function updateServer(id: number, payload: UpdateServerPayload) {
-  const { data } = await api.patch<Server>(`/servers/${id}`, payload);
+  const { data } = await api.patch<Server & { agent?: ServerAgent | null }>(`/servers/${id}`, payload);
   return data;
 }
 

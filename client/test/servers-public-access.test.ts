@@ -68,7 +68,7 @@ test('server detail gives players connection information and reserves existing d
   expect(playerElements.some(({ node }) => directive(node, 'on', 'click') === 'copyAddress')).toBe(true);
   expect(playerElements.some(({ node }) => directive(node, 'if') === 'server.description')).toBe(true);
   expect(playerElements.some(({ node }) => directive(node, 'bind', 'value') === 'connectAddress')).toBe(true);
-  for (const tag of ['LibraryFileAttachments', 'RunScriptPreviews']) {
+  for (const tag of ['LibraryFileAttachments', 'RunScriptPreviews', 'ServerLogs']) {
     expect(playerElements.some(({ node }) => node.tag === tag)).toBe(false);
     expect(staffElements.some(({ node }) => node.tag === tag)).toBe(true);
   }
@@ -90,6 +90,10 @@ test('server detail gives players connection information and reserves existing d
   expect(managementLinks).toHaveLength(3);
   expect(managementLinks.every(({ adminOnly }) => adminOnly)).toBe(true);
   expect(staffElements.find(({ node }) => node.tag === 'RunScriptPreviews')?.adminOnly).toBe(true);
+  const logs = staffElements.find(({ node }) => node.tag === 'ServerLogs');
+  expect(logs?.adminOnly).toBe(true);
+  expect(directive(logs!.node, 'bind', 'server-id')).toBe('server.id');
+  expect(directive(logs!.node, 'bind', 'agent-id')).toBe('server.agentId');
   expect(staffElements.find(({ node }) => node.tag === 'ServerConfiguration')?.adminOnly).toBe(false);
   expect(staffElements.find(({ node }) => directive(node, 'bind', 'to')?.includes('server-config-edit'))?.adminOnly).toBe(false);
   expect(playerElements.some(({ node }) => directive(node, 'bind', 'href') === 'config.url')).toBe(false);

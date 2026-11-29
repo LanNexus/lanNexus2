@@ -1,5 +1,5 @@
 import { afterAll, expect, it } from 'bun:test';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 // Real migrations, authentication and routers, isolated from live data and other tests.
@@ -30,7 +30,10 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
   const { LIBRARY_FILES_DIR } = await import('../src/modules/library-files/library-files.upload');
   const { errorHandler } = await import('../src/middleware/error');
   const { db } = await import('../src/db/client');
-  const { games, servers, libraryFiles, gameLibraryFiles, serverLibraryFiles, users } = await import('../src/db/schema');
+  const { agentLogs, agents, games, servers, serverConfigs, libraryFiles, gameLibraryFiles, serverLibraryFiles, users } = await import('../src/db/schema');
+  const {
+    SERVER_CONFIG_UPLOAD_DIR, SERVER_ARCHIVE_UPLOAD_DIR, UPLOAD_SERVER_CONFIG_BASE_URL, UPLOAD_SERVER_ARCHIVE_BASE_URL,
+  } = await import('../src/middleware/upload');
   const { createSession } = await import('../src/auth/session');
   const { eq } = await import('drizzle-orm');
   const app = express();
@@ -104,6 +107,148 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
     expect(response.status).toBe(200);
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
   }
+
+  it('clones server settings and shared attachments, with independently editable configs and fresh runtime state', async () => {
+    const agent = db.insert(agents).values({ name: 'Clone agent', ip: '127.0.0.1', os: 'linux' }).returning().get()!;
+    const source = host(game().id);
+    const filename = `${crypto.randomUUID()}.cfg`;
+    const configPath = path.join(SERVER_CONFIG_UPLOAD_DIR, filename);
+    const configUrl = `${UPLOAD_SERVER_CONFIG_BASE_URL}/${filename}`;
+    const archiveFilename = `${crypto.randomUUID()}.zip`;
+    const archivePath = path.join(SERVER_ARCHIVE_UPLOAD_DIR, archiveFilename);
+    const archive = `${UPLOAD_SERVER_ARCHIVE_BASE_URL}/${archiveFilename}`;
+    const archiveChecksum = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+    await Bun.write(configPath, 'hostname {{SERVER-NAME}}\n');
+    await Bun.write(archivePath, bytes);
+    const config = db.insert(serverConfigs).values({
+      serverId: source.id, name: 'server.cfg', filename: 'server.cfg', description: 'Template', path: configPath, url: configUrl,
+    }).returning().get()!;
+    const play = `await downloadServerConfig("server.cfg", "", "server.cfg", "${configUrl}");`;
+    db.update(servers).set({
+      agentId: agent.id, nameAuto: true, status: 'running', installStatus: 'idle', pid: 101, currentPlayers: 2,
+      isInstalled: true, autoStart: true, archive, archiveChecksum, serverPort: 26000, queryPort: 26001,
+      description: 'A server to clone', serverConfig: { Name: 'Server' }, serverConfigFields: [{ key: 'Name', type: 'text' }],
+      play, playBlockly: { blocks: { blocks: [{ type: 'text', fields: { TEXT: configUrl } }] } },
+      install: `await downloadLibraryFile("${shared.id}", "");`,
+    }).where(eq(servers.id, source.id)).run();
+    await attach(serverUrl(source.id));
+
+    const cloneUrl = `/api/v1/servers/${source.id}/clone`;
+    await request(cloneUrl, 401, 'POST');
+    await request(cloneUrl, 403, 'POST', moderator);
+    const copied = await request(cloneUrl, 201, 'POST', admin);
+    expect(copied.id).not.toBe(source.id);
+    expect(copied).toMatchObject({
+      name: `${source.name} (Copy)`, description: 'A server to clone', nameAuto: false, gameId: source.gameId,
+      agentId: null, status: 'stopped', installStatus: 'idle', pid: null, currentPlayers: null,
+      isInstalled: false, autoStart: false, archive, archiveChecksum, serverPort: 26000, queryPort: 26001,
+      serverConfig: { Name: 'Server' }, serverConfigFields: [{ key: 'Name', type: 'text' }],
+      install: `await downloadLibraryFile("${shared.id}", "");`,
+    });
+    expect(await ids(serverUrl(copied.id), admin)).toEqual([shared.id]);
+    const copyConfig = db.select().from(serverConfigs).where(eq(serverConfigs.serverId, copied.id)).get()!;
+    expect(copyConfig.id).not.toBe(config.id);
+    expect(copyConfig.url).not.toBe(configUrl);
+    expect(copied.play).toBe(play.replace(configUrl, copyConfig.url));
+    expect(copied.playBlockly.blocks.blocks[0].fields.TEXT).toBe(copyConfig.url);
+    expect(await Bun.file(copyConfig.path).text()).toBe('hostname {{SERVER-NAME}}\n');
+    const contentUrl = `/api/v1/servers/${copied.id}/configs/${copyConfig.id}/content`;
+    const { revision } = await request(contentUrl, 200, 'GET', admin);
+    const updated = await fetch(origin + contentUrl, {
+      method: 'PUT', headers: { ...admin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'hostname Copy\n', revision }),
+    });
+    expect(updated.status).toBe(200);
+    expect(await Bun.file(configPath).text()).toBe('hostname {{SERVER-NAME}}\n');
+    await request(`/api/v1/servers/${source.id}/archive`, 200, 'DELETE', admin);
+    expect(await Bun.file(archivePath).exists()).toBe(true);
+    await request(`/api/v1/servers/${copied.id}`, 204, 'DELETE', admin);
+    expect(await Bun.file(archivePath).exists()).toBe(false);
+    expect(await ids(serverUrl(source.id), admin)).toEqual([shared.id]);
+  });
+
+  it('cleans up config copies and does not create a server if a source config is missing', async () => {
+    const source = host(game().id);
+    const existingPath = path.join(SERVER_CONFIG_UPLOAD_DIR, `${crypto.randomUUID()}.cfg`);
+    await Bun.write(existingPath, 'working config\n');
+    const absentPath = path.join(SERVER_CONFIG_UPLOAD_DIR, `${crypto.randomUUID()}.cfg`);
+    for (const filename of [existingPath, absentPath]) {
+      db.insert(serverConfigs).values({
+        serverId: source.id, name: path.basename(filename), filename: path.basename(filename), path: filename,
+        url: `${UPLOAD_SERVER_CONFIG_BASE_URL}/${path.basename(filename)}`,
+      }).run();
+    }
+    const before = (await readdir(SERVER_CONFIG_UPLOAD_DIR)).sort();
+    await request(`/api/v1/servers/${source.id}/clone`, 409, 'POST', admin);
+    expect((await readdir(SERVER_CONFIG_UPLOAD_DIR)).sort()).toEqual(before);
+    expect(db.select().from(servers).where(eq(servers.gameId, source.gameId)).all()).toEqual([source]);
+  });
+
+  it('only lets admins reassign stopped servers and resets their installation on a different agent', async () => {
+    const source = host(game().id);
+    const oldAgent = db.insert(agents).values({ name: 'Old host', ip: '127.0.0.1', os: 'linux' }).returning().get()!;
+    const newAgent = db.insert(agents).values({ name: 'New host', ip: '127.0.0.2', os: 'linux' }).returning().get()!;
+    const duplicate = host(source.gameId);
+    db.update(servers).set({ agentId: newAgent.id }).where(eq(servers.id, duplicate.id)).run();
+    db.update(servers).set({
+      agentId: oldAgent.id, status: 'running', pid: 101, isInstalled: true, currentPlayers: 2,
+    }).where(eq(servers.id, source.id)).run();
+
+    async function assign(agentId: number | null, status: number, headers = admin) {
+      const response = await fetch(`${origin}/api/v1/servers/${source.id}`, {
+        method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId }),
+      });
+      expect(response.status).toBe(status);
+      return response.json();
+    }
+    await assign(newAgent.id, 403, moderator);
+    await assign(null, 409);
+    expect(await assign(oldAgent.id, 200)).toMatchObject({ isInstalled: true, status: 'running', pid: 101 });
+    db.update(servers).set({ status: 'stopped', pid: null, installStatus: 'installing' }).where(eq(servers.id, source.id)).run();
+    await assign(null, 409);
+    db.update(servers).set({ installStatus: 'failed' }).where(eq(servers.id, source.id)).run();
+    await assign(newAgent.id, 409);
+    db.delete(servers).where(eq(servers.id, duplicate.id)).run();
+    expect(await assign(newAgent.id, 200)).toMatchObject({
+      agentId: newAgent.id, isInstalled: false, installStatus: 'idle', status: 'stopped', currentPlayers: null, pid: null,
+      agent: { id: newAgent.id, name: newAgent.name, ip: newAgent.ip },
+    });
+    expect(await assign(null, 200)).toMatchObject({ agentId: null, agent: null, isInstalled: false });
+  });
+
+  it('returns a bounded server log history only for admins and the assigned agent', async () => {
+    const source = host(game().id);
+    const agent = db.insert(agents).values({ name: 'Log host', ip: '127.0.0.1', os: 'linux' }).returning().get()!;
+    const other = db.insert(agents).values({ name: 'Other log host', ip: '127.0.0.2', os: 'linux' }).returning().get()!;
+    const endpoint = `/api/v1/servers/${source.id}/logs`;
+    db.update(servers).set({ agentId: agent.id }).where(eq(servers.id, source.id)).run();
+    function log(agentId: number, message: string) {
+      db.insert(agentLogs).values({ agentId, message, timestamp: new Date() }).run();
+    }
+    const job = crypto.randomUUID();
+    for (let i = 0; i < 101; i++) log(agent.id, `[server=${source.id} job=${job} op=start] stdout: line ${i}`);
+    const lifecycle = `[server=${source.id}] Status retained for retry`;
+    log(agent.id, lifecycle);
+    log(agent.id, `[server=${source.id}0 job=${job} op=start] stdout: different server`);
+    log(agent.id, `unrelated message contains [server=${source.id} job=${job} op=start]`);
+    log(other.id, `[server=${source.id} job=${job} op=start] stdout: different agent`);
+
+    await request(endpoint, 401);
+    await request(endpoint, 403, 'GET', moderator);
+    await request('/api/v1/servers/999999/logs', 404, 'GET', admin);
+    const response = await fetch(origin + endpoint, { headers: admin });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const { items } = await response.json();
+    expect(items).toHaveLength(100);
+    expect(items[0].message).toBe(lifecycle);
+    expect(items[1].message).toEndWith('line 100');
+    expect(items.at(-1).message).toEndWith('line 2');
+    expect(items.every((item: { agentId: number }) => item.agentId === agent.id)).toBe(true);
+    db.update(servers).set({ agentId: null }).where(eq(servers.id, source.id)).run();
+    expect(await request(endpoint, 200, 'GET', admin)).toEqual({ items: [] });
+  });
 
   it('lists published game and all server attachments publicly, but hides Draft games except from web admins', async () => {
     for (const url of [gameUrl(published.id), gameUrl(draft.id), serverUrl(publicServer.id), serverUrl(draftServer.id)]) {

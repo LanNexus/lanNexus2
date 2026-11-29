@@ -3,6 +3,7 @@ import { ref, computed } from 'vue';
 import * as serversApi from '../api/servers';
 import type {
   Server,
+  ServerAgent,
   ServerDetail,
   ServerConfig,
   ServerGame,
@@ -31,6 +32,7 @@ export const useServersStore = defineStore('servers', () => {
   const liveStatus = ref<ServerStatusInfo | null>(null);
   let detailReadToken = 0;
   let configReadToken = 0;
+  let liveStatusReadToken = 0;
   let detailReadOwner: number | null = null;
 
   function getDetailReadToken() {
@@ -50,6 +52,21 @@ export const useServersStore = defineStore('servers', () => {
   const hasServers = computed(() => servers.value.length > 0);
   const totalPages = computed(() => meta.value.totalPages);
 
+  function mergeCurrentServer(update: Partial<Server> & { id: number; agent?: ServerAgent | null }) {
+    if (current.value?.id !== update.id) return;
+    if (update.agentId !== undefined && update.agentId !== current.value.agentId) {
+      invalidateLiveStatus();
+      current.value = { ...current.value, ...update, agent: update.agent ?? null };
+    } else {
+      current.value = { ...current.value, ...update };
+    }
+  }
+
+  function invalidateLiveStatus() {
+    liveStatusReadToken++;
+    liveStatus.value = null;
+  }
+
   // ── WebSocket subscriptions ───────────────────────────────────────────
   // Bound now so the handlers keep their `this`-free shape when called later.
   const wsOn = wsService.on.bind(wsService);
@@ -64,12 +81,10 @@ export const useServersStore = defineStore('servers', () => {
   });
 
   wsOn('server:updated', (payload) => {
-    const server = payload as Server;
+    const server = payload as Server & { agent?: ServerAgent | null };
     const idx = servers.value.findIndex((s) => s.id === server.id);
     if (idx !== -1) servers.value[idx] = server;
-    if (current.value?.id === server.id) {
-      current.value = { ...current.value, ...server };
-    }
+    mergeCurrentServer(server);
   });
 
   wsOn('server:deleted', (payload) => {
@@ -84,9 +99,7 @@ export const useServersStore = defineStore('servers', () => {
     const update = payload as Partial<Server> & { id: number };
     const idx = servers.value.findIndex((s) => s.id === update.id);
     if (idx !== -1) servers.value[idx] = { ...servers.value[idx], ...update } as Server;
-    if (current.value?.id === update.id) {
-      current.value = { ...current.value, ...update } as ServerDetail;
-    }
+    mergeCurrentServer(update);
   });
 
   wsOn('game:updated', (payload) => {
@@ -157,11 +170,18 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function updateServer(id: number, payload: UpdateServerPayload) {
+    const previousAgentId = current.value?.id === id ? current.value.agentId : undefined;
+    const previousListAgentId = servers.value.find((server) => server.id === id)?.agentId;
     const updated = await serversApi.updateServer(id, payload);
-    const idx = servers.value.findIndex((s) => s.id === id);
-    if (idx !== -1) servers.value[idx] = updated;
-    if (current.value?.id === id) {
-      current.value = { ...current.value, ...updated };
+    const idx = servers.value.findIndex((server) => server.id === id);
+    const item = servers.value[idx];
+    if (item && (updated.agent === undefined || item.agentId === previousListAgentId && item.agentId !== updated.agentId)) {
+      servers.value[idx] = updated;
+    }
+    // The assignment event may have already updated the detail or been superseded.
+    if (updated.agent === undefined || current.value?.id === id && current.value.agentId === previousAgentId &&
+        current.value.agentId !== updated.agentId) {
+      mergeCurrentServer(updated);
     }
     return updated;
   }
@@ -229,8 +249,10 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function fetchLiveStatus(id: number, params?: ServerStatusParams) {
-    liveStatus.value = await serversApi.getServerLiveStatus(id, params);
-    return liveStatus.value;
+    const token = ++liveStatusReadToken;
+    const result = await serversApi.getServerLiveStatus(id, params);
+    if (token === liveStatusReadToken && current.value?.id === id) liveStatus.value = result;
+    return result;
   }
 
   async function applyServerResponse(id: number, request: (id: number) => Promise<Server>) {
@@ -241,7 +263,7 @@ export const useServersStore = defineStore('servers', () => {
     const idx = servers.value.findIndex((s) => s.id === id);
     if (idx !== -1 && servers.value[idx] === previousListItem) servers.value[idx] = updated;
     if (current.value?.id === id && current.value === previousDetail) {
-      current.value = { ...current.value, ...updated };
+      mergeCurrentServer(updated);
     }
     return updated;
   }
@@ -318,7 +340,7 @@ export const useServersStore = defineStore('servers', () => {
   function clearCurrent() {
     invalidateDetailReads();
     current.value = null;
-    liveStatus.value = null;
+    invalidateLiveStatus();
   }
 
   function clearConfigs() {

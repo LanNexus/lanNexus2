@@ -1,9 +1,9 @@
 import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db } from '../../db/client';
-import { agents, games, serverConfigs, servers } from '../../db/schema';
+import { agentLogs, agents, games, serverConfigs, serverReadiness, servers, type Agent } from '../../db/schema';
 import { isUniqueConstraintError } from '../../db/errors';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors';
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
@@ -11,6 +11,11 @@ import { like } from '../../shared/utils/like';
 import { broadcast } from '../../ws';
 import { cleanupUnusedUploads } from '@/shared/utils/upload-cleanup';
 import { resolveServerConfigFields, validateServerConfigValues } from '@/modules/servers/servers.config';
+import { cloneServer as cloneServerRecord } from '@/modules/servers/servers.clone';
+import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
+import { hasPendingServerMaintenance } from '@/modules/servers/servers.lifecycle';
+import { forgetReadiness } from '@/modules/servers/servers.readiness';
+import { AgentLogResource } from '@/modules/agents/agents.resource';
 import {
   UPLOAD_SERVER_ARCHIVE_BASE_URL,
   UPLOAD_SERVER_CONFIG_BASE_URL,
@@ -29,6 +34,12 @@ import type {
   ServerStatusQuery,
   UploadConfigInput,
 } from './servers.validation';
+
+function agentSummary(agent: Agent | undefined) {
+  if (!agent) return null;
+  const { id, name, ip, status, apiPort } = agent;
+  return { id, name, ip, status, apiPort };
+}
 
 /** Stream a file through SHA-256 without buffering it (archives can be huge). */
 async function sha256File(path: string, signal?: AbortSignal): Promise<string> {
@@ -133,9 +144,7 @@ export async function getServer(req: Request, res: Response) {
     game: game ? {
       id: game.id, name: game.name, icon: game.icon, gamedigType: game.gamedigType, queryPort: game.queryPort,
     } : null,
-    agent: agent
-      ? { id: agent.id, name: agent.name, ip: agent.ip, status: agent.status, apiPort: agent.apiPort }
-      : null,
+    agent: agentSummary(agent),
     configs: ServerConfigResource.collection(configs),
   };
 }
@@ -211,6 +220,35 @@ export async function createServer(req: Request) {
   }
 }
 
+export async function cloneServer(req: Request, res: Response) {
+  const id = parseServerId(String(req.params.id));
+  const copy = await withTransferCancellation(req, res, (signal) => cloneServerRecord(id, signal));
+  const resource = ServerResource.make(copy);
+  broadcast({ type: 'server:created', payload: resource as never });
+  return resource;
+}
+
+export async function listServerLogs(req: Request, res: Response) {
+  const id = parseServerId(String(req.params.id));
+  res.setHeader('Cache-Control', 'private, no-store');
+
+  const rows = db.transaction((tx) => {
+    const server = tx.select({ agentId: servers.agentId }).from(servers).where(eq(servers.id, id)).get();
+    if (!server) throw new NotFoundError('Server not found');
+    if (server.agentId === null) return [];
+
+    // The agent labels worker output and lifecycle messages before forwarding them.
+    return tx.select().from(agentLogs).where(and(
+      eq(agentLogs.agentId, server.agentId),
+      or(
+        sql`instr(${agentLogs.message}, ${`[server=${id} job=`}) = 1`,
+        sql`instr(${agentLogs.message}, ${`[server=${id}]`}) = 1`,
+      ),
+    )).orderBy(desc(agentLogs.id)).limit(100).all();
+  });
+  return { items: AgentLogResource.collection(rows) };
+}
+
 export async function updateServer(req: Request) {
   const id = parseServerId(String(req.params.id));
   const input = req.body as UpdateServerInput;
@@ -268,8 +306,36 @@ export async function updateServer(req: Request) {
     updates.archiveChecksum = null;
   }
 
+  let result;
   try {
-    await db.update(servers).set(updates).where(eq(servers.id, id));
+    result = db.transaction((tx) => {
+      const current = tx.select().from(servers).where(eq(servers.id, id)).get();
+      if (!current) throw new NotFoundError('Server not found');
+      if (input.agentId !== undefined && current.agentId !== existing.agentId) {
+        throw new ConflictError('The assigned agent changed; reload and try again');
+      }
+      const reassigned = input.agentId !== undefined && input.agentId !== current.agentId;
+      const agent = reassigned && nextAgentId != null
+        ? tx.select().from(agents).where(eq(agents.id, nextAgentId)).get()
+        : undefined;
+      if (reassigned) {
+        const pendingReadiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
+          .where(eq(serverReadiness.serverId, id)).get();
+        if (current.status !== 'stopped' || current.pid !== null || current.installStatus === 'installing' ||
+            hasPendingServerMaintenance(id) || pendingReadiness) {
+          throw new ConflictError('Stop the server and wait for any maintenance to finish before changing its agent');
+        }
+        // An installation belongs to its agent. Reassignment never moves or removes those files.
+        updates.status = 'stopped';
+        updates.installStatus = 'idle';
+        updates.isInstalled = false;
+        updates.pid = null;
+        updates.currentPlayers = null;
+        if (nextAgentId != null && !agent) throw new NotFoundError('Agent not found');
+      }
+      const row = tx.update(servers).set(updates).where(eq(servers.id, id)).returning().get()!;
+      return { row, reassigned, agent: agentSummary(agent) };
+    });
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       throw new ConflictError('This game already has a server on that agent');
@@ -282,8 +348,11 @@ export async function updateServer(req: Request) {
     cleanupUnusedUploads([existing.archive]);
   }
 
-  const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
-  const resource = ServerResource.make(row!);
+  const { row, reassigned, agent } = result;
+  if (reassigned) forgetReadiness(id);
+  const resource = reassigned
+    ? { ...ServerResource.make({ ...row, agentName: agent?.name, agentIp: agent?.ip, agentStatus: agent?.status }), agent }
+    : ServerResource.make(row);
   broadcast({ type: 'server:updated', payload: resource as never });
   return resource;
 }

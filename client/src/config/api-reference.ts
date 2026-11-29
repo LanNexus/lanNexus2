@@ -870,6 +870,14 @@ export const endpointDefinitions: EndpointDefinition[] = [
     description: 'Get a server with its game, agent, and configs',
   },
   {
+    id: 'servers.logs',
+    method: 'GET',
+    path: '/api/v1/servers/:id/logs',
+    category: 'Servers',
+    auth: 'admin',
+    description: 'Get the 100 most recent retained log entries for this server on its assigned agent',
+  },
+  {
     id: 'servers.status',
     method: 'GET',
     path: '/api/v1/servers/:id/status',
@@ -904,13 +912,22 @@ export const endpointDefinitions: EndpointDefinition[] = [
     notes: 'Per-server install/uninstall/play/stop/query scripts and matching *_blockly workspace JSON are also accepted and fall back to the game defaults when omitted.',
   },
   {
+    id: 'servers.clone',
+    method: 'POST',
+    path: '/api/v1/servers/:id/clone',
+    category: 'Servers',
+    auth: 'admin',
+    description: 'Clone a game server as an unassigned, stopped instance',
+    notes: 'Copies settings, scripts, and config files. The clone links to the same File Library entries and references the same legacy archive, if present.',
+  },
+  {
     id: 'servers.update',
     method: 'PATCH',
     path: '/api/v1/servers/:id',
     category: 'Servers',
     auth: 'admin',
     description: 'Update a game server',
-    notes: 'Partial server body. At least one field must be provided.',
+    notes: 'Partial server body. To change or clear agentId, stop the server and wait for maintenance to finish. Changing agents resets installation status without removing files from the old agent.',
   },
   {
     id: 'servers.delete',

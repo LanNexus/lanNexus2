@@ -32,7 +32,9 @@ import {
 import {
   listServers,
   getServer,
+  listServerLogs,
   createServer,
+  cloneServer,
   updateServer,
   updateServerConfig,
   deleteServer,
@@ -68,6 +70,7 @@ const moderatorOrAdmin = authorize(role(ROLES.MODERATOR));
 serversRouter.get('/', optionalAuthenticate, validate(listServersSchema, 'query'), listServers);
 serversRouter.get('/:id', optionalAuthenticate, getServer);
 serversRouter.get('/:id/status', authenticate, adminOnly, validate(serverStatusQuerySchema, 'query'), getServerLiveStatus);
+serversRouter.get('/:id/logs', authenticate, adminOnly, listServerLogs);
 serversRouter.get('/:id/configs', listServerConfigs);
 serversRouter.get('/:id/library-files', optionalLibraryViewer, validate(serverLibraryFilesParamsSchema, 'params'), listServerLibraryFiles);
 serversRouter.put('/:id/library-files/:fileId', authenticate, adminOnly, validate(serverLibraryFileLinkParamsSchema, 'params'), attachServerLibraryFile);
@@ -78,6 +81,7 @@ serversRouter.patch('/:id/configuration', authenticate, moderatorOrAdmin, valida
 
 // Writes (admin only)
 serversRouter.post('/', authenticate, adminOnly, validate(createServerSchema), createServer);
+serversRouter.post('/:id/clone', authenticate, adminOnly, cloneServer);
 serversRouter.patch('/:id', authenticate, adminOnly, validate(updateServerSchema), updateServer);
 serversRouter.delete('/:id', authenticate, adminOnly, deleteServer);
 

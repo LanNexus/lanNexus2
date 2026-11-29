@@ -1,4 +1,4 @@
-name: Agent verification
+name: Agent build
 
 on:
   push:
@@ -43,6 +43,14 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck agent
         run: bun run typecheck
+      - name: Build agent and lifecycle worker
+        run: bun run build
+      - name: Upload agent bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lannexus-agent-${{ matrix.os }}
+          path: agent/dist/
+          if-no-files-found: error
       - name: Run Linux runtime and lifecycle tests
         if: runner.os == 'Linux'
         shell: bash

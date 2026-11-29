@@ -906,13 +906,16 @@ agent/
 cd agent && bun install
 bun run start -- --server https://<controller-host> --name "Living Room PC"
 # Trusted LAN only: unencrypted tokens/commands; explicit execution opt-in
-bun run start -- --server http://<server-ip>:3000 --allow-insecure-execution
+bun run start -- --allow-insecure-execution
 ```
 
 `--server` accepts a bare IP (HTTP, port 3000) or a full URL. The agent registers
 with `POST /api/v1/agents/register`, saves its token in `data/agent.json` (0600),
 opens the WebSocket, and serves health on port 3001. Saved tokens are reused only
-for the same controller. A `409` means the name is taken; reuse the original
+for the same controller. Without `--server` or `AGENT_SERVER`, the agent uses
+its saved URL or discovers a single available HTTP controller with an IPv4 UDP
+broadcast to port 50000, falling back to a same-host probe if nobody replies.
+A `409` means the name is taken; reuse the original
 token/data directory or choose another name. One writer per data directory.
 The `0600` mode describes POSIX permissions; Windows ACLs are applied by the
 agent. No native supervisor build is required. See

@@ -56,6 +56,30 @@ afterEach(() => {
   api.defaults.adapter = originalAdapter;
 });
 
+test('changing agents replaces the connection details and discards a pending query for the old host', async () => {
+  const store = useServersStore();
+  const oldAgent = { id: 1, name: 'Old host', ip: '127.0.0.1', status: 'online', apiPort: null };
+  const newAgent = { ...oldAgent, id: 2, name: 'New host', ip: '127.0.0.2' };
+  store.current = { ...detail(1), agent: oldAgent, agentId: oldAgent.id, isInstalled: true };
+  const query = deferred<{ host: string }>();
+  respond = (request) => {
+    if (request.url?.endsWith('/status')) return query.promise;
+    expect(request.method).toBe('patch');
+    expect(JSON.parse(request.data)).toEqual({ agentId: newAgent.id });
+    const { configs: _configs, game: _game, ...result } = detail(1);
+    return { ...result, agent: newAgent, agentId: newAgent.id };
+  };
+
+  const reading = store.fetchLiveStatus(1);
+  await store.updateServer(1, { agentId: newAgent.id });
+  query.resolve({ host: oldAgent.ip });
+  await reading;
+  expect(store.current?.agent).toEqual(newAgent);
+  expect(store.current?.isInstalled).toBe(false);
+  expect(store.current?.configs).toEqual([file(1)]);
+  expect(store.liveStatus).toBeNull();
+});
+
 test('A then B detail reads retain B and its files when A finishes last', async () => {
   const store = useServersStore();
   const a = deferred<ServerDetail>();

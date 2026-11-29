@@ -122,10 +122,13 @@ A full 50 GiB transfer has not yet been verified. See
 ```bash
 cd agent
 bun install
-bun run dev -- --server http://localhost:3000 --name "Living Room PC"
+bun run start -- --name "Living Room PC"
 ```
 
-The agent registers itself with the API, streams logs and host info over a WebSocket, and serves the lifecycle HTTP API the central server calls for game-server installs and start/stop triggers. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. See `agent/README.md` for details.
+The agent discovers the controller by UDP broadcast on first start, then reuses
+its saved URL. Use `--server` or `AGENT_SERVER` to select a controller explicitly.
+Lifecycle commands run over WebSocket and require HTTPS or
+`--allow-insecure-execution` on a trusted LAN. See [agent setup](agent/README.md).
 
 ## File Library
 
@@ -320,8 +323,17 @@ runtime data directory defaults to `dist/`, where you can place a `.env` file
 and where the default SQLite database and uploads will be stored. The app is
 available from the API port (default `http://localhost:3000`).
 
-The client build still requires npm dependencies in `client/`, and the server
-compile requires Bun dependencies in `server/`.
+Install the client and server dependencies with `bun install --frozen-lockfile`
+in `client/` and `server/` before building.
+
+### GitHub Actions builds
+
+The **Agent build** and **Server build** workflows run on relevant pushes and
+pull requests, or manually from the repository's **Actions** tab. Successful
+Linux and Windows builds publish downloadable artifacts on the workflow run.
+Extract the server artifact and its `.tar.gz` archive, then use `run.sh` or
+`run.ps1`. For the agent, extract the artifact and run `bun src/index.ts` from
+the extracted directory. The agent bundle requires Bun.
 
 See `AGENTS.md` for the full architecture reference.
 

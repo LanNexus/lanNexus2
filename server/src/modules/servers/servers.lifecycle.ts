@@ -44,6 +44,10 @@ type MaintenanceRequest = {
 const maintenance = new Map<number, MaintenanceRequest>();
 const completedMaintenance = new Map<string, { serverId: number; agentId: number }>();
 
+export function hasPendingServerMaintenance(id: number): boolean {
+  return maintenance.has(id);
+}
+
 function clearMaintenance(id: number, request: MaintenanceRequest) {
   if (maintenance.get(id) !== request) return;
   clearTimeout(request.timer);

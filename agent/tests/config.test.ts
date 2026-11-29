@@ -175,6 +175,33 @@ describe('loadState/saveState', () => {
   });
 });
 
+it('uses discovery only without an explicit or saved controller', () => {
+  const previousServer = process.env.AGENT_SERVER;
+  const previousToken = process.env.AGENT_TOKEN;
+  delete process.env.AGENT_SERVER;
+  delete process.env.AGENT_TOKEN;
+  try {
+    const dir = makeTempDir('agent-discovery-config-');
+    const flags = ['--data-dir', dir];
+    expect(resolveConfig(flags)).toMatchObject({ server: null, serverSource: 'discovery' });
+    expect(() => resolveConfig([...flags, '--token', 'existing-token'])).toThrow('without a saved controller');
+
+    const serverUrl = 'http://192.168.1.10:80';
+    saveState(dir, { serverUrl, token: 'saved-token', agentId: 1, name: 'Agent' });
+    expect(resolveConfig(flags)).toMatchObject({ server: serverUrl, serverSource: 'saved' });
+
+    process.env.AGENT_SERVER = 'https://controller.example';
+    expect(resolveConfig(flags)).toMatchObject({ server: 'https://controller.example', serverSource: 'configured' });
+    expect(resolveConfig([...flags, '--server', '127.0.0.1']))
+      .toMatchObject({ server: 'http://127.0.0.1:3000', serverSource: 'configured' });
+  } finally {
+    if (previousServer === undefined) delete process.env.AGENT_SERVER;
+    else process.env.AGENT_SERVER = previousServer;
+    if (previousToken === undefined) delete process.env.AGENT_TOKEN;
+    else process.env.AGENT_TOKEN = previousToken;
+  }
+});
+
 describe('detectLanIp', () => {
   it('returns a non-empty string', () => {
     const ip = detectLanIp();

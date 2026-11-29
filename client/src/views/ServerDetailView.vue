@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Copy, Download, RefreshCw, FileDown } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
-import type { ServerDetail } from '../api/servers';
+import { cloneServer, type ServerDetail } from '../api/servers';
+import { listAgents, type Agent } from '../api/agents';
 import { formatBytes } from '../utils/format';
 import { resolveConfigFields } from '../utils/server-config';
 import PageLayout from '../components/PageLayout.vue';
@@ -13,6 +14,7 @@ import ServerConfiguration from '../components/ServerConfiguration.vue';
 import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 import type { LibraryFileAttachment } from '../api/library-files';
 import RunScriptPreviews from '../components/RunScriptPreviews.vue';
+import ServerLogs from '../components/ServerLogs.vue';
 
 const attachedLibraryFiles = ref<LibraryFileAttachment[]>([]);
 
@@ -76,11 +78,71 @@ const statusError = ref('');
 const statusLoading = ref(false);
 const deleting = ref(false);
 const exporting = ref(false);
+const cloning = ref(false);
 const lifecycleLoading = ref(false);
+const agentEditor = ref<{
+  currentId: number | null;
+  selectedId: number | null;
+  agents: Agent[];
+  loading: boolean;
+  loaded: boolean;
+  saving: boolean;
+  error: string;
+} | null>(null);
+const canChangeAgent = computed(() => {
+  const current = server.value;
+  return !!current && current.status === 'stopped' && current.pid == null &&
+    current.installStatus !== 'installing' && !lifecycleLoading.value;
+});
+const agentChanged = computed(() => agentEditor.value !== null &&
+  agentEditor.value.currentId !== server.value?.agentId);
+
+async function editAgent() {
+  const current = server.value;
+  if (!isAdmin.value || !current || current.id !== parseId() || !canChangeAgent.value || agentEditor.value) return;
+  const editor = reactive({
+    currentId: current.agentId, selectedId: current.agentId, agents: [] as Agent[],
+    loading: true, loaded: false, saving: false, error: '',
+  });
+  agentEditor.value = editor;
+  try {
+    let page = 1;
+    let totalPages: number;
+    do {
+      const result = await listAgents({ page, perPage: 100 });
+      if (agentEditor.value !== editor) return;
+      editor.agents.push(...result.items);
+      totalPages = result.meta.totalPages;
+      page++;
+    } while (page <= totalPages);
+    editor.loaded = true;
+  } catch {
+    editor.error = 'Failed to load agents. Close and try again.';
+  } finally {
+    editor.loading = false;
+  }
+}
+
+async function saveAgent() {
+  const current = server.value;
+  const editor = agentEditor.value;
+  if (!isAdmin.value || !current || current.id !== parseId() || !canChangeAgent.value || !editor ||
+      !editor.loaded || editor.saving || agentChanged.value || editor.selectedId === current.agentId) return;
+  editor.error = '';
+  editor.saving = true;
+  try {
+    await store.updateServer(current.id, { agentId: editor.selectedId });
+    if (agentEditor.value === editor) agentEditor.value = null;
+  } catch (e: any) {
+    editor.error = e?.response?.data?.message || 'Failed to change the assigned agent.';
+  } finally {
+    editor.saving = false;
+  }
+}
 
 const lifecycleControls = computed(() => {
   const current = server.value;
-  if (lifecycleLoading.value || !current?.agentId) {
+  if (lifecycleLoading.value || agentEditor.value?.saving || !current?.agentId) {
     return { start: false, stop: false, restart: false, installation: false, reinstall: false };
   }
   const stopped = current.status === 'stopped' && current.pid == null;
@@ -161,19 +223,22 @@ async function queryStatus() {
   const id = parseId();
   if (id === null) return;
 
+  const agentId = server.value?.agentId;
   statusLoading.value = true;
   statusError.value = '';
   try {
     await store.fetchLiveStatus(id);
   } catch (e: any) {
-    statusError.value = e?.response?.data?.message || 'Failed to query server status.';
+    if (server.value?.id === id && server.value.agentId === agentId) {
+      statusError.value = e?.response?.data?.message || 'Failed to query server status.';
+    }
   } finally {
     statusLoading.value = false;
   }
 }
 
 async function runLifecycle(action: 'install' | 'uninstall' | 'reinstall' | 'start' | 'stop' | 'restart') {
-  if (!showStaffDetails.value) return;
+  if (!showStaffDetails.value || agentEditor.value?.saving) return;
   const id = parseId();
   if (id === null) return;
 
@@ -228,6 +293,26 @@ async function handleExport() {
   }
 }
 
+async function handleClone() {
+  const id = parseId();
+  if (!isAdmin.value || id === null || server.value?.id !== id || cloning.value) return;
+  const sourceRoute = router.currentRoute.value;
+  cloning.value = true;
+  error.value = '';
+  try {
+    const copy = await cloneServer(id);
+    if (router.currentRoute.value === sourceRoute) {
+      await router.push({ name: 'server-edit', params: { id: copy.id } });
+    }
+  } catch (e: any) {
+    if (router.currentRoute.value === sourceRoute) {
+      error.value = e?.response?.data?.message || 'Failed to clone server.';
+    }
+  } finally {
+    cloning.value = false;
+  }
+}
+
 onMounted(async () => {
   await loadServer();
 });
@@ -239,12 +324,14 @@ watch(
     if (newId === oldId) return;
     error.value = '';
     statusError.value = '';
+    agentEditor.value = null;
     store.clearCurrent();
     await loadServer();
   },
 );
 
 onUnmounted(() => {
+  agentEditor.value = null;
   store.clearCurrent();
   store.clearConfigs();
 });
@@ -313,6 +400,10 @@ onUnmounted(() => {
           </div>
           <div v-if="isAdmin" class="flex flex-wrap gap-2 lg:shrink-0">
             <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit</router-link>
+            <button class="btn btn-sm btn-outline" :disabled="cloning" @click="handleClone">
+              <span v-if="cloning" class="loading loading-spinner loading-xs"></span>
+              Clone
+            </button>
             <button
               class="btn btn-sm btn-outline"
               :disabled="exporting"
@@ -368,7 +459,7 @@ onUnmounted(() => {
           </div>
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">Agent</dt>
-            <dd class="font-medium text-sm">
+            <dd class="font-medium text-sm text-right">
               <template v-if="server.agent">
                 <router-link
                   v-if="isAdmin"
@@ -384,6 +475,52 @@ onUnmounted(() => {
                 </span>
               </template>
               <span v-else>Unassigned</span>
+              <button
+                v-if="isAdmin && !agentEditor"
+                type="button"
+                class="btn btn-xs btn-outline ml-2"
+                :disabled="!canChangeAgent"
+                @click="editAgent"
+              >
+                Change agent
+              </button>
+              <p v-if="isAdmin && !canChangeAgent && !agentEditor" class="mt-1 text-xs font-normal opacity-70">
+                Stop the server and wait for maintenance to finish to change agents.
+              </p>
+              <form v-if="isAdmin && agentEditor" class="mt-2 space-y-2" @submit.prevent="saveAgent">
+                <p v-if="agentEditor.error" role="alert" class="text-error">{{ agentEditor.error }}</p>
+                <p v-if="agentChanged && !agentEditor.saving" role="alert" class="text-error">
+                  The assignment changed. Close and reopen the editor.
+                </p>
+                <div class="flex flex-wrap justify-end gap-2">
+                  <select
+                    v-model="agentEditor.selectedId"
+                    class="select select-bordered select-sm max-w-full"
+                    aria-label="Assigned agent"
+                    :disabled="!agentEditor.loaded || agentEditor.saving || agentChanged || !canChangeAgent"
+                  >
+                    <option :value="null">Unassigned</option>
+                    <option v-for="agent in agentEditor.agents" :key="agent.id" :value="agent.id">
+                      {{ agent.name }} ({{ agent.status }})
+                    </option>
+                  </select>
+                  <button
+                    type="submit"
+                    class="btn btn-sm btn-primary"
+                    :disabled="!agentEditor.loaded || agentEditor.saving || agentChanged ||
+                      !canChangeAgent || agentEditor.selectedId === server.agentId"
+                  >
+                    {{ agentEditor.saving ? 'Saving…' : 'Save' }}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ghost" :disabled="agentEditor.saving" @click="agentEditor = null">
+                    Close
+                  </button>
+                </div>
+                <p v-if="agentEditor.loading" role="status" class="text-xs">Loading agents…</p>
+                <p v-else-if="server.isInstalled" class="text-xs font-normal opacity-70">
+                  You’ll need to install on the new agent. Existing files stay on the current agent.
+                </p>
+              </form>
             </dd>
           </div>
           <div class="flex justify-between gap-4">
@@ -647,6 +784,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+      <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
     </template>
 
     <div v-else class="text-center py-12 opacity-60">Server not found.</div>

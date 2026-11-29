@@ -7,26 +7,26 @@ const clientDir = path.join(root, 'client');
 const serverDir = path.join(root, 'server');
 const executableName = process.platform === 'win32' ? 'lanNexus2.exe' : 'lanNexus2';
 
-function run(command: string, args: string[], cwd: string): void {
+function run(args: string[], cwd: string): void {
   const result = Bun.spawnSync({
-    cmd: [command, ...args],
+    cmd: [process.execPath, ...args],
     cwd,
     stdout: 'inherit',
     stderr: 'inherit',
   });
 
   if (result.exitCode !== 0) {
-    throw new Error(`Command failed (${result.exitCode}): ${command} ${args.join(' ')}`);
+    throw new Error(`Command failed (${result.exitCode}): bun ${args.join(' ')}`);
   }
 }
 
 await mkdir(outputDir, { recursive: true });
 
 console.log('Building web client...');
-run('npm', ['run', 'build'], clientDir);
+run(['--bun', 'run', 'build'], clientDir);
 
 console.log('Compiling Bun server...');
-run('bun', ['build', '--compile', 'src/server.ts', '--outfile', path.join(outputDir, executableName)], serverDir);
+run(['build', '--compile', 'src/server.ts', '--outfile', path.join(outputDir, executableName)], serverDir);
 
 await cp(path.join(clientDir, 'dist'), path.join(outputDir, 'client'), { recursive: true });
 await cp(path.join(serverDir, 'src', 'db', 'migrations'), path.join(outputDir, 'src', 'db', 'migrations'), { recursive: true });

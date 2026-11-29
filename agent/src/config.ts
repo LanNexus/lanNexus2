@@ -34,6 +34,11 @@ export interface AgentConfig {
   root: string;
 }
 
+type StartupConfig = Omit<AgentConfig, 'server'> & {
+  server: string | null;
+  serverSource: 'configured' | 'saved' | 'discovery';
+};
+
 export interface AgentState {
   serverUrl: string;
   token: string | null;
@@ -46,11 +51,15 @@ export const DEFAULT_INTERVAL = 15_000;
 export const DEFAULT_LOG_LEVEL: LogLevel = 'info';
 export const INFO_INTERVAL_MS = 60_000;
 
-export const CONFIG_HELP = `Usage: bun run src/index.ts -- --server <url> [options]
+export const CONFIG_HELP = `Usage: bun run start -- [options]
+
+  --server <url>
+      Set the controller URL. Environment: AGENT_SERVER.
+      If omitted, use the saved controller or discover one by LAN broadcast.
 
   --allow-insecure-execution[=true|false]
-      Allow lifecycle scripts over the configured controller WebSocket when
-      --server uses HTTP. Default: false. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
+      Allow lifecycle scripts over the controller WebSocket when it uses HTTP.
+      Default: false. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
       HTTPS permits execution by default; HTTP requires this explicit opt-in.
       The agent HTTP API never executes lifecycle scripts.`;
 
@@ -134,17 +143,14 @@ function readBoolean(args: Map<string, string>, key: string, envKey: string): bo
  * Resolve the agent configuration from CLI arguments, environment variables,
  * and defaults. CLI arguments win over environment variables.
  */
-export function resolveConfig(argv: readonly string[]): AgentConfig {
+export function resolveConfig(argv: readonly string[]): StartupConfig {
   const args = parseArgs(argv);
   if (args.has('help')) throw new Error(CONFIG_HELP);
   const root = projectRoot();
 
   const serverRaw = readString(args, 'server', 'AGENT_SERVER');
-  if (serverRaw === undefined) {
-    throw new Error(
-      'Missing required option --server (or AGENT_SERVER environment variable). ' +
-        CONFIG_HELP,
-    );
+  if (serverRaw === undefined && args.has('server')) {
+    throw new Error('--server requires a controller URL');
   }
 
   const dataDirRaw = readString(args, 'data-dir', 'AGENT_DATA_DIR');
@@ -154,16 +160,28 @@ export function resolveConfig(argv: readonly string[]): AgentConfig {
       ? dataDirRaw
       : resolve(root, dataDirRaw);
 
+  const savedServer = serverRaw === undefined ? loadState(dataDir)?.serverUrl : undefined;
+  const server = serverRaw !== undefined
+    ? serverBaseUrl(serverRaw)
+    : savedServer && /^https?:\/\//i.test(savedServer) && URL.canParse(savedServer)
+      ? savedServer
+      : null;
+  const token = readString(args, 'token', 'AGENT_TOKEN') ?? null;
+  if (server === null && token !== null) {
+    throw new Error('Set --server or AGENT_SERVER when supplying a token without a saved controller');
+  }
+
   const logLevelRaw = readString(args, 'log-level', 'LOG_LEVEL') ?? DEFAULT_LOG_LEVEL;
   if (!LOG_LEVELS.includes(logLevelRaw as LogLevel)) {
     throw new Error(`Invalid log level: "${logLevelRaw}" (expected one of ${LOG_LEVELS.join(', ')})`);
   }
 
   return {
-    server: serverBaseUrl(serverRaw),
+    server,
+    serverSource: serverRaw !== undefined ? 'configured' : server === null ? 'discovery' : 'saved',
     port: parseInteger(readString(args, 'port', 'AGENT_PORT'), DEFAULT_PORT, 'port', 1, 65_535),
     name: readString(args, 'name', 'AGENT_NAME') ?? hostname(),
-    token: readString(args, 'token', 'AGENT_TOKEN') ?? null,
+    token,
     allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION'),
     ip: readString(args, 'ip', 'AGENT_IP') ?? detectLanIp(),
     interval: parseInteger(

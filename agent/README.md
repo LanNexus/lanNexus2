@@ -30,12 +30,18 @@ and logging but does not advertise execution capability unless explicitly enable
 For a **trusted LAN only**, you can opt into unencrypted execution:
 
 ```bash
-bun run start -- --server http://192.168.1.10:3000 --allow-insecure-execution
+bun run start -- --allow-insecure-execution
 ```
 
-This exposes bearer tokens, commands, downloads, and logs to network interception
-or modification. Do not use it on an untrusted network. The flag does **not**
-enable lifecycle calls through the agent's HTTP API.
+With no `--server` or `AGENT_SERVER`, the agent uses its saved controller URL.
+On first start with no saved controller, it broadcasts on IPv4 UDP port 50000
+and uses the HTTP address of the single available controller that replies.
+If no controller replies, it also checks the local machine on the same UDP port.
+Discovery replies are unauthenticated. If none or multiple reply, or the
+controller address changes later, set `--server` or `AGENT_SERVER`.
+
+HTTP exposes bearer tokens, commands, downloads, and logs to network
+interception or modification. Use an explicit HTTPS URL on untrusted networks.
 
 The agent saves its token in `data/agent.json`, connects to the controller's
 WebSocket, and exposes health on port 3001. Reuse the data directory on restart;
@@ -92,11 +98,11 @@ variables; Bun loads `.env` automatically.
 
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
-| `--server` | `AGENT_SERVER` | required | Controller base URL. Bare addresses use HTTP and port 3000; HTTPS defaults to 443. |
+| `--server` | `AGENT_SERVER` | saved URL or UDP discovery | Controller base URL. Bare addresses use HTTP and port 3000; HTTPS defaults to 443. |
 | `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
 | `--port` | `AGENT_PORT` | `3001` | Local HTTP health port. |
 | `--name` | `AGENT_NAME` | hostname | Registered host name. |
-| `--token` | `AGENT_TOKEN` | saved token | Existing agent bearer token. |
+| `--token` | `AGENT_TOKEN` | saved token | Existing agent bearer token. Requires a configured or saved controller URL. |
 | `--ip` | `AGENT_IP` | detected LAN IPv4 | Address reported to the controller. |
 | `--interval` | `AGENT_INTERVAL` | `15000` | Heartbeat interval in milliseconds. |
 | `--log-level` | `LOG_LEVEL` | `info` | Local console/file minimum: `debug`, `info`, `warn`, `error`. Remote forwarding includes all levels. |

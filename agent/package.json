@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "bun --watch run src/index.ts",
     "start": "bun run src/index.ts",
+    "build": "bun build --target=bun src/index.ts src/core/script-worker.ts --outdir dist/src --entry-naming=\"[name].ts\"",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
