@@ -587,6 +587,7 @@ parse-id.ts                  # numeric route-param parsing
 | `agent_id` | int FK → agents.id | Nullable; `onDelete: set null` |
 | `source_repo_id` / `source_server_id` | int / text | Provenance for servers imported from a remote repo; no FK, index `servers_source_idx`; added by migration `0006_superb_forge.sql` |
 | `archive` / `archive_checksum` | text | Server archive URL and SHA-256 |
+| `steam_app_id` | text | Optional SteamCMD dedicated-server App ID; takes precedence over ZIP |
 | `executable` / `gamedig_type` / `query_port` / `server_port` / `max_players` | | Per-server overrides |
 | `server_config` | text JSON | |
 | `status` | text | `stopped` / `starting` / `running` / `stopping` |
@@ -647,7 +648,7 @@ Lifecycle triggers (admin initiates, agent executes; all return 202 with the opt
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/v1/servers/:id/install` | Requires an archive |
+| `POST` | `/api/v1/servers/:id/install` | Requires a SteamCMD App ID or an archive |
 | `POST` | `/api/v1/servers/:id/uninstall` | |
 | `POST` | `/api/v1/servers/:id/start` | |
 | `POST` | `/api/v1/servers/:id/stop` | |
@@ -669,7 +670,7 @@ Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, register
 - Scripts and Blockly: server-only for each of `install`, `uninstall`, `play`, `stop`, `query` (all five JavaScript fields and five workspace fields). Game/client scripts are never inherited. Null or empty scripts use the agent's built-in operation defaults unless a meaningful server workspace lacks generated JavaScript, which is rejected.
 - `gamedigType`: `server.gamedigType ?? game.gamedigType` only — it does not fall back to `game.type`.
 - `queryPort` and `executable`: `server.<field> ?? game.<field>`.
-- Install archive: `server.archive ?? game.archive`; script isolation does not remove asset or metadata fallbacks.
+- Install source: `server.steamAppId` takes precedence; otherwise `server.archive ?? game.archive`. Switching to SteamCMD does not delete a saved ZIP. Script isolation does not remove asset or metadata fallbacks.
 
 No migration, automatic script copying, or stored-data changes accompany script
 isolation. Administrators who relied on inheritance must review and explicitly
@@ -707,7 +708,7 @@ state or mark the agent offline. Explicit rejection/unavailability resets state.
 
 | Operation | Payload fields |
 |---|---|
-| `install` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `archive`, `archive_checksum`, `server_port`, `max_players`, `server_config`, `install_script`, `install_blockly` |
+| `install` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, optional `steam_app_id`, `archive`, `archive_checksum`, `server_port`, `max_players`, `server_config`, `install_script`, `install_blockly` |
 | `uninstall` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `uninstall_script`, `uninstall_blockly` |
 | `start` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `server_port`, `max_players`, `server_config`, `play_script`, `play_blockly` |
 | `stop` | `game_server_id`, `gamedig_type`, `query_port`, `executable`, `pid`, `stop_script`, `stop_blockly` |
@@ -715,6 +716,12 @@ state or mark the agent offline. Explicit rejection/unavailability resets state.
 `archive` is an absolute URL built from `AGENT_ACCESS_URL`, which must have the
 same origin as the agent's configured controller. Downloads send no bearer token,
 reject redirects, and require SHA-256 verification for installation archives.
+For SteamCMD, configure an absolute executable path with `--steamcmd-path` or
+`AGENT_STEAMCMD_PATH` on the updated agent. It runs anonymous `app_update` into
+the install tree before the saved Install script; no ZIP is downloaded. Only
+anonymous apps are supported, and the 60-minute install timeout applies. SteamCMD
+and its dependencies are installed separately; real Steam downloads and native
+Windows SteamCMD execution have not been verified.
 
 ### get-or-start
 
@@ -724,7 +731,7 @@ reject redirects, and require SHA-256 verification for installation archives.
 2. A server in `starting`, `stopping`, or otherwise uncertain execution returns `202`; it is not reused or failed over merely because its agent is offline or startup is old. A readiness timeout requests managed stop and retains the PID until agent confirmation.
 3. An installed, stopped server on an online agent is triggered to start and returns `202`.
 4. An installing server has `autoStart` forced on and returns `202`.
-5. Otherwise an online agent is chosen, a server row is created when needed, and an install is triggered; returns `202`.
+5. Otherwise an online agent is chosen and an install is triggered; returns `202`. A game ZIP can create a server row as before; SteamCMD installs require an existing server configured with a dedicated-server App ID and assigned to that online agent.
 6. If no agent can host, broadcasts `server:unavailable` and returns `503`.
 
 The client waits for the `server:ready` WebSocket event after a `202`.

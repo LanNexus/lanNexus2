@@ -23,6 +23,7 @@ export const servers = sqliteTable('servers', {
   archive: text('archive'),
   archiveChecksum: text('archive_checksum'),
   executable: text('executable'),
+  steamAppId: text('steam_app_id'),
   gamedigType: text('gamedig_type'),
   queryPort: integer('query_port'),
   serverPort: integer('server_port'),

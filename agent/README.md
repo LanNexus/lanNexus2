@@ -94,6 +94,7 @@ variables; Bun loads `.env` automatically.
 |---|---|---|---|
 | `--server` | `AGENT_SERVER` | required | Controller base URL. Bare addresses use HTTP and port 3000; HTTPS defaults to 443. |
 | `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
+| `--steamcmd-path` | `AGENT_STEAMCMD_PATH` | unset | Absolute path to the locally installed SteamCMD executable; required for Steam installs. Windows requires an `.exe`. |
 | `--port` | `AGENT_PORT` | `3001` | Local HTTP health port. |
 | `--name` | `AGENT_NAME` | hostname | Registered host name. |
 | `--token` | `AGENT_TOKEN` | saved token | Existing agent bearer token. |
@@ -101,6 +102,16 @@ variables; Bun loads `.env` automatically.
 | `--interval` | `AGENT_INTERVAL` | `15000` | Heartbeat interval in milliseconds. |
 | `--log-level` | `LOG_LEVEL` | `info` | Local console/file minimum: `debug`, `info`, `warn`, `error`. Remote forwarding includes all levels. |
 | `--data-dir` | `AGENT_DATA_DIR` | `<agent>/data` | State directory; relative paths resolve against `agent/`. |
+
+For Steam installs, an administrator must install SteamCMD and its OS dependencies
+separately and make the executable accessible to the agent account. For example,
+pass `--steamcmd-path /opt/steamcmd/steamcmd.sh` on Linux or
+`--steamcmd-path 'C:\SteamCMD\steamcmd.exe'` on Windows. The agent does not
+download or provision SteamCMD, accept Steam credentials, or enable authenticated
+installs. Only titles available through anonymous SteamCMD login are supported.
+SteamCMD receives the sanitized worker environment and must work under the
+unprivileged agent account; check its runtime dependencies and writable locations.
+See [Steam installation behavior](LIFECYCLE.md#script-selection-and-operation-defaults).
 
 ## Commands and HTTP health
 

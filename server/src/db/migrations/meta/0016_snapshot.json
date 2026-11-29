@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "7ad91468-d85d-49c0-be7b-fcc869856f97",
-  "prevId": "5d1e5a2c-9582-40fb-9dde-943852bef91f",
+  "id": "c705e876-9629-493f-9b7c-363f31625db3",
+  "prevId": "7ad91468-d85d-49c0-be7b-fcc869856f97",
   "tables": {
     "activities": {
       "name": "activities",
@@ -869,6 +869,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "join": {
+          "name": "join",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "stop": {
           "name": "stop",
           "type": "text",
@@ -899,6 +906,13 @@
         },
         "play_blockly": {
           "name": "play_blockly",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "join_blockly": {
+          "name": "join_blockly",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

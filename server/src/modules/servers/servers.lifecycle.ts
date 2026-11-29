@@ -75,9 +75,10 @@ async function buildAgentPayload(
     case 'install':
       return {
         ...base,
-        archive: archive ? archiveUrlForAgent(archive) : null,
+        ...(server.steamAppId ? { steam_app_id: server.steamAppId } : {}),
+        archive: !server.steamAppId && archive ? archiveUrlForAgent(archive) : null,
         archive_checksum:
-          server.archiveChecksum ?? (archive ? await checksumForArchiveUrl(archive) : null),
+          server.steamAppId ? null : server.archiveChecksum ?? (archive ? await checksumForArchiveUrl(archive) : null),
         server_port: server.serverPort,
         max_players: server.maxPlayers,
         server_config: server.serverConfig,
@@ -271,8 +272,8 @@ async function triggerLifecycle(
 
 export async function installServer(req: Request, res: Response) {
   const { server, game } = await loadServerContext(parseServerId(String(req.params.id)));
-  if (!server.archive && !game?.archive) {
-    throw new BadRequestError('This server has no archive to install');
+  if (!server.steamAppId && !server.archive && !game?.archive) {
+    throw new BadRequestError('This server has no install source');
   }
   return triggerLifecycle(req, res, 'install');
 }
@@ -549,7 +550,9 @@ export async function getOrStart(req: Request, res: Response) {
 
   // 5. Auto-install on the least-loaded online agent. Consider every online
   // agent, not just those already linked to this game's servers.
-  if (!game.archive) throw new BadRequestError('This game has no archive to install');
+  if (!game.archive && !gameServers.some((server) => server.steamAppId || server.archive)) {
+    throw new BadRequestError('This game has no server install source');
+  }
 
   const allServers = await db
     .select({ agentId: servers.agentId, status: servers.status })
@@ -565,6 +568,8 @@ export async function getOrStart(req: Request, res: Response) {
     .from(agents)
     .where(eq(agents.status, 'online'));
   const agent = onlineAgents
+    .filter((candidate) => Boolean(game.archive) || gameServers.some((server) =>
+      server.agentId === candidate.id && server.status === 'stopped' && Boolean(server.steamAppId || server.archive)))
     .slice()
     .sort((a, b) => (loadByAgent.get(a.id) ?? 0) - (loadByAgent.get(b.id) ?? 0))[0];
 
@@ -610,7 +615,7 @@ export async function getOrStart(req: Request, res: Response) {
         .set({
           autoStart: true,
           installStatus: 'installing',
-          ...(target.archive ? {} : { archive: game.archive }),
+          ...(target.archive || target.steamAppId ? {} : { archive: game.archive }),
         })
         .where(and(eq(servers.id, target.id), eq(servers.agentId, agent.id), eq(servers.status, 'stopped'),
           or(eq(servers.installStatus, 'idle'), eq(servers.installStatus, 'failed')), eq(servers.isInstalled, false), isNull(servers.pid)))

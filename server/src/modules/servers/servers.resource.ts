@@ -22,6 +22,7 @@ export class ServerResource extends Resource<ServerWithRelations> {
       archive: this.data.archive,
       archiveChecksum: this.data.archiveChecksum,
       executable: this.data.executable,
+      steamAppId: this.data.steamAppId,
       gamedigType: this.data.gamedigType,
       queryPort: this.data.queryPort,
       serverPort: this.data.serverPort,

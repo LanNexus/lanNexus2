@@ -8,6 +8,7 @@ import { acquireTransferLease, assertTransferLease, type TransferLease } from '@
 import { z } from 'zod';
 import { prepareLibraryFiles, emptyLibraryFilesBundle, libraryFilesBundleSchema, extractLibraryFile, validateExtractedLibraryFiles, assertLibraryFilesMatch, insertLibraryFiles, type PreparedLibraryFiles, type ExtractedLibraryFile, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
+import { steamAppIdSchema } from '@/modules/servers/servers.validation';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { agents, games, serverConfigs, servers, type Game, type Server, type ServerConfig } from '../../db/schema';
@@ -89,6 +90,7 @@ export const serverManifestSchema = z
     agentId: z.coerce.number().int().positive().nullable().optional(),
     archiveChecksum: z.string().max(128).nullable().optional(),
     executable: z.string().max(255).nullable().optional(),
+    steamAppId: steamAppIdSchema.nullable().optional(),
     gamedigType: z.string().max(64).nullable().optional(),
     queryPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
     serverPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
@@ -258,6 +260,7 @@ export async function importServerFromPath(
           archive,
           archiveChecksum,
           executable: data.executable ?? null,
+          steamAppId: data.steamAppId ?? null,
           gamedigType: data.gamedigType ?? null,
           queryPort: data.queryPort ?? null,
           serverPort: data.serverPort ?? null,

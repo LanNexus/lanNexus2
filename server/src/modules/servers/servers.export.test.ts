@@ -43,6 +43,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     archive: null,
     archiveChecksum: null,
     executable: null,
+    steamAppId: null,
     gamedigType: null,
     queryPort: null,
     serverPort: null,
@@ -88,7 +89,7 @@ function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
 
 describe('exportServer', () => {
   it('exports a server with game-server.json and game metadata', async () => {
-    const server = makeServer();
+    const server = makeServer({ steamAppId: '1234567890' });
     const { buffer, filename } = await bufferZip(exportServer(
       server,
       { id: 'game-uuid', name: 'Test Game' },
@@ -103,6 +104,7 @@ describe('exportServer', () => {
     expect(manifest.name).toBe('Test Server');
     expect(manifest.game_name).toBe('Test Game');
     expect(manifest.gameId).toBe('game-uuid');
+    expect(manifest.steamAppId).toBe('1234567890');
     expect(manifest.configs).toEqual([]);
     expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
   });

@@ -125,7 +125,9 @@ bun install
 bun run dev -- --server http://localhost:3000 --name "Living Room PC"
 ```
 
-The agent registers itself with the API, streams logs and host info over a WebSocket, and serves the lifecycle HTTP API the central server calls for game-server installs and start/stop triggers. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. See `agent/README.md` for details.
+The agent registers with the API and receives lifecycle commands over an authenticated WebSocket. `--server` accepts a bare IP (port 3000 is assumed) or a full URL. HTTP requires the explicit trusted-LAN `--allow-insecure-execution` opt-in. See [agent setup](agent/README.md) for details.
+
+For SteamCMD installs, install SteamCMD and its dependencies on the agent host and configure its absolute executable path with `--steamcmd-path` or `AGENT_STEAMCMD_PATH`. In the dedicated server editor, select SteamCMD under Archive and enter the dedicated server App ID. No ZIP is required: the agent downloads the app with anonymous login and then runs the server's saved Blockly Install script. The agent and server must both be updated. Only anonymously available apps are supported; the existing 60-minute install timeout applies. Real Steam downloads and native Windows SteamCMD execution have not been verified.
 
 ## File Library
 

@@ -60,6 +60,7 @@ export interface SerializedServer {
   archive: string | null;
   archiveChecksum: string | null;
   executable: string | null;
+  steamAppId: string | null;
   gamedigType: string | null;
   queryPort: number | null;
   serverPort: number | null;

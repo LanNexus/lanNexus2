@@ -434,6 +434,7 @@ export class JobRunner {
         });
         const input = JSON.stringify({
           command, root, controller: this.config.server, ip: this.config.ip,
+          steamcmdPath: this.config.steamcmdPath,
           userProfile: process.platform === 'win32' ? process.env.USERPROFILE : undefined,
         });
         if (Buffer.byteLength(input) >= 524288) { finish(new Error('Worker input exceeds 512 KiB')); return; }

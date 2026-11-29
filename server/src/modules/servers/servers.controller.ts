@@ -169,6 +169,7 @@ export async function createServer(req: Request) {
         archive: input.archive ?? null,
         archiveChecksum: input.archiveChecksum ?? null,
         executable: input.executable ?? null,
+        steamAppId: input.steamAppId ?? null,
         gamedigType: input.gamedigType ?? null,
         queryPort: input.queryPort ?? null,
         serverPort: input.serverPort ?? null,

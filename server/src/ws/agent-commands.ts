@@ -16,6 +16,8 @@ const inputSchema = z.record(z.unknown()).superRefine((input, ctx) => {
       if (['query_port', 'server_port'].includes(key) && Number(value) > 65535) issue();
     } else if (['game_id', 'game_name', 'game_type'].includes(key)) {
       if (typeof value !== 'string' || value.length > 255) issue();
+    } else if (key === 'steam_app_id') {
+      if (typeof value !== 'string' || !/^[1-9][0-9]{0,9}$/.test(value)) issue();
     } else if (key.endsWith('_script') || ['gamedig_type', 'executable', 'archive', 'archive_checksum'].includes(key)) {
       if (typeof value !== 'string' || value.length > 128 * 1024) issue();
     } else if (!key.endsWith('_blockly') && key !== 'server_config') issue();

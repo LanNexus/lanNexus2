@@ -293,6 +293,10 @@ onUnmounted(() => {
             <dd class="font-mono text-sm">{{ server.executable || '-' }}</dd>
           </div>
           <div class="flex justify-between gap-4">
+            <dt class="opacity-60 text-sm">SteamCMD App ID</dt>
+            <dd class="font-mono text-sm">{{ server.steamAppId || '-' }}</dd>
+          </div>
+          <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">GameDig Type</dt>
             <dd class="font-mono text-sm">{{ server.gamedigType || '-' }}</dd>
           </div>

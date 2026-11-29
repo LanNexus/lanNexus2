@@ -190,10 +190,25 @@ relevant dedicated-server script/workspace in the server record, not blindly cop
 client scripts. Already accepted commands keep their original payload snapshots;
 later record changes do not rewrite queued work.
 
-- **Install:** requires an archive and SHA-256 checksum. Downloads to
-  `packageFile`; without an install script, extracts the ZIP into `installPath`.
-  With a script, the script controls extraction and setup. Success records the
-  installation and reports `isInstalled: true`, `installStatus: idle`.
+SteamCMD is not provisioned by the agent. Set `--steamcmd-path` or
+`AGENT_STEAMCMD_PATH` to an absolute, locally installed executable path; on
+Windows it must be an `.exe`. Install the appropriate dependencies and ensure
+the unprivileged agent account can run it with the sanitized worker environment.
+Only anonymous login is supported. SteamCMD and the script share the existing
+60-minute install timeout, job concurrency, and process ownership limits. Install trees
+are dedicated per server, but concurrent jobs may still share the configured
+SteamCMD installation and its writable state. Native Windows and real Steam
+server compatibility require deployment testing; Windows descendant cleanup
+retains the limitations described in [platform behavior](#platform-behavior).
+
+- **Install:** when `steam_app_id` is present, runs the administrator-configured
+  SteamCMD executable directly with `+force_install_dir installPath +login anonymous
+  +app_update APPID validate +quit`, then runs the saved install script if present.
+  A missing path or failed SteamCMD fails the install before the script runs.
+  Without a Steam app ID, the archive and SHA-256 checksum are required. The ZIP
+  downloads to `packageFile`; without an install script it is extracted into
+  `installPath`, otherwise the script controls extraction and setup. Success
+  records the installation and reports `isInstalled: true`, `installStatus: idle`.
 - **Start:** runs `play_script`, or launches `executable` without arguments when
   no script exists. Exactly one managed foreground process must be launched.
 - **Stop:** runs the optional stop script, then attempts to terminate the locally
@@ -218,7 +233,7 @@ await run('./server', { '--port': String(port) });
 
 Only same-origin configured-controller `/uploads/games/` or `/uploads/servers/`
 URLs are accepted. Downloads send no agent token and never follow redirects.
-Installs require a matching SHA-256 checksum. ZIP is the only supported archive
+Archive installs require a matching SHA-256 checksum. ZIP is the only supported archive
 format, including single-disk ZIP64; encrypted, multi-disk, special-file,
 duplicate-path, and traversal entries are rejected. Limits: 15 GiB archive/download,
 15 GiB per expanded entry, 30 GiB total expanded bytes, including alias copies.

@@ -14,6 +14,8 @@ const scenarios = {
   concurrentstart: 'concurrent manual starts dispatch only one authenticated start command',
   concurrentnewinstall: 'concurrent get-or-start requests create one server and dispatch one install',
   concurrentexistinginstall: 'concurrent get-or-start requests claim an existing uninstalled server once',
+  steammanual: 'manual SteamCMD install dispatches the app ID without a ZIP',
+  steamautomatic: 'get-or-start installs an existing SteamCMD server without a ZIP',
   latestoprejection: 'late timeout-stop rejection cannot overwrite an authenticated stopped report',
   restartdeadline: 'coordinator restart and heartbeats preserve the original durable readiness deadline',
 };

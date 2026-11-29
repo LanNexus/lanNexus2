@@ -13,6 +13,9 @@ const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.c
 
 function editor(config: Record<string, unknown> | null = null, fields: ServerConfigField[] | null = null) {
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
+  const creates: Record<string, unknown>[] = [];
+  const archiveUploads: { id: number; file: File }[] = [];
+  const archiveRemovals: number[] = [];
   const uploads: { id: number; file: File; name?: string; description?: string }[] = [];
   const deletions: { id: number; configId: number }[] = [];
   const controls = { upload: async () => {}, delete: async () => {}, confirm: true };
@@ -25,6 +28,9 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
     getDetailReadToken() { return detailReadToken; },
     invalidateDetailReads(token?: number) { if (token === undefined || token === detailReadToken) detailReadToken++; },
     async updateServer(id: number, payload: Record<string, unknown>) { updates.push({ id, payload: JSON.parse(JSON.stringify(payload)) }); },
+    async createServer(payload: Record<string, unknown>) { creates.push(JSON.parse(JSON.stringify(payload))); return { id: 8 }; },
+    async uploadArchive(id: number, file: File) { archiveUploads.push({ id, file }); return { archive: '/uploaded.zip' }; },
+    async removeArchive(id: number) { archiveRemovals.push(id); return { archive: null }; },
     async uploadConfig(id: number, file: File, name?: string, description?: string) {
       uploads.push({ id, file, name, description });
       await controls.upload();
@@ -46,8 +52,65 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const state = component.setup({}, { expose() {} });
   state.applyServer(store.current);
-  return { state, updates, route, store, uploads, deletions, controls };
+  return { state, updates, creates, archiveUploads, archiveRemovals, route, store, uploads, deletions, controls };
 }
+
+test('SteamCMD app ID is loaded, edited, cleared and switched without deleting the ZIP', async () => {
+  const form = editor();
+  form.state.applyServer({ ...form.store.current, steamAppId: '123', archive: '/saved.zip' });
+  expect(form.state.installSource.value).toBe('steamcmd');
+  expect(form.state.form.value.steamAppId).toBe('123');
+  expect(form.state.currentArchive.value).toBe('/saved.zip');
+  form.state.form.value.steamAppId = '1234567890';
+  await form.state.save();
+  expect(form.updates.at(-1)?.payload.steamAppId).toBe('1234567890');
+  form.state.installSource.value = 'zip';
+  await form.state.save();
+  expect(form.updates.at(-1)?.payload.steamAppId).toBeNull();
+  expect(form.state.currentArchive.value).toBe('/saved.zip');
+  expect(form.archiveRemovals).toEqual([]);
+  expect(form.archiveUploads).toEqual([]);
+  form.state.installSource.value = 'steamcmd';
+  expect(form.state.form.value.steamAppId).toBe('1234567890');
+});
+
+test('SteamCMD rejects invalid app IDs before saving and accepts valid IDs', async () => {
+  const form = editor();
+  form.state.installSource.value = 'steamcmd';
+  for (const appId of ['', '0', '01', '12345678901', '-1', '+1', ' 1', '1\n', '1.0', 'a']) {
+    form.state.form.value.steamAppId = appId;
+    await form.state.save();
+    expect(form.state.steamAppIdError.value).toBeTruthy();
+  }
+  expect(form.updates).toEqual([]);
+  form.state.form.value.steamAppId = '1';
+  await form.state.save();
+  expect(form.state.steamAppIdError.value).toBe('');
+  expect(form.updates[0]?.payload.steamAppId).toBe('1');
+});
+
+test('create preserves a pending ZIP when SteamCMD is selected and resets source on route change', async () => {
+  const form = editor();
+  form.route.name = 'server-new';
+  form.route.params = {};
+  await nextTick();
+  expect(form.state.installSource.value).toBe('zip');
+  form.state.form.value.gameId = 'game';
+  form.state.installSource.value = 'steamcmd';
+  form.state.form.value.steamAppId = '232330';
+  const file = new File(['zip'], 'server.zip');
+  form.state.pendingArchive.value = file;
+  await form.state.save();
+  expect(form.creates[0]?.steamAppId).toBe('232330');
+  expect(form.archiveUploads).toEqual([{ id: 8, file }]);
+  expect(form.archiveRemovals).toEqual([]);
+  form.route.name = 'server-edit';
+  form.route.params = { id: '9' };
+  await nextTick();
+  expect(form.state.installSource.value).toBe('zip');
+  expect(form.state.form.value.steamAppId).toBe('');
+  expect(form.state.pendingArchive.value).toBeNull();
+});
 
 test('immediate file upload and delete refresh script context without resetting unsaved form or fields', async () => {
   const form = editor(null, [{ key: 'port', type: 'number' }]);

@@ -22,6 +22,7 @@ export interface Server {
   sourceServerId: string | null;
   archive: string | null;
   archiveChecksum: string | null;
+  steamAppId: string | null;
   executable: string | null;
   gamedigType: string | null;
   queryPort: number | null;
@@ -147,6 +148,7 @@ export interface CreateServerPayload {
   agentId?: number | null;
   archive?: string;
   archiveChecksum?: string;
+  steamAppId?: string | null;
   executable?: string;
   gamedigType?: string;
   queryPort?: number;

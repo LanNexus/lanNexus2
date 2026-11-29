@@ -36,6 +36,7 @@ const emptyForm = () => ({
   name: '',
   gameId: '',
   agentId: '' as string,
+  steamAppId: '',
   executable: '',
   gamedigType: '',
   queryPort: '',
@@ -134,6 +135,8 @@ const fileActionsBusy = computed(() => configFileBusy.value || saving.value);
 const currentArchive = ref<string | null>(null);
 const pendingArchive = ref<File | null>(null);
 const archiveUploading = ref(false);
+const installSource = ref<'zip' | 'steamcmd'>('zip');
+const steamAppIdError = ref('');
 
 // Guards against creating a duplicate server when a post-create archive upload fails.
 const createdServerId = ref<number | null>(null);
@@ -169,6 +172,8 @@ function resetLocalState() {
   currentArchive.value = null;
   pendingArchive.value = null;
   archiveUploading.value = false;
+  installSource.value = 'zip';
+  steamAppIdError.value = '';
   createdServerId.value = null;
   previousGame.value = null;
   formError.value = '';
@@ -222,6 +227,7 @@ function applyServer(server: ServerDetail) {
     name: server.name,
     gameId: server.gameId,
     agentId: server.agentId != null ? String(server.agentId) : '',
+    steamAppId: server.steamAppId ?? '',
     executable: server.executable ?? '',
     gamedigType: server.gamedigType ?? '',
     queryPort: server.queryPort != null ? String(server.queryPort) : '',
@@ -245,6 +251,8 @@ function applyServer(server: ServerDetail) {
     query: (server.queryBlockly ?? {}) as BlocklyState,
   };
   currentArchive.value = server.archive;
+  installSource.value = server.steamAppId != null ? 'steamcmd' : 'zip';
+  steamAppIdError.value = '';
   previousGame.value = games.value.find((game) => game.id === server.gameId) ?? null;
   const generation = routeGeneration.value;
   nextTick(() => {
@@ -409,6 +417,10 @@ async function save() {
     return;
   }
 
+  steamAppIdError.value = installSource.value === 'steamcmd' && !/^[1-9][0-9]{0,9}$/.test(form.value.steamAppId)
+    ? 'Enter a positive App ID of up to 10 digits, without leading zeroes.' : '';
+  if (steamAppIdError.value) return;
+
   const { fields, error } = buildServerConfigFields();
   if (error) {
     formError.value = error;
@@ -430,6 +442,7 @@ async function save() {
     name,
     gameId: form.value.gameId,
     agentId: form.value.agentId ? Number(form.value.agentId) : null,
+    steamAppId: installSource.value === 'steamcmd' ? form.value.steamAppId : null,
     executable: form.value.executable.trim() || undefined,
     gamedigType: form.value.gamedigType.trim() || undefined,
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
@@ -600,9 +613,31 @@ onUnmounted(() => {
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
           <h2 class="card-title">Archive</h2>
-          <p class="text-sm opacity-60">
-            Upload a ZIP archive containing the game server files.
+          <fieldset class="flex flex-wrap gap-4">
+            <legend class="label-text mb-2">Install source</legend>
+            <label class="flex items-center gap-2">
+              <input v-model="installSource" type="radio" name="install-source" value="zip" class="radio radio-sm" />
+              <span>ZIP archive</span>
+            </label>
+            <label class="flex items-center gap-2">
+              <input v-model="installSource" type="radio" name="install-source" value="steamcmd" class="radio radio-sm" />
+              <span>SteamCMD</span>
+            </label>
+          </fieldset>
+          <FormField
+            v-if="installSource === 'steamcmd'"
+            v-model="form.steamAppId"
+            label="SteamCMD App ID"
+            id="server-steam-app-id"
+            name="steamAppId"
+            placeholder="e.g. 232330"
+            :error="steamAppIdError"
+          />
+          <p class="text-sm opacity-70">
+            SteamCMD takes precedence over ZIP. Switching sources does not remove an uploaded ZIP.
+            Without a server ZIP, the game archive remains the fallback for ZIP installs.
           </p>
+          <p class="text-sm opacity-60">Upload a ZIP archive containing the game server files.</p>
 
           <div
             v-if="currentArchive"

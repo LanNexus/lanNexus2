@@ -94,6 +94,39 @@ describe('importServerFromPath', () => {
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
   });
 
+  it('round trips a dedicated Steam app ID through the export and local or repo import path', async () => {
+    const [original] = await db.insert(servers).values({
+      name: 'Steam server', gameId: GAME_ID, steamAppId: '1234567890',
+    }).returning();
+    const { buffer } = await bufferZip(exportServer(original!, { id: GAME_ID, name: 'Test Game' }, []));
+    const manifest = JSON.parse(new AdmZip(buffer).getEntry('game-server.json')!.getData().toString());
+    expect(manifest.steamAppId).toBe('1234567890');
+    const zipPath = path.join(TMP_ROOT, 'steam-round-trip.zip');
+    await Bun.write(zipPath, buffer);
+    for (const options of [{}, { sourceRepoId: 42, sourceServerId: 'remote-1', agentIdMode: 'ignore' as const }]) {
+      const imported = await importServerFromPath(zipPath, options);
+      expect(imported.steamAppId).toBe('1234567890');
+      expect((await db.select().from(servers).where(eq(servers.id, imported.id)))[0]!.steamAppId).toBe('1234567890');
+    }
+  });
+
+  it('imports absent or null IDs as null and rejects malformed IDs without inserting', async () => {
+    for (const steamAppId of [undefined, null]) {
+      const zipPath = writeZip('legacy-steam.zip', {
+        'game-server.json': JSON.stringify({ name: 'Legacy server', gameId: GAME_ID, steamAppId }),
+      });
+      expect((await importServerFromPath(zipPath)).steamAppId).toBeNull();
+    }
+    const count = (await db.select().from(servers)).length;
+    for (const steamAppId of ['0', '01', '12345678901', 123]) {
+      const zipPath = writeZip('invalid-steam.zip', {
+        'game-server.json': JSON.stringify({ name: 'Invalid server', gameId: GAME_ID, steamAppId }),
+      });
+      await expect(importServerFromPath(zipPath)).rejects.toThrow();
+      expect(await db.select().from(servers)).toHaveLength(count);
+    }
+  });
+
   it.each<{ fields: ServerConfigField[] | null }>([
     { fields: null }, { fields: [] }, { fields: [{ key: 'port', type: 'number' }] },
   ])(

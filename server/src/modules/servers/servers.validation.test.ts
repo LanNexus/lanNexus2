@@ -14,6 +14,24 @@ import {
 
 const minimalServer = { name: 'Test Server', gameId: 'game-1' };
 
+describe('dedicated server Steam app ID', () => {
+  it('accepts valid strings and null, and preserves omission', () => {
+    for (const steamAppId of ['1', '1234567890', null]) {
+      expect(createServerSchema.parse({ ...minimalServer, steamAppId }).steamAppId).toBe(steamAppId);
+      expect(updateServerSchema.parse({ steamAppId }).steamAppId).toBe(steamAppId);
+    }
+    expect(Object.hasOwn(createServerSchema.parse(minimalServer), 'steamAppId')).toBe(false);
+    expect(Object.hasOwn(updateServerSchema.parse({ name: 'Updated' }), 'steamAppId')).toBe(false);
+  });
+
+  it('rejects invalid IDs without coercion', () => {
+    for (const steamAppId of ['', '0', '01', '12345678901', '-1', '+1', ' 1', '1\n', '1.0', 'a', 1]) {
+      expect(createServerSchema.safeParse({ ...minimalServer, steamAppId }).success).toBe(false);
+      expect(updateServerSchema.safeParse({ steamAppId }).success).toBe(false);
+    }
+  });
+});
+
 describe('server configuration payloads', () => {
   it('accepts definitions-only changes without inventing or clearing runtime values', () => {
     const definitions: (ServerConfigField[] | null)[] = [null, [], [{ key: 'port', type: 'number' }]];

@@ -1,0 +1,1 @@
+ALTER TABLE `servers` ADD `steam_app_id` text;
