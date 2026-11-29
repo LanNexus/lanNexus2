@@ -96,6 +96,7 @@ describe('importServerFromPath', () => {
 
   it.each<{ fields: ServerConfigField[] | null }>([
     { fields: null }, { fields: [] }, { fields: [{ key: 'port', type: 'number' }] },
+    { fields: [{ key: 'zero', type: 'dropdown', options: [{ name: 'Zero', value: 0 }, { name: 'Off', value: false }] }] },
   ])(
     'round trips definitions %p independently of legacy runtime values through export and import', async ({ fields }) => {
       const values = JSON.parse('{"port":"legacy mismatch","enabled":false,"zero":0,"empty":"","nil":null,"__proto__":{"own":true}}');
@@ -122,6 +123,7 @@ describe('importServerFromPath', () => {
     });
     const imported = await importServerFromPath(zipPath);
     expect(imported.serverConfigFields).toBeNull();
+    expect(imported.description).toBeNull();
     expect(imported.serverConfig).toEqual({ port: 42 });
   });
 
@@ -139,6 +141,7 @@ describe('importServerFromPath', () => {
     const manifest = {
       id: 1,
       name: 'Remote Server',
+      description: 'A server for weekend matches.',
       gameId: GAME_ID,
       agentId: 999,
       archive_filename: 'archive/server-archive.zip',
@@ -168,6 +171,7 @@ describe('importServerFromPath', () => {
     expect(server.agentId).toBeNull();
     expect(server.gameId).toBe(GAME_ID);
     expect(server.name).toBe('Remote Server');
+    expect(server.description).toBe(manifest.description);
     expect(server.status).toBe('stopped');
     expect(server.installStatus).toBe('idle');
     expect(server.isInstalled).toBe(false);

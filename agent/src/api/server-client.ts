@@ -13,7 +13,7 @@ import {
 } from '../config';
 import type { AgentLogger, LogEntry } from '../logger';
 import { LogOutbox } from '../core/log-outbox';
-import { LIFECYCLE_CAPABILITY, MAX_COMMAND_BYTES, lifecycleCommandSchema, type LifecycleCommandHandler, type LifecycleAckResult } from './lifecycle-protocol';
+import { LIFECYCLE_CAPABILITY, LIFECYCLE_COMPLETION_CAPABILITY, MAX_COMMAND_BYTES, lifecycleCommandSchema, type LifecycleCommandHandler, type LifecycleAckResult } from './lifecycle-protocol';
 
 const MAX_OUTBOUND_QUEUE = 500;
 const RECONNECT_BASE_MS = 1_000;
@@ -339,7 +339,7 @@ export class ServerClient {
       version: VERSION,
       ip: this.config.ip,
       apiPort: this.config.port,
-      capabilities: this.lifecycleEnabled() ? [LIFECYCLE_CAPABILITY] : [],
+      capabilities: this.lifecycleEnabled() ? [LIFECYCLE_CAPABILITY, LIFECYCLE_COMPLETION_CAPABILITY] : [],
     };
   }
 

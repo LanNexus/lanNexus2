@@ -11,6 +11,7 @@ import type { ServerConfigField } from '@/modules/servers/servers.config';
 export const servers = sqliteTable('servers', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull(),
+  description: text('description'),
   // True when `name` was derived from the game name and should follow renames.
   nameAuto: integer('name_auto', { mode: 'boolean' }).notNull().default(false),
   gameId: text('game_id').notNull().references(() => games.id, { onDelete: 'cascade' }),

@@ -14,6 +14,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
   return {
     id: 1,
     name: 'Test Server',
+    description: null,
     nameAuto: false,
     gameId: 'game-1',
     agentId: null,

@@ -3,7 +3,7 @@ import { validate } from '../../middleware/validate';
 import { authenticate } from '../../middleware/auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
-import { createRepoUploadJob, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
+import { createRepoServerUploadJob, createRepoUploadJob, getRepoGameUploadJobs, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
 import { createRepoGameImportJob, createRepoServerImportJob, getRepoImportJobs } from '@/modules/repos/import-jobs.controller';
 import {
   createRepoSchema,
@@ -63,6 +63,7 @@ reposRouter.get(
 
 reposRouter.get('/import-jobs', authenticate, adminOnly, getRepoImportJobs);
 reposRouter.get('/:id', authenticate, adminOnly, validate(repoIdParamsSchema, 'params'), getRepo);
+reposRouter.get('/:id/upload-jobs', authenticate, adminOnly, validate(repoIdParamsSchema, 'params'), getRepoUploadJobs);
 reposRouter.patch(
   '/:id',
   authenticate,
@@ -117,7 +118,7 @@ reposRouter.get(
   authenticate,
   adminOnly,
   validate(repoIdParamsSchema, 'params'),
-  getRepoUploadJobs,
+  getRepoGameUploadJobs,
 );
 reposRouter.delete(
   '/:id/games/:gameId',
@@ -173,6 +174,14 @@ reposRouter.post(
   validate(repoIdParamsSchema, 'params'),
   validate(uploadRepoServerSchema),
   uploadRepoServer,
+);
+reposRouter.post(
+  '/:id/servers/upload-jobs',
+  authenticate,
+  adminOnly,
+  validate(repoIdParamsSchema, 'params'),
+  validate(uploadRepoServerSchema),
+  createRepoServerUploadJob,
 );
 reposRouter.delete(
   '/:id/servers/:serverId',

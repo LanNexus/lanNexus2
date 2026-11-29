@@ -1,7 +1,11 @@
 type Compiler = {
 	generateHeadlessCode: (
 		state: Record<string, unknown>,
-		context?: { serverConfigs?: { name: string; url: string }[]; serverConfigFields?: { key: string }[] },
+		context?: {
+			serverConfigs?: { name: string; url: string }[];
+			serverConfigFields?: { key: string }[];
+			serverLibraryFiles?: { id: number; name: string; originalFilename: string }[];
+		},
 	) => string;
 	getHeadlessBlockCatalog: (editorType: 'game' | 'server') => unknown;
 };

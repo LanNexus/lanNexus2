@@ -3,7 +3,7 @@ import { ingestUpload } from '@/middleware/ingestion';
 import { SERVER_ARCHIVE_UPLOAD_DIR, SERVER_IMPORT_UPLOAD_DIR } from '@/middleware/upload';
 import { env } from '@/config';
 import { validate } from '../../middleware/validate';
-import { authenticate } from '../../middleware/auth';
+import { authenticate, optionalAuthenticate } from '../../middleware/auth';
 import { agentAuth } from '../../middleware/agent-auth';
 import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
@@ -20,6 +20,7 @@ import {
 import {
   createServerSchema,
   updateServerSchema,
+  updateServerConfigSchema,
   listServersSchema,
   serverStatusQuerySchema,
   uploadConfigSchema,
@@ -33,6 +34,7 @@ import {
   getServer,
   createServer,
   updateServer,
+  updateServerConfig,
   deleteServer,
   uploadServerArchive,
   removeServerArchive,
@@ -46,28 +48,33 @@ import {
   uninstallServer,
   startServer,
   stopServer,
+  restartServer,
+  reinstallServer,
   updateInstallStatus,
   updateRunStatus,
   heartbeat,
 } from './servers.lifecycle';
 import { getServerConfigContent, updateServerConfigContent } from '@/modules/servers/servers.config-files';
 import { listServerLibraryFiles, attachServerLibraryFile, detachServerLibraryFile } from '@/modules/library-files/library-file-links.controller';
+import { optionalLibraryViewer } from '@/modules/library-files/library-files.access';
 import { serverLibraryFilesParamsSchema, serverLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
 
 export const serversRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
+const moderatorOrAdmin = authorize(role(ROLES.MODERATOR));
 
 // Reads
-serversRouter.get('/', validate(listServersSchema, 'query'), listServers);
-serversRouter.get('/:id', getServer);
+serversRouter.get('/', optionalAuthenticate, validate(listServersSchema, 'query'), listServers);
+serversRouter.get('/:id', optionalAuthenticate, getServer);
 serversRouter.get('/:id/status', authenticate, adminOnly, validate(serverStatusQuerySchema, 'query'), getServerLiveStatus);
 serversRouter.get('/:id/configs', listServerConfigs);
-serversRouter.get('/:id/library-files', validate(serverLibraryFilesParamsSchema, 'params'), listServerLibraryFiles);
+serversRouter.get('/:id/library-files', optionalLibraryViewer, validate(serverLibraryFilesParamsSchema, 'params'), listServerLibraryFiles);
 serversRouter.put('/:id/library-files/:fileId', authenticate, adminOnly, validate(serverLibraryFileLinkParamsSchema, 'params'), attachServerLibraryFile);
 serversRouter.delete('/:id/library-files/:fileId', authenticate, adminOnly, validate(serverLibraryFileLinkParamsSchema, 'params'), detachServerLibraryFile);
-serversRouter.get('/:id/configs/:configId/content', authenticate, adminOnly, getServerConfigContent);
-serversRouter.put('/:id/configs/:configId/content', authenticate, adminOnly, validate(updateConfigContentSchema), updateServerConfigContent);
+serversRouter.get('/:id/configs/:configId/content', authenticate, moderatorOrAdmin, getServerConfigContent);
+serversRouter.put('/:id/configs/:configId/content', authenticate, moderatorOrAdmin, validate(updateConfigContentSchema), updateServerConfigContent);
+serversRouter.patch('/:id/configuration', authenticate, moderatorOrAdmin, validate(updateServerConfigSchema), updateServerConfig);
 
 // Writes (admin only)
 serversRouter.post('/', authenticate, adminOnly, validate(createServerSchema), createServer);
@@ -104,11 +111,13 @@ serversRouter.post(
   handleMulterError,
 );
 
-// Lifecycle triggers (admin initiates, agent executes)
-serversRouter.post('/:id/install', authenticate, adminOnly, installServer);
-serversRouter.post('/:id/uninstall', authenticate, adminOnly, uninstallServer);
-serversRouter.post('/:id/start', authenticate, adminOnly, startServer);
-serversRouter.post('/:id/stop', authenticate, adminOnly, stopServer);
+// Lifecycle triggers
+serversRouter.post('/:id/install', authenticate, moderatorOrAdmin, installServer);
+serversRouter.post('/:id/uninstall', authenticate, moderatorOrAdmin, uninstallServer);
+serversRouter.post('/:id/start', authenticate, moderatorOrAdmin, startServer);
+serversRouter.post('/:id/stop', authenticate, moderatorOrAdmin, stopServer);
+serversRouter.post('/:id/restart', authenticate, moderatorOrAdmin, restartServer);
+serversRouter.post('/:id/reinstall', authenticate, moderatorOrAdmin, reinstallServer);
 
 // Agent-facing status reporting (bearer token auth; agents have no session)
 serversRouter.patch('/:id/install-status', agentAuth, validate(installStatusSchema), updateInstallStatus);

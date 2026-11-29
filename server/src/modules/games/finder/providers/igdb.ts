@@ -17,6 +17,7 @@ import {
   BadGatewayError,
 } from '../../../../shared/errors';
 import type { FinderGame, FinderGameDetails } from '../types';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
 
 const BASE_URL = 'https://api.igdb.com/v4';
 const TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
@@ -63,34 +64,42 @@ interface TwitchTokenResponse {
   expires_in: number;
 }
 
-// In-process token cache. The token lives for roughly two months, so a
-// module-level cache avoids a token request for every finder call. The
-// in-flight promise dedupes concurrent callers.
-let cachedToken: { token: string; expiresAt: number } | null = null;
-let inflightToken: Promise<string> | null = null;
-
-function credentials(): { clientId: string; clientSecret: string } {
-  if (!env.IGDB_CLIENT_ID || !env.IGDB_CLIENT_SECRET) {
-    throw new InternalError('IGDB credentials are not configured');
-  }
-  return { clientId: env.IGDB_CLIENT_ID, clientSecret: env.IGDB_CLIENT_SECRET };
+interface ClientState {
+  clientId: string;
+  clientSecret: string;
+  token?: { value: string; expiresAt: number };
+  inflight?: Promise<string>;
 }
 
-async function getAccessToken(): Promise<string> {
-  const { clientId, clientSecret } = credentials();
+let activeClient: ClientState | undefined;
 
-  if (cachedToken && cachedToken.expiresAt > Date.now()) {
-    return cachedToken.token;
+function clientState(): ClientState {
+  const { igdbClientId, igdbClientSecret } = getIntegrationSettings();
+  if (!igdbClientId || !igdbClientSecret) {
+    activeClient = undefined;
+    throw new InternalError('IGDB credentials are not configured');
   }
-  if (inflightToken) {
-    return inflightToken;
+  // Keep token and in-flight state together so a request started before a
+  // credential change cannot overwrite the new client's cache.
+  if (activeClient?.clientId !== igdbClientId || activeClient.clientSecret !== igdbClientSecret) {
+    activeClient = { clientId: igdbClientId, clientSecret: igdbClientSecret };
+  }
+  return activeClient;
+}
+
+async function getAccessToken(client: ClientState): Promise<string> {
+  if (client.token && client.token.expiresAt > Date.now()) {
+    return client.token.value;
+  }
+  if (client.inflight) {
+    return client.inflight;
   }
 
-  inflightToken = (async () => {
+  client.inflight = (async () => {
     try {
       const url = new URL(TOKEN_URL);
-      url.searchParams.set('client_id', clientId);
-      url.searchParams.set('client_secret', clientSecret);
+      url.searchParams.set('client_id', client.clientId);
+      url.searchParams.set('client_secret', client.clientSecret);
       url.searchParams.set('grant_type', 'client_credentials');
 
       let res: Response;
@@ -110,26 +119,27 @@ async function getAccessToken(): Promise<string> {
       const data = (await res.json()) as TwitchTokenResponse;
       // Refresh a few minutes early so a token never expires mid-request.
       const expiresAt = Date.now() + Math.max(data.expires_in - 300, 60) * 1000;
-      cachedToken = { token: data.access_token, expiresAt };
+      client.token = { value: data.access_token, expiresAt };
       return data.access_token;
-    } finally {
-      inflightToken = null;
+    } catch (error) {
+      if (error instanceof BadGatewayError) throw error;
+      throw new BadGatewayError('Twitch returned an invalid token response');
     }
-  })();
+  })().finally(() => { client.inflight = undefined; });
 
-  return inflightToken;
+  return client.inflight;
 }
 
 async function request<T>(endpoint: string, query: string): Promise<T> {
-  const { clientId } = credentials();
-  const token = await getAccessToken();
+  const client = clientState();
+  const token = await getAccessToken(client);
 
   let res: Response;
   try {
     res = await fetch(`${BASE_URL}${endpoint}`, {
       method: 'POST',
       headers: {
-        'Client-ID': clientId,
+        'Client-ID': client.clientId,
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'text/plain',
         Accept: 'application/json',
@@ -143,7 +153,7 @@ async function request<T>(endpoint: string, query: string): Promise<T> {
 
   if (res.status === 401) {
     // The token may have been revoked early — drop it so the next call re-auths.
-    cachedToken = null;
+    if (client.token?.value === token) client.token = undefined;
     throw new BadGatewayError('IGDB authentication failed');
   }
   if (!res.ok) {
@@ -207,7 +217,8 @@ export function mapIgdbGame(game: IgdbGame): FinderGame {
 export const igdbProvider = {
   name: 'igdb',
   get configured() {
-    return Boolean(env.IGDB_CLIENT_ID && env.IGDB_CLIENT_SECRET);
+    const { igdbClientId, igdbClientSecret } = getIntegrationSettings();
+    return Boolean(igdbClientId && igdbClientSecret);
   },
 
   async search(query: string): Promise<FinderGame[]> {

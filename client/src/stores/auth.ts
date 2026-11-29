@@ -68,5 +68,11 @@ export const useAuthStore = defineStore('auth', () => {
     await authApi.updatePassword(payload);
   }
 
-  return { user, loading, loaded, discordEnabled, loadConfig, loadUser, login, register, logout, updateProfile, updatePassword };
+  function applyIntegrationStatus(setupCompleted: boolean, discordConfigured: boolean) {
+    if (user.value?.role !== 'admin') return;
+    user.value.integrationSetupRequired = !setupCompleted;
+    discordEnabled.value = discordConfigured;
+  }
+
+  return { user, loading, loaded, discordEnabled, loadConfig, loadUser, login, register, logout, updateProfile, updatePassword, applyIntegrationStatus };
 });

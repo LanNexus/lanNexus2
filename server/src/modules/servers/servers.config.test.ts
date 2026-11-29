@@ -29,9 +29,33 @@ describe('server configuration definitions', () => {
     const fields: ServerConfigField[] = [{ key: 'port', type: 'number' }, { key: ' port ', type: 'text' }];
     expect(serverConfigFieldsSchema.parse(fields)).toEqual(fields);
   });
+
+  it('accepts named scalar dropdown options and rejects missing or duplicate choices', () => {
+    const field = { key: 'Mode', type: 'dropdown' as const, options: [
+      { name: 'Number zero', value: 0 }, { name: 'Text zero', value: '0' }, { name: 'Disabled', value: false },
+    ] };
+    expect(serverConfigFieldsSchema.parse([field])).toEqual([field]);
+    for (const options of [
+      undefined, [], [{ name: ' ', value: 1 }], [{ name: 'Option', value: ' ' }],
+      [{ name: 'Option', value: Infinity }], [{ name: 'Option', value: [] }],
+      [{ name: 'Same', value: 0 }, { name: ' Same ', value: 1 }],
+      [{ name: 'First', value: 0 }, { name: 'Second', value: 0 }],
+    ]) expect(serverConfigFieldsSchema.safeParse([{ ...field, options }]).success).toBe(false);
+  });
 });
 
 describe('runtime configuration validation', () => {
+  it('requires changed dropdown values to match an option without coercion', () => {
+    const fields: ServerConfigField[] = [{ key: 'Mode', type: 'dropdown', options: [
+      { name: 'Free-for-all', value: 0 }, { name: 'Disabled', value: false },
+    ] }];
+    expect(() => validateServerConfigValues({ Mode: 0 }, fields)).not.toThrow();
+    expect(() => validateServerConfigValues({ Mode: false }, fields)).not.toThrow();
+    expect(() => validateServerConfigValues({ Mode: '0' }, fields)).toThrow();
+    expect(() => validateServerConfigValues({ Mode: 4 }, fields)).toThrow();
+    expect(() => validateServerConfigValues({ Mode: 'old' }, fields, { Mode: 'old' })).not.toThrow();
+  });
+
   it('preserves own prototype-like keys and falsy JSON values', () => {
     const values = JSON.parse('{"__proto__":{"polluted":true},"constructor":false,"toString":0,"empty":"","nil":null}');
     const parsed = serverConfigSchema.parse(values);

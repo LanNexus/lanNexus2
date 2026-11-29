@@ -55,26 +55,51 @@ test('public server list keeps browsing and downloads but hides import, creation
   expect(script).toMatch(/if \(!isAdmin\.value\) store\.setAgentFilter\(''\)/);
 });
 
-test('public detail hides management, lifecycle, live queries and agent links while retaining config downloads', async () => {
-  const { nodes } = await view('ServerDetailView');
+test('server detail gives players connection information and reserves existing details for staff', async () => {
+  const { nodes, script } = await view('ServerDetailView');
   const all = elements(nodes);
-  for (const handler of ['handleExport', 'handleDelete', 'queryStatus', ...['start', 'stop', 'install', 'uninstall'].map((action) => `runLifecycle('${action}')`)]) {
+  const layout = all.find(({ node }) => node.tag === 'PageLayout')!.node;
+  const branches = layout.children.filter((node): node is ElementNode => node.type === NodeTypes.ELEMENT);
+  const player = branches.find((node) => directive(node, 'if') === 'server && !showStaffDetails')!;
+  const staff = branches.find((node) => directive(node, 'else-if') === 'server')!;
+  const playerElements = elements(player.children);
+  const staffElements = elements(staff.children);
+  expect(script).toMatch(/isAdmin\.value \|\| auth\.user\?\.role === 'moderator'/);
+  expect(playerElements.some(({ node }) => directive(node, 'on', 'click') === 'copyAddress')).toBe(true);
+  expect(playerElements.some(({ node }) => directive(node, 'if') === 'server.description')).toBe(true);
+  expect(playerElements.some(({ node }) => directive(node, 'bind', 'value') === 'connectAddress')).toBe(true);
+  for (const tag of ['LibraryFileAttachments', 'RunScriptPreviews']) {
+    expect(playerElements.some(({ node }) => node.tag === tag)).toBe(false);
+    expect(staffElements.some(({ node }) => node.tag === tag)).toBe(true);
+  }
+  for (const action of ['start', 'stop', 'restart', 'install', 'uninstall', 'reinstall']) {
+    const handler = `runLifecycle('${action}')`;
+    expect(playerElements.some(({ node }) => directive(node, 'on', 'click') === handler)).toBe(false);
+    expect(staffElements.filter(({ node }) => directive(node, 'on', 'click') === handler)).toHaveLength(1);
+  }
+  expect(staff.children.some((node) => node.type === NodeTypes.ELEMENT && node.tag === 'section'
+    && node.props.some((prop) => prop.type === NodeTypes.ATTRIBUTE && prop.name === 'aria-labelledby'
+      && prop.value?.content === 'server-controls-heading'))).toBe(true);
+  for (const handler of ['handleExport', 'handleDelete', 'queryStatus']) {
     const controls = all.filter(({ node }) => directive(node, 'on', 'click') === handler);
     expect(controls).toHaveLength(1);
     expect(controls[0]!.adminOnly).toBe(true);
   }
   const managementLinks = all.filter(({ node }) => node.tag === 'router-link'
-    && /\/edit|server-config-edit|\/agents\//.test(directive(node, 'bind', 'to') ?? ''));
-  expect(managementLinks).toHaveLength(4);
+    && /\/edit|\/agents\//.test(directive(node, 'bind', 'to') ?? ''));
+  expect(managementLinks).toHaveLength(3);
   expect(managementLinks.every(({ adminOnly }) => adminOnly)).toBe(true);
-  expect(all.find(({ node }) => node.tag === 'ServerConfiguration')?.adminOnly).toBe(true);
-  expect(all.some(({ node, adminOnly }) => !adminOnly && directive(node, 'bind', 'href') === 'config.url')).toBe(true);
+  expect(staffElements.find(({ node }) => node.tag === 'RunScriptPreviews')?.adminOnly).toBe(true);
+  expect(staffElements.find(({ node }) => node.tag === 'ServerConfiguration')?.adminOnly).toBe(false);
+  expect(staffElements.find(({ node }) => directive(node, 'bind', 'to')?.includes('server-config-edit'))?.adminOnly).toBe(false);
+  expect(playerElements.some(({ node }) => directive(node, 'bind', 'href') === 'config.url')).toBe(false);
+  expect(staffElements.find(({ node }) => directive(node, 'bind', 'href') === 'config.url')?.adminOnly).toBe(true);
 });
 
 test('management handlers reject non-admin calls before accessing files, confirming or dispatching work', async () => {
   for (const [name, handlers] of [
     ['ServersView', ['onImportChange', 'onAgentChange']],
-    ['ServerDetailView', ['queryStatus', 'runLifecycle', 'handleDelete', 'handleExport']],
+    ['ServerDetailView', ['queryStatus', 'handleDelete', 'handleExport']],
   ] as const) {
     const { script } = await view(name);
     for (const handler of handlers) {

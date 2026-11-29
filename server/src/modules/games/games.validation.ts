@@ -57,7 +57,9 @@ export const createGameSchema = z.object({
   archive: archiveUrlSchema.nullable().optional(),
 });
 
-export const updateGameSchema = createGameSchema.partial();
+export const updateGameSchema = createGameSchema.partial().extend({
+  gamedigType: createGameSchema.shape.gamedigType.nullable(),
+});
 
 export const listGamesSchema = z.object({
   page: z.coerce.number().int().positive().optional(),

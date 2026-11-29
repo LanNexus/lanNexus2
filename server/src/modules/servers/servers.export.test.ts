@@ -35,6 +35,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
   return {
     id: 1,
     name: 'Test Server',
+    description: 'A server for weekend matches.',
     nameAuto: false,
     gameId: 'game-uuid',
     agentId: null,
@@ -101,6 +102,7 @@ describe('exportServer', () => {
     const zip = new AdmZip(buffer);
     const manifest = JSON.parse(zip.getEntry('game-server.json')!.getData().toString());
     expect(manifest.name).toBe('Test Server');
+    expect(manifest.description).toBe('A server for weekend matches.');
     expect(manifest.game_name).toBe('Test Game');
     expect(manifest.gameId).toBe('game-uuid');
     expect(manifest.configs).toEqual([]);

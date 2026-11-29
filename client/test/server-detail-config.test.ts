@@ -21,12 +21,12 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
     `${javascript}\nreturn component;`,
   )(
     defineComponent, computed, nextTick, ref, watch,
-    () => ({ async updateServer(id: number, payload: { serverConfig: Record<string, unknown> }) {
+    () => ({ async updateServerConfiguration(id: number, serverConfig: Record<string, unknown>) {
       if (fail) throw new Error('Network unavailable');
-      updates.push({ id, payload: JSON.parse(JSON.stringify(payload)) });
+      updates.push({ id, payload: JSON.parse(JSON.stringify({ serverConfig })) });
       if (responseDelay) await responseDelay;
       // The real store replaces current with the PATCH response (or a WS echo).
-      props.server = { ...props.server, serverConfig: payload.serverConfig };
+      props.server = { ...props.server, serverConfig };
     } }), {}, configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields,
   );
   const scope = effectScope();
@@ -34,6 +34,21 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
   const row = (key: string) => state.rows.value.find((entry: { key: string }) => entry.key === key);
   return { props, state, updates, row, scope, fail(value: boolean) { fail = value; } };
 }
+
+test('dropdown selections keep typed values distinct and replace an obsolete choice only when selected', async () => {
+  const form = editor({ Mode: 'obsolete' }, [{ key: 'Mode', type: 'dropdown', options: [
+    { name: 'Numeric mode', value: 0 }, { name: 'Text mode', value: '0' }, { name: 'Off', value: false },
+  ] }]);
+  try {
+    expect(form.state.validation.value[0].error).toBeTruthy();
+    expect(form.state.dirty.value).toBe(false);
+    for (const value of [0, '0', false]) {
+      form.row('Mode').raw = formatConfigValue('dropdown', value);
+      await form.state.save();
+      expect(form.updates.at(-1)?.payload.serverConfig).toEqual({ Mode: value });
+    }
+  } finally { form.scope.stop(); }
+});
 
 test('Detail saves every declared value including unchanged values and preserves undeclared keys', async () => {
   const form = editor({ retained: { nested: [false, null] }, unchanged: 123 }, [

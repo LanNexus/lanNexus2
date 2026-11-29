@@ -86,42 +86,35 @@ that device uses to open the web client, for example
 `http://192.168.1.20:5173`. If the web client and API use different public
 origins, set `CORS_ORIGIN` and `FRONTEND_URL` explicitly.
 
-### Discord sign-in
+### Integration settings
 
-| Variable | Default when unset | Description |
-|---|---|---|
-| `DISCORD_CLIENT_ID` | unset | Application ID from the Discord Developer Portal. |
-| `DISCORD_CLIENT_SECRET` | unset | Application secret. Keep it private. |
-| `DISCORD_REDIRECT_URI` | Derived from `APP_URL`, using port `3000` and path `/api/v1/auth/discord/callback` | Must exactly match a redirect URL registered for the Discord application. Set it explicitly if the API port or `API_PREFIX` differs from the defaults. |
+Set up Discord, SteamGridDB, RAWG, and IGDB in **Admin > Integrations**. The
+page guides the administrator on first sign-in and can be skipped. Credentials
+are stored in SQLite; saved secrets are not returned to the browser.
+
+On first startup after upgrading, the server copies the legacy Discord,
+SteamGridDB, RAWG, and IGDB environment values into SQLite once. Later restarts
+use the saved settings, including any credentials that were cleared.
 
 Discord sign-in is enabled when the client ID and secret are configured. Register
 the exact callback URL in Discord's OAuth2 settings. The callback must resolve
-to this API and be reachable by the browser completing the sign-in. For example,
-for a LAN server at `192.168.1.20` using the default API port and prefix:
-
-```dotenv
-DISCORD_REDIRECT_URI=http://192.168.1.20:3000/api/v1/auth/discord/callback
-```
-
-Register that exact URL with Discord as well. Use a stable LAN DNS name or IP
+to this API and be reachable by the browser completing the sign-in. The default
+uses the `APP_URL` origin and `API_PREFIX`; when `APP_URL` uses the Vite port
+`5173`, the callback uses the API `PORT` instead. Override the URL on the
+Integrations page if the API is published at a different address. Use a stable LAN DNS name or IP
 for a LAN setup and HTTPS for production. `localhost` is suitable only when the
 browser completing OAuth runs on the same machine as the API. Desktop sign-in
 can connect to the server through a different alias (such as its discovered LAN
 IP) because its OAuth state is kept by the API rather than in a hostname-scoped
 browser cookie. Regular web sign-in still needs to start and finish on the same
-hostname so its browser state cookie is sent to the callback. The callback
-defaults to port `3000` and path `/api/v1/auth/discord/callback` even if `PORT`
-or `API_PREFIX` is changed, so override it when either differs.
+hostname so its browser state cookie is sent to the callback.
 
-### Optional game metadata providers
+### Game Finder timeouts
 
 | Variable | Default when unset | Description |
 |---|---|---|
-| `STEAMGRIDDB_API_KEY` | unset | Enables SteamGridDB game artwork lookup. |
-| `RAWG_API_KEY` | unset | Enables RAWG game metadata lookup. |
-| `IGDB_CLIENT_ID` | unset | IGDB/Twitch application client ID. |
-| `IGDB_CLIENT_SECRET` | unset | Matching IGDB/Twitch application secret. Both IGDB values are needed. |
-| `IGDB_HTTP_TIMEOUT_MS` | `15000` | Timeout for IGDB HTTP requests, in milliseconds. |
+| `IGDB_HTTP_TIMEOUT_MS` | `10000` | Timeout for IGDB HTTP requests, in milliseconds. |
+| `FINDER_HTTP_TIMEOUT_MS` | `5000` | Timeout for RAWG, SteamGridDB, and Steam Store HTTP requests, in milliseconds. |
 | `DICEBEAR_LOGO_URL` | unset | Optional image URL used as the DiceBear avatar shirt graphic. |
 
 These integrations are optional; leave their values unset if they are not

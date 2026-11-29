@@ -12,6 +12,8 @@ import type { RemoteGameSummary, RepoUploadJob } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
+import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
+import RepoUploadProgress from '../components/RepoUploadProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
@@ -35,10 +37,10 @@ const importError = ref('');
 const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
-const uploadRestartNotice = ref(false);
 let remoteLoadRequest = 0;
 
 const repoUploadJobs = computed(() => store.uploadJobs
+  .filter((job) => job.kind === 'game')
   .filter((job) => job.repoId === repoId.value && !store.dismissedUploadIds.includes(job.id))
   .sort((a, b) => b.createdAt.localeCompare(a.createdAt) ||
     Number(b.status === 'running') - Number(a.status === 'running') ||
@@ -61,15 +63,7 @@ const visibleRemoteGames = computed(() => remoteGames.value.filter(
   (game) => !visibleUploadJobs.value.some((job) => job.gameId === game.id),
 ));
 
-function uploadStatus(job: RepoUploadJob): string {
-  if (job.status === 'succeeded') return 'Uploaded';
-  if (job.status === 'failed') return job.error?.outcomeUnknown ? 'Upload outcome uncertain' : 'Upload failed';
-  if (job.phase === 'preparing') return 'Preparing archive';
-  if (job.phase === 'finalizing') return 'Finalizing upload';
-  return 'Uploading';
-}
-
-function uploadImage(job: RepoUploadJob): string | null {
+function uploadImage(job: Extract<RepoUploadJob, { kind: 'game' }>): string | null {
   const game = remoteGames.value.find((item) => item.id === job.gameId) ||
     uploadGames.value.find((item) => item.id === job.gameId);
   return game ? imageFor(game) : null;
@@ -268,18 +262,10 @@ watch(
   },
 );
 
-watch(() => store.uploadInstanceId, (instance, previous) => {
-  if (instance && previous && instance !== previous) {
-    uploadRestartNotice.value = true;
-    void loadRemoteGames();
-  }
-});
-
 watch(() => auth.user?.role, (role) => {
   if (role === 'admin') return;
   closeUpload();
   uploadGames.value = [];
-  uploadRestartNotice.value = false;
 });
 
 // ── Remove flow ───────────────────────────────────────────────────────────
@@ -338,7 +324,6 @@ watch(
     store.setRemoteSearch('');
     importError.value = '';
     successMessage.value = '';
-    uploadRestartNotice.value = false;
     closeDetails();
     closeUpload();
     closeRemove();
@@ -400,16 +385,10 @@ onUnmounted(() => {
         {{ successMessage }}
       </div>
 
-      <div v-if="uploadRestartNotice" class="alert alert-warning text-sm py-2 mb-4" role="status">
-        Upload history was reset after an API restart. Check this repository before retrying an upload.
-      </div>
-      <div v-if="store.uploadSyncErrors[repoId]" class="alert alert-warning text-sm py-2 mb-4" role="status">
-        <span>{{ store.uploadSyncErrors[repoId] }}</span>
-        <button class="btn btn-sm btn-ghost" @click="store.fetchUploadJobs(repoId)">Refresh status</button>
-      </div>
-      <p v-if="!store.uploadConnected && repoUploadJobs.some((job) => job.status === 'running')" class="text-sm opacity-70 mb-4" role="status">
-        Live upload updates disconnected. Status will refresh when the connection returns.
-      </p>
+      <RepoUploadConnectionStatus
+        :key="repoId" :repo-id="repoId" :has-running="repoUploadJobs.some(job => job.status === 'running')"
+        @restart="loadRemoteGames"
+      />
 
       <!-- Write access requires a stored upload token -->
       <div v-if="!canWrite" class="alert alert-info text-sm py-2 mb-4">
@@ -448,17 +427,7 @@ onUnmounted(() => {
           </figure>
           <div class="card-body p-4 flex flex-col gap-2 flex-1">
             <h3 class="font-semibold text-sm leading-snug line-clamp-2">{{ job.gameName }}</h3>
-            <p class="text-sm flex items-center gap-2" role="status" aria-live="polite">
-              <span v-if="job.status === 'running'" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-              <span :class="{ 'text-error': job.status === 'failed' }">{{ uploadStatus(job) }}</span>
-            </p>
-            <p v-if="job.status === 'running'" class="text-xs opacity-70">
-              You can leave this page. The upload continues in the background.
-            </p>
-            <p v-if="job.error" class="text-sm break-words">{{ job.error.message }}</p>
-            <p v-if="job.error?.outcomeUnknown" class="text-xs opacity-70">
-              Check the repository before uploading again.
-            </p>
+            <RepoUploadProgress :job="job" />
             <p v-if="job.status === 'succeeded'" class="text-xs opacity-70">
               Upload completed. The game is not in the current page or search results.
             </p>

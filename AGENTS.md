@@ -223,16 +223,19 @@ OAuth 2.0 authorization code flow with Discord as the identity provider. Uses th
 
 If the user is already authenticated during the callback, Discord is linked to their existing account instead of creating a session.
 
-### Environment variables (`server/src/config/env.ts`)
+### Integration settings
 
-| Variable | Required | Description |
-|---|---|---|
-| `DISCORD_CLIENT_ID` | For OAuth | Application ID from Discord Developer Portal |
-| `DISCORD_CLIENT_SECRET` | For OAuth | Client secret from Discord Developer Portal |
-| `DISCORD_REDIRECT_URI` | For OAuth | Must match exactly what's registered in Discord (e.g. `http://localhost:3000/api/v1/auth/discord/callback`) |
-| `FRONTEND_URL` | Yes | Where to redirect after OAuth flow completes |
+**Admin > Integrations** stores optional Discord and Game Finder credentials in
+SQLite. The first administrator sees this page on sign-in and can save or skip.
+The admin-only `GET` and `PATCH /api/v1/admin/integrations` never return secrets.
+Omitted settings stay unchanged; `null` clears a value. Legacy environment
+values are copied once when creating the settings row.
 
-OAuth is silently disabled if any of the three Discord vars are missing. `discordOAuthEnabled` is exported from `@/config` as a boolean.
+Discord is enabled when its Application ID and Client Secret are saved. The
+optional callback override must match the redirect registered with Discord;
+the default is derived from `APP_URL` and `API_PREFIX` (using the API `PORT`
+for the Vite development origin). `FRONTEND_URL` still controls where web
+authentication redirects afterward.
 
 ### Routes (`server/src/modules/oauth/oauth.routes.ts`)
 
@@ -264,15 +267,14 @@ Unique index on `(provider, provider_account_id)` prevents duplicate links.
 
 1. Go to [Discord Developer Portal](https://discord.com/developers/applications) → New Application.
 2. Under **OAuth2** → **Redirects**, add your callback URL: `http://localhost:3000/api/v1/auth/discord/callback` (and the production URL when deploying).
-3. Copy the **Application ID** → `DISCORD_CLIENT_ID`.
-4. Copy the **Client Secret** → `DISCORD_CLIENT_SECRET`.
-5. Set `DISCORD_REDIRECT_URI` to the same redirect URL you registered.
-6. No bot scope needed — only `identify` and `email` are requested.
+3. Paste the **Application ID** and **Client Secret** into **Admin > Integrations**.
+4. If overriding the callback URL, enter the same redirect URL you registered.
+5. No bot scope needed — only `identify` and `email` are requested.
 
 ### Error redirects
 
 The callback redirects to the frontend with query params on failure:
-- `?error=discord_not_configured` — env vars missing
+- `?error=discord_not_configured` — Discord credentials are missing
 - `?error=discord_denied` — user canceled the Discord prompt
 - `?error=invalid_callback` — missing code/state in query
 - `?error=invalid_state` — CSRF state mismatch (expired cookie or tampered request)
@@ -334,36 +336,42 @@ Mounted at `${API_PREFIX}/repos` in `server/src/app.ts`. All routes use `authent
 | `POST` | `/api/v1/repos/:id/games/upload` | Upload a local game to the repo; body `{ gameId }`; returns the remote game detail; registered before `/:id/games/:gameId` |
 | `POST` | `/api/v1/repos/:id/games/upload-jobs` | Start a background game upload; body `{ gameId }`; returns `202` with `{ instanceId, job }` |
 | `GET` | `/api/v1/repos/:id/games/upload-jobs` | Snapshot of retained game upload jobs for this repo; returns `{ instanceId, items }` |
+| `GET` | `/api/v1/repos/:id/upload-jobs` | Snapshot of retained game and server upload jobs for this repo; returns `{ instanceId, items }` |
 | `DELETE` | `/api/v1/repos/:id/games/:gameId` | Remove a game from the repo |
 | `GET` | `/api/v1/repos/:id/games/:gameId` | Remote game detail |
 | `GET` | `/api/v1/repos/:id/games/:gameId/images/:file` | Admin-only image proxy |
 | `POST` | `/api/v1/repos/:id/games/:gameId/import` | Import a full local copy; returns the new `GameResource` |
 | `GET` | `/api/v1/repos/:id/servers` | Forward page/perPage/search/gameId to the remote repo |
 | `POST` | `/api/v1/repos/:id/servers/upload` | Upload a local server to the repo; body `{ serverId }`; returns the remote server detail; registered before `/:id/servers/:serverId` |
+| `POST` | `/api/v1/repos/:id/servers/upload-jobs` | Start a background server upload; body `{ serverId }`; returns `202` with `{ instanceId, job }` |
 | `DELETE` | `/api/v1/repos/:id/servers/:serverId` | Remove a server from the repo |
 | `GET` | `/api/v1/repos/:id/servers/:serverId` | Remote server detail |
 | `POST` | `/api/v1/repos/:id/servers/:serverId/import` | Import a full local copy; returns the new `ServerResource` |
 
 `baseUrl` must be http(s), carry no credentials/query/hash, and has trailing slashes stripped.
 
-### Background game uploads
+### Background game and server uploads
 
-Accepted game uploads continue after browser navigation, refresh, or closure.
-The repository game list shows pending uploads and reloads the job snapshot on
-reconnect. Admin-only `repo:upload:updated` WebSocket events carry
+Accepted uploads continue after browser navigation, refresh, or closure.
+The repository game and server lists show pending uploads and reload the job snapshot on
+reconnect. Admin-only `repo:upload:updated` (games) and
+`repo:server-upload:updated` (servers) WebSocket events carry
 `{ instanceId, job }`. Jobs have status `running`, `succeeded`, or `failed`, with
-phases `preparing`, `uploading`, and `finalizing`; no percentage is reported.
+phases `preparing`, `uploading`, and `finalizing`. The progress bar starts at
+zero while checking files, then counts bytes written against the calculated
+ZIP64 size. During upload it counts outgoing multipart body bytes against the
+staged size. Each measured phase can report an ETA. Finalizing waits for the
+repository to confirm the upload.
 
 Admission is immediate against the shared two-transfer limit (`503` when full),
-with active uploads deduplicated by repo/game. There is no queue or automatic
+with active uploads deduplicated by repository, kind, and local ID. There is no queue or automatic
 retry. Up to 100 jobs are retained in process memory. An API restart loses job
 history and does not resume uploads; the remote commit may be uncertain, so
 check the repository before retrying.
 
-This removes the long browser-request coupling for game uploads, not a proven
-fix for a literal browser crash. The synchronous `/games/upload` endpoint,
-imports, and server uploads are unchanged, as are streaming, temporary-disk
-requirements, size caps, and deadlines.
+The synchronous `/games/upload` and `/servers/upload` endpoints still return
+the remote detail. Upload progress does not change streaming, temporary-disk
+requirements, size caps, or deadlines.
 
 ### Import flow
 
@@ -502,14 +510,11 @@ The body requires `rawgId` or `igdbId` (at least one) and accepts optional `sgdb
 
 ### Environment variables (`server/src/config/env.ts`)
 
-All are optional. A provider is only usable when its key(s) are present.
+Credentials are optional and managed under **Admin > Integrations**. Each
+provider is usable when its credentials are present. Timeouts remain in the environment.
 
 | Variable | Default | Description |
 |---|---|---|
-| `RAWG_API_KEY` | — | RAWG API key (https://rawg.io/apidocs) |
-| `STEAMGRIDDB_API_KEY` | — | SteamGridDB API key (https://www.steamgriddb.com) |
-| `IGDB_CLIENT_ID` | — | Twitch application client ID; enables IGDB finder metadata |
-| `IGDB_CLIENT_SECRET` | — | Twitch application client secret |
 | `IGDB_HTTP_TIMEOUT_MS` | 10000 | Timeout for IGDB API and token requests |
 | `FINDER_HTTP_TIMEOUT_MS` | 5000 | Timeout for RAWG/SteamGridDB/Steam finder requests |
 
@@ -638,19 +643,38 @@ Admin writes:
 | `DELETE` | `/api/v1/servers/:id/archive` | Remove the archive; returns 200 with the row |
 | `POST` | `/api/v1/servers/:id/configs` | Multipart `file` plus optional `name`/`description`; returns 201 |
 | `DELETE` | `/api/v1/servers/:id/configs/:configId` | Delete one config file |
-| `GET` | `/api/v1/servers/:id/configs/:configId/content` | Admin only; read editable UTF-8 text as `{ content, revision, maxBytes }` |
-| `PUT` | `/api/v1/servers/:id/configs/:configId/content` | Admin only; save `{ content, revision }`; returns `{ config, revision }`; stale revisions conflict rather than overwrite |
 | `GET` | `/api/v1/servers/:id/export` | Stream an export ZIP |
 | `POST` | `/api/v1/servers/import` | Multipart `file`; import an export ZIP |
 
-Lifecycle triggers (admin initiates, agent executes; all return 202 with the optimistic row):
+Moderator or admin configuration access:
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/v1/servers/:id/install` | Requires an archive |
+| `PATCH` | `/api/v1/servers/:id/configuration` | Update declared values in `{ serverConfig }`; existing undeclared values are preserved |
+| `GET` | `/api/v1/servers/:id/configs/:configId/content` | Read editable UTF-8 text as `{ content, revision, maxBytes }` |
+| `PUT` | `/api/v1/servers/:id/configs/:configId/content` | Save `{ content, revision }`; returns `{ config, revision }`; stale revisions conflict |
+
+Lifecycle triggers (moderator or admin initiates, agent executes): `202` returns the current
+row for accepted or uncertain delivery or when the transition is already in
+progress. Start and stop require a completed installation (`400` otherwise).
+An explicit agent rejection returns `409`; unavailable delivery returns `503`.
+Status updates arrive over WebSocket.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/v1/servers/:id/install` | Requires an archive or a saved Install script |
 | `POST` | `/api/v1/servers/:id/uninstall` | |
 | `POST` | `/api/v1/servers/:id/start` | |
 | `POST` | `/api/v1/servers/:id/stop` | |
+| `POST` | `/api/v1/servers/:id/restart` | Stop a running server, then start it after the assigned agent confirms the stop |
+| `POST` | `/api/v1/servers/:id/reinstall` | Uninstall a stopped installation, then install a clean copy after the assigned agent confirms removal |
+
+Restart and reinstall require an agent advertising `lifecycle:completion:v1`.
+The controller waits up to 15 minutes for the matching successful first-step
+report. A controller restart drops pending follow-ups; it never replays an
+already-dispatched step. Existing lifecycle commands retain `lifecycle:v1` support.
+Server script code and workspaces are redacted for non-admin users on server REST
+reads, lifecycle responses, and user-facing WebSocket events.
 
 Agent-facing reporting (bearer-token authentication; assigned agent only):
 
@@ -669,7 +693,7 @@ Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, register
 - Scripts and Blockly: server-only for each of `install`, `uninstall`, `play`, `stop`, `query` (all five JavaScript fields and five workspace fields). Game/client scripts are never inherited. Null or empty scripts use the agent's built-in operation defaults unless a meaningful server workspace lacks generated JavaScript, which is rejected.
 - `gamedigType`: `server.gamedigType ?? game.gamedigType` only — it does not fall back to `game.type`.
 - `queryPort` and `executable`: `server.<field> ?? game.<field>`.
-- Install archive: `server.archive ?? game.archive`; script isolation does not remove asset or metadata fallbacks.
+- Install archive: prefer `server.archive`; fall back to `game.archive` except for an Install script that uses Download File. A saved Install script can run archive-free.
 
 No migration, automatic script copying, or stored-data changes accompany script
 isolation. Administrators who relied on inheritance must review and explicitly
@@ -831,7 +855,7 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 - `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, lifecycle buttons, live status). Config uploads belong on the existing server's Edit page, not detail.
 - **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to the separate `/servers/:id/configs/:configId/edit` page, not an embedded editor or upload/delete controls. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The page move changes no APIs or schema.
 - The dedicated config contents editor fills the viewport with a compact toolbar and a single CodeMirror scrolling area. Do not add a second page scrollbar; background page scrolling must be restored when leaving the editor.
-- The "Servers" entry lives in the main navigation in `client/src/config/navigation.ts`. List and detail pages are publicly readable; management controls and create/edit pages are admin-only.
+- The "Servers" entry lives in the main navigation in `client/src/config/navigation.ts`. Players and guests see the name, description, and copyable address on detail. Moderators can manage lifecycle and update config values and existing text files. Create/edit, script previews, export, and config upload/delete remain admin-only.
 
 ## Agent Service
 
@@ -1194,13 +1218,15 @@ the compatibility `type: "Custom"` behavior is unchanged.
 
 `/files` is a public library for ZIP downloads, separate from game archives and
 server configs. Admins upload a file with name, description, and OS metadata;
-`os` is required and accepts `windows`, `linux`, `macos`, or `any`. There is no
-edit/delete feature. Public files are not secret storage.
+`os` is required and accepts `windows`, `linux`, `macos`, or `any`. Admins can
+edit details or replace the ZIP in place; existing download URLs and game/server
+links are preserved. Public files are not secret storage.
 
 | Method | Path | Access / behavior |
 |---|---|---|
 | `GET` | `/api/v1/library-files` | Public paginated list; supports `search` and `os` |
 | `POST` | `/api/v1/library-files` | Admin session; multipart `file`, `name`, `description`, `os` |
+| `PATCH` | `/api/v1/library-files/:id` | Admin session; multipart with at least one of `file`, `name`, `description`, `os`; omitted fields stay unchanged |
 | `GET`, `HEAD` | `/api/v1/library-files/:id/download` | Public streamed attachment; byte-range support |
 
 ### Shared game and server attachments
@@ -1345,6 +1371,9 @@ floating fields and dropdowns above it, and resizes without resetting the
 viewport. It restores body scrolling when closed or unmounted.
 The game-server edit form supplies its uploaded config names and URLs to the
 Download Config block; a new server has no uploaded configs yet.
+Attached File Library ZIPs are selectable in **File > Download File** for servers.
+The agent downloads the selected attachment by local library ID under its original
+filename. After an import, check and reselect those attachments in saved blocks.
 
 Blockly exposes composable Number/BigInt operations in Math, text length,
 `charCodeAt`, uppercase/lowercase and start/end padding in Text, an indexed loop in Control, and
@@ -1429,7 +1458,7 @@ The project runs as plain processes — no containers.
 
 | Service | Directory | Port | Description |
 |---|---|---|---|
-| `app` | `server/` | 3000 | Express API — hot-reloads via `bun --hot run src/server.ts`, auto-migrates on start |
+| `app` | `server/` | 3000 | Express API — restarts on changes via `bun --watch run src/server.ts`, auto-migrates on start |
 | `client` | `client/` | 5173 | Vue 3 frontend with the Vite dev server; proxies `/api`, `/uploads`, `/ws` to `http://localhost:3000` |
 | `repo` | `repo/` | 4000 | Standalone game and game-server repo service (Bun + Hono + SQLite) — JSON API only |
 | `agent` | `agent/` | 3001 | Host agent (Bun) — authenticated lifecycle/logging over `/ws/agent`; HTTP health only |
@@ -1459,13 +1488,9 @@ Configured in `server/.env` (Bun loads it automatically). Key variables:
 | `SERVER_IMPORT_MAX_BYTES` | `68719476736` | Server export ZIP import limit (64 GiB) |
 | `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite file path (relative to `server/`); `:memory:` is supported |
-| `APP_URL` | `http://localhost:5173` | Canonical public URL. `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
+| `APP_URL` | `http://localhost:5173` | Canonical public URL; used for `FRONTEND_URL`, `CORS_ORIGIN`, and the default Discord callback |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
-| `RAWG_API_KEY` | — | RAWG API key for game finder metadata (https://rawg.io/apidocs) |
-| `STEAMGRIDDB_API_KEY` | — | SteamGridDB API key for finder artwork (https://www.steamgriddb.com) |
-| `IGDB_CLIENT_ID` | — | Twitch application client ID; enables IGDB finder metadata |
-| `IGDB_CLIENT_SECRET` | — | Twitch application client secret (Client Type: Confidential) |
 | `IGDB_HTTP_TIMEOUT_MS` | `10000` | Timeout for IGDB API/token requests |
 | `FINDER_HTTP_TIMEOUT_MS` | `5000` | Timeout for RAWG/SteamGridDB/Steam finder requests |
 | `REPO_HTTP_TIMEOUT_MS` | `15000` | Timeout for remote repo list/detail/image/health requests |
@@ -1516,7 +1541,7 @@ Run from `server/`:
 
 | Command | Purpose |
 |---|---|
-| `bun run dev` | Hot-reload dev server (auto-migrates on start) |
+| `bun run dev` | Restart the dev server on changes (auto-migrates on start) |
 | `bun run start` | Run the server without hot reload |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun test` | Run tests with bun test |

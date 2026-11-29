@@ -5,6 +5,7 @@ import type {
   Server,
   ServerDetail,
   ServerConfig,
+  ServerGame,
   ServerStatus,
   ListServersParams,
   CreateServerPayload,
@@ -86,6 +87,20 @@ export const useServersStore = defineStore('servers', () => {
     if (current.value?.id === update.id) {
       current.value = { ...current.value, ...update } as ServerDetail;
     }
+  });
+
+  wsOn('game:updated', (payload) => {
+    const game = payload as ServerGame;
+    if (current.value?.game?.id === game.id) {
+      current.value = { ...current.value, game: {
+        id: game.id, name: game.name, icon: game.icon, gamedigType: game.gamedigType, queryPort: game.queryPort,
+      } };
+    }
+  });
+
+  wsOn('connection:ready', () => {
+    const id = current.value?.id;
+    if (id !== undefined) void applyServerResponse(id, serversApi.getServer).catch(() => {});
   });
 
   // Actions
@@ -218,35 +233,53 @@ export const useServersStore = defineStore('servers', () => {
     return liveStatus.value;
   }
 
-  function applyServerUpdate(id: number, updated: Server) {
+  async function applyServerResponse(id: number, request: (id: number) => Promise<Server>) {
+    const previousListItem = servers.value.find(s => s.id === id);
+    const previousDetail = current.value;
+    const updated = await request(id);
+    // A status broadcast can arrive before the REST response. Keep the newer view.
     const idx = servers.value.findIndex((s) => s.id === id);
-    if (idx !== -1) servers.value[idx] = updated;
-    if (current.value?.id === id) {
+    if (idx !== -1 && servers.value[idx] === previousListItem) servers.value[idx] = updated;
+    if (current.value?.id === id && current.value === previousDetail) {
       current.value = { ...current.value, ...updated };
     }
-  }
-
-  async function installServer(id: number) {
-    const updated = await serversApi.installServer(id);
-    applyServerUpdate(id, updated);
     return updated;
   }
 
-  async function uninstallServer(id: number) {
-    const updated = await serversApi.uninstallServer(id);
-    applyServerUpdate(id, updated);
-    return updated;
+  function installServer(id: number) {
+    return applyServerResponse(id, serversApi.installServer);
   }
 
-  async function startServer(id: number) {
-    const updated = await serversApi.startServer(id);
-    applyServerUpdate(id, updated);
-    return updated;
+  function uninstallServer(id: number) {
+    return applyServerResponse(id, serversApi.uninstallServer);
   }
 
-  async function stopServer(id: number) {
-    const updated = await serversApi.stopServer(id);
-    applyServerUpdate(id, updated);
+  function startServer(id: number) {
+    return applyServerResponse(id, serversApi.startServer);
+  }
+
+  function stopServer(id: number) {
+    return applyServerResponse(id, serversApi.stopServer);
+  }
+
+  function restartServer(id: number) {
+    return applyServerResponse(id, serversApi.restartServer);
+  }
+
+  function reinstallServer(id: number) {
+    return applyServerResponse(id, serversApi.reinstallServer);
+  }
+
+  async function updateServerConfiguration(id: number, config: Record<string, unknown>) {
+    const previousDetail = current.value?.id === id ? current.value : null;
+    const previousItem = servers.value.find((server) => server.id === id);
+    const updated = await serversApi.updateServerConfiguration(id, config);
+    const idx = servers.value.findIndex((server) => server.id === id);
+    const item = servers.value[idx];
+    if (item && item.serverConfig === previousItem?.serverConfig) item.serverConfig = updated.serverConfig;
+    if (current.value?.id === id && current.value.serverConfig === previousDetail?.serverConfig) {
+      current.value = { ...current.value, serverConfig: updated.serverConfig };
+    }
     return updated;
   }
 
@@ -315,6 +348,7 @@ export const useServersStore = defineStore('servers', () => {
     invalidateDetailReads,
     createServer,
     updateServer,
+    updateServerConfiguration,
     deleteServer,
     uploadArchive,
     removeArchive,
@@ -327,6 +361,8 @@ export const useServersStore = defineStore('servers', () => {
     uninstallServer,
     startServer,
     stopServer,
+    restartServer,
+    reinstallServer,
     exportServer,
     importServer,
     setSearch,

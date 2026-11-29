@@ -148,6 +148,10 @@ try {
       await db.delete(servers).where(eq(servers.id, id));
     } else {
       await db.update(servers).set({ isInstalled: false, installStatus: 'idle', status: 'stopped' }).where(eq(servers.id, id));
+      for (const operation of ['start', 'stop']) {
+        const response = await request(`servers/${id}/${operation}`, 'POST');
+        assert.equal(response.status, 400, await response.text());
+      }
     }
     const responses = await Promise.all(Array.from({ length: 4 }, () => request(`games/${gameId}/get-or-start`, 'POST')));
     const targets: number[] = [];
@@ -165,6 +169,12 @@ try {
     assert.equal(commands.filter(command => command.operation === 'install').length, 1, 'only the install claimant dispatches');
     assert.equal(commands.filter(command => command.operation === 'start').length, 0);
     assert.equal(rows[0]!.installStatus, 'installing');
+    for (const operation of ['start', 'stop']) {
+      const response = await request(`servers/${rows[0]!.id}/${operation}`, 'POST');
+      assert.equal(response.status, 400, await response.text());
+    }
+    await agentBarrier();
+    assert.deepEqual(commands.map(command => command.operation), ['install']);
   } else if (scenario === 'latestoprejection') {
     await start();
     await report('running');

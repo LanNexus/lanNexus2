@@ -409,6 +409,21 @@ test('legacy Download Config uses only its own workspace URL when another editor
   expect(generateCode(workspace)).toBe('await downloadServerConfig("server.cfg", `/server`, "server.cfg", "/own-url");\n');
 });
 
+test('Download File preserves the selected attachment when multiple files share a name', () => {
+  setWorkspaceServerContext(workspace, { serverLibraryFiles: [
+    { id: 14, name: 'Server package', originalFilename: 'server.zip' },
+    { id: 22, name: 'Server package', originalFilename: 'server.zip' },
+  ] });
+  expect(loadFromJSON(workspace, JSON.stringify({ blocks: { languageVersion: 0, blocks: [{
+    type: 'start_block', next: { block: {
+      type: 'download_library_file', fields: { LIBRARY_FILE_ID: '22' }, inputs: { DEST_PATH: text('packages') },
+    } },
+  }] } }))).toBe(true);
+  expect(generateCode(workspace)).toBe('await downloadLibraryFile("22", `packages`);\n');
+  setWorkspaceServerContext(workspace, { serverLibraryFiles: [{ id: 14, name: 'Server package', originalFilename: 'server.zip' }] });
+  expect(generateCode(workspace)).toBe('await downloadLibraryFile("22", `packages`);\n');
+});
+
 test('old JSON retains file input names, Windows paths, text mutation, and generated script', () => {
   const state = {
     blocks: {

@@ -7,6 +7,7 @@ export interface AuthUser {
   avatarOptions?: Record<string, unknown> | null;
   themeMode?: string;
   role?: string;
+  integrationSetupRequired?: boolean;
 }
 
 export interface AuthConfig {

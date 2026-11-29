@@ -60,6 +60,7 @@ type CreateWorkspaceOptions = {
     runtime?: Runtime;
     workspaceContainerId?: string;
     workspaceContainer?: HTMLElement | null;
+    readOnly?: boolean;
 };
 
 type MissingInputError = {
@@ -592,6 +593,7 @@ export const createWorkspace = ({
     runtime,
     workspaceContainerId,
     workspaceContainer,
+    readOnly = false,
 }: CreateWorkspaceOptions): Blockly.WorkspaceSvg => {
     const Blockly = getBlockly();
 
@@ -610,39 +612,43 @@ export const createWorkspace = ({
     }
 
     ensureRegistered(Blockly);
-    registerBlocklyInputProtection();
+    if (!readOnly) registerBlocklyInputProtection();
 
     const resolvedRuntime = runtime ?? null;
 
     const workspace = Blockly.inject(container, {
-        toolbox: toolboxDefinition ?? toolboxConfig,
+        readOnly,
+        toolbox: readOnly ? undefined : toolboxDefinition ?? toolboxConfig,
         theme: themeFactory ? themeFactory(Blockly) : Blockly.Themes.Classic,
         renderer: 'zelos',
         grid: {
             spacing: 20,
             length: 3,
             colour: '#d1d5db',
-            snap: true,
+            snap: !readOnly,
         },
         zoom: {
             controls: true,
-            wheel: true,
+            wheel: !readOnly,
             startScale: 0.8,
             maxScale: 2,
             minScale: 0.5,
             scaleSpeed: 1.1,
         },
-        trashcan: true,
+        trashcan: !readOnly,
         scrollbars: true,
+        move: readOnly ? { drag: true, scrollbars: true, wheel: false } : undefined,
     });
+
+    trackedWorkspaces.add(workspace);
+    registerGlobalListeners();
+    setupResizeObserver(workspace, container);
+    if (readOnly) return workspace;
 
     activeWorkspace = workspace;
     const serverContext = toolboxDefinition && typeof toolboxDefinition === 'object'
         ? getServerToolboxContext(toolboxDefinition) : undefined;
     if (serverContext) setWorkspaceServerContext(workspace, serverContext);
-    trackedWorkspaces.add(workspace);
-    registerGlobalListeners();
-    setupResizeObserver(workspace, container);
 
     // Setup shared clipboard on first workspace creation
     if (!hasSharedClipboardSetup) {
@@ -822,20 +828,23 @@ export const loadFromJSON = (
             }
         });
         updateDisconnectedBlockStyles(workspace);
-        if (workspace instanceof Blockly.WorkspaceSvg) scheduleAutoCenter(workspace);
+        if (workspace instanceof Blockly.WorkspaceSvg) {
+            if (workspace.options.readOnly) scheduleCenter(workspace);
+            else scheduleAutoCenter(workspace);
+        }
         return true;
     } catch (error) {
         if (throwOnError) throw error;
         console.error('Error loading Blockly JSON:', error);
         workspace.clear();
-        ensureDefaultChain(workspace);
+        if (!workspace.options.readOnly) ensureDefaultChain(workspace);
         return false;
     }
 };
 
 export function generateHeadlessCode(
     state: Record<string, unknown>,
-    context: { serverConfigs?: { name: string; url: string }[]; serverConfigFields?: { key: string }[] } = {},
+    context: import('./server-context').ServerWorkspaceContext = {},
 ): string {
     ensureRegistered(Blockly);
     const workspace = new Blockly.Workspace();

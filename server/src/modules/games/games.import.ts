@@ -36,7 +36,7 @@ export async function importGameFromPath(filePath: string, options: ImportGameOp
     if (options.expectedLibraryFiles !== undefined) assertLibraryFilesMatch(parsed.data.libraryFiles, options.expectedLibraryFiles);
     // Repositories may edit metadata without rewriting the embedded manifest.
     const manifest = options.endpointManifest ?? parsed.data;
-    await validateExtractedLibraryFiles(manifest.libraryFiles, extracted.libraryFiles, signal);
+    const validatedLibraryFiles = await validateExtractedLibraryFiles(manifest.libraryFiles, extracted.libraryFiles, signal);
     let remaining = env.REPO_IMPORT_MAX_TOTAL_BYTES - (extracted.totalBytes ?? 0);
     for (const field of ARTWORK_FIELDS) {
       const value = manifest[field];
@@ -49,7 +49,7 @@ export async function importGameFromPath(filePath: string, options: ImportGameOp
     signal.throwIfAborted();
     const game = db.transaction(tx => {
       const [created] = tx.insert(games).values(buildGameInsert(manifest, extracted, { repoId: options.sourceRepoId, newId: crypto.randomUUID() })).returning().all();
-      insertLibraryFiles(tx, 'game', created!.id, manifest.libraryFiles, extracted.libraryFiles);
+      insertLibraryFiles(tx, 'game', created!.id, manifest.libraryFiles, validatedLibraryFiles);
       return created!;
     });
     // Release cleanup ownership immediately after commit, before serialization/events.

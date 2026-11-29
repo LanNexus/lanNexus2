@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { copyFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,10 @@ interface Message {
   type: string;
   payload: Record<string, unknown>;
 }
+
+const emptyZip = Buffer.alloc(22);
+emptyZip.writeUInt32LE(0x06054b50);
+const archivePath = '/uploads/servers/archives/empty.zip';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -53,6 +58,7 @@ async function startFixture(beforeStart?: (dataDir: string) => void) {
           token: 'integration-token',
         });
       }
+      if (path === archivePath) return new Response(emptyZip);
       reports.push({ path, body: await request.json() as Record<string, unknown>,
         authorization: request.headers.get('authorization') });
       return Response.json({});
@@ -88,7 +94,7 @@ async function startFixture(beforeStart?: (dataDir: string) => void) {
   await agent.start();
   await eventually(() => messages.some(message => message.type === 'agent:hello'), 'agent handshake');
   return {
-    dataDir, messages, reports, logger,
+    dataDir, messages, reports, logger, origin: `http://127.0.0.1:${central.port}`,
     send(type: string, payload: Record<string, unknown>) {
       if (!socket) throw new Error('Agent socket is not connected');
       socket.send(JSON.stringify({ type, payload }));
@@ -99,6 +105,23 @@ async function startFixture(beforeStart?: (dataDir: string) => void) {
 describe('agent lifecycle integration', () => {
   it('executes a WebSocket lifecycle command and reports its result with agent authentication', async () => {
     const fixture = await startFixture();
+    const send = (operation: string, input: Record<string, unknown> = {}) => {
+      const commandId = crypto.randomUUID();
+      const now = Date.now();
+      fixture.send('agent:command', { version: 1, commandId, agentId: 7, serverId: 42, operation,
+        issuedAt: now, expiresAt: now + 60_000, input: { game_server_id: 42, ...input } });
+      return commandId;
+    };
+    for (const operation of ['start', 'stop']) {
+      const rejected = send(operation);
+      await eventually(() => fixture.messages.some(message => message.type === 'agent:command:ack' &&
+        message.payload.commandId === rejected && message.payload.accepted === false &&
+        message.payload.code === 'NOT_INSTALLED'), `${operation} rejection before install`);
+    }
+    expect(fixture.reports).toEqual([]);
+    send('install', { archive: fixture.origin + archivePath,
+      archive_checksum: new Bun.CryptoHasher('sha256').update(emptyZip).digest('hex') });
+    await eventually(() => fixture.reports.some(report => report.body.isInstalled === true), 'completed install');
     const commandId = crypto.randomUUID();
     fixture.send('agent:command', {
       version: 1, commandId, agentId: 7, serverId: 42, operation: 'stop',
@@ -112,8 +135,8 @@ describe('agent lifecycle integration', () => {
       message.payload.commandId === commandId)?.payload.accepted).toBe(true);
     await eventually(() => fixture.reports.some(report => report.path.endsWith('/run-status')),
       'worker status delivered to controller');
-    expect(fixture.reports).toEqual([{ path: '/api/v1/servers/42/run-status',
-      body: { status: 'stopped', pid: null }, authorization: 'Bearer integration-token' }]);
+    expect(fixture.reports.filter(report => report.path.endsWith('/run-status'))).toEqual([{ path: '/api/v1/servers/42/run-status',
+      body: { status: 'stopped', pid: null, completedCommandId: commandId }, authorization: 'Bearer integration-token' }]);
     await eventually(() => fixture.messages.some(message => message.type === 'agent:log' &&
       String(message.payload.message).includes('transport-worker-marker')), 'worker stdout delivered to controller');
   }, 15_000);
@@ -183,7 +206,7 @@ describe('agent lifecycle integration', () => {
 });
 
 describe('lifecycle worker execution through authenticated reports', () => {
-  function runnerFixture() {
+  function runnerFixture(installed = true) {
     const dataDir = mkdtempSync(join(tmpdir(), 'agent-worker-test-'));
     const logs: LogEntry[] = [];
     const reports: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -206,6 +229,12 @@ describe('lifecycle worker execution through authenticated reports', () => {
     const client = new ServerClient(config, logger, { serverUrl: config.server,
       agentId: 7, token: 'worker-test-token', name: config.name });
     const runner = new JobRunner(config, logger, client);
+    if (installed) {
+      const namespace = new Bun.CryptoHasher('sha256').update(config.server).digest('hex');
+      mkdirSync(join(dataDir, 'instances', namespace, '7', '42'), { recursive: true });
+      using journal = new Database(join(dataDir, 'authenticated-lifecycle.sqlite'));
+      journal.query('INSERT INTO installed VALUES (?,?,?)').run(namespace, 7, 42);
+    }
     cleanups.push(async () => {
       try { await runner.close(); } finally {
         client.close();
@@ -305,7 +334,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
   }, 30_000);
 
   it('reports successful install and uninstall with the correct installed flags', async () => {
-    const fixture = runnerFixture();
+    const fixture = runnerFixture(false);
     const install = fixture.command('install', { archive: fixture.archiveUrl,
       archive_checksum: fixture.archiveChecksum,
       install_script: `await createFile(installPath, 'server.cfg', ['port=' + port]);` });
@@ -321,7 +350,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
     await eventually(() => fixture.reports.some(report => report.path.endsWith('/install-status') &&
       report.body.isInstalled === false && report.body.installStatus === 'idle'), 'successful uninstall report delivery');
     expect(fixture.reports.at(-1)).toEqual({ path: '/api/v1/servers/42/install-status',
-      body: { isInstalled: false, installStatus: 'idle' } });
+      body: { isInstalled: false, installStatus: 'idle', completedCommandId: uninstall.commandId } });
   }, 15_000);
 
   it('runs generated file functions exactly once even when a command is delivered twice', async () => {
@@ -339,7 +368,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
       report.body.status === 'stopped' && report.body.pid === null), 'generated script stopped report delivery');
     expect(fixture.logs.filter(entry => entry.message.includes('stdout: initial-executed'))).toHaveLength(1);
     expect(fixture.reports).toEqual([{ path: '/api/v1/servers/42/run-status',
-      body: { status: 'stopped', pid: null } }]);
+      body: { status: 'stopped', pid: null, completedCommandId: command.commandId } }]);
     expect(await fixture.runner.accept({ ...command, input: { ...command.input, stop_script: 'throw 1;' } }))
       .toMatchObject({ accepted: false, code: 'COMMAND_CONFLICT' });
   }, 15_000);
@@ -356,7 +385,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
     expect(fixture.logs.some(entry => entry.message.includes('stderr: stderr-marker'))).toBe(true);
     expect(fixture.logs.some(entry => entry.level === 'error' &&
       entry.message.includes(`job=${command.commandId}`) && entry.line.includes('code 7'))).toBe(true);
-    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null });
+    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null, failedCommandId: command.commandId });
 
     const install = fixture.command('install');
     await fixture.runner.accept(install);
@@ -380,7 +409,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
     await eventually(() => fixture.finished(stop.commandId), 'stop completion');
     await eventually(() => fixture.reports.some(report => report.path.endsWith('/run-status') &&
       report.body.status === 'stopped' && report.body.pid === null), 'explicit stop report delivery');
-    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null });
+    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null, completedCommandId: stop.commandId });
   }, 15_000);
 
   it('bounds output chunks and total output without blocking a noisy child', async () => {
@@ -397,7 +426,7 @@ describe('lifecycle worker execution through authenticated reports', () => {
     expect(output.reduce((total, entry) => total + entry.message.split('stdout: ')[1]!.length, 0))
       .toBeLessThanOrEqual(1024 * 1024);
     expect(fixture.logs.filter(entry => entry.message.includes('output limit reached'))).toHaveLength(1);
-    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null });
+    expect(fixture.reports.at(-1)?.body).toEqual({ status: 'stopped', pid: null, completedCommandId: command.commandId });
   }, 15_000);
 });
 

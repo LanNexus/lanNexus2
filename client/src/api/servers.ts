@@ -4,15 +4,20 @@ import type { PaginationMeta } from './games';
 
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
 export type ServerInstallStatus = 'idle' | 'installing' | 'failed';
-export type ServerConfigValueType = 'text' | 'number' | 'boolean' | 'json';
-export interface ServerConfigField {
-  key: string;
-  type: ServerConfigValueType;
+export type ServerConfigScalarType = 'text' | 'number' | 'boolean';
+export type ServerConfigValueType = ServerConfigScalarType | 'json' | 'dropdown';
+export interface ServerConfigOption {
+  name: string;
+  value: string | number | boolean;
 }
+export type ServerConfigField =
+  | { key: string; type: Exclude<ServerConfigValueType, 'dropdown'> }
+  | { key: string; type: 'dropdown'; options: ServerConfigOption[] };
 
 export interface Server {
   id: number;
   name: string;
+  description: string | null;
   /** True when the name was derived from the game and follows game renames. */
   nameAuto: boolean;
   gameId: string;
@@ -57,6 +62,8 @@ export interface ServerGame {
   id: string;
   name: string;
   icon: string | null;
+  gamedigType: string | null;
+  queryPort: number | null;
 }
 
 export interface ServerAgent {
@@ -101,12 +108,13 @@ export interface ListServersParams {
 export interface CreateServerPayload {
   /** Optional: a blank name is derived from the game on the server. */
   name?: string;
+  description?: string | null;
   gameId: string;
   agentId?: number | null;
   archive?: string;
   archiveChecksum?: string;
   executable?: string;
-  gamedigType?: string;
+  gamedigType?: string | null;
   queryPort?: number;
   serverPort?: number;
   maxPlayers?: number;
@@ -177,6 +185,11 @@ export async function createServer(payload: CreateServerPayload) {
 
 export async function updateServer(id: number, payload: UpdateServerPayload) {
   const { data } = await api.patch<Server>(`/servers/${id}`, payload);
+  return data;
+}
+
+export async function updateServerConfiguration(id: number, serverConfig: Record<string, unknown>) {
+  const { data } = await api.patch<Server>(`/servers/${id}/configuration`, { serverConfig });
   return data;
 }
 
@@ -268,6 +281,16 @@ export async function startServer(id: number) {
 
 export async function stopServer(id: number) {
   const { data } = await api.post<Server>(`/servers/${id}/stop`);
+  return data;
+}
+
+export async function restartServer(id: number) {
+  const { data } = await api.post<Server>(`/servers/${id}/restart`);
+  return data;
+}
+
+export async function reinstallServer(id: number) {
+  const { data } = await api.post<Server>(`/servers/${id}/reinstall`);
   return data;
 }
 

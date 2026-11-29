@@ -2,6 +2,7 @@
 import type * as Blockly from 'blockly';
 import { setCustomVars } from './blocks.js';
 import { bindServerToolboxContext } from './server-context';
+import type { ServerWorkspaceContext } from './server-context';
 
 export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
     "kind": "categoryToolbox",
@@ -231,11 +232,9 @@ export const toolboxConfig: Blockly.utils.toolbox.ToolboxDefinition = {
 
 };
 
-export interface ToolboxOptions {
+export interface ToolboxOptions extends ServerWorkspaceContext {
     editorType?: 'game' | 'server' | 'both';
     includeGameKey?: boolean;
-    serverConfigs?: { name: string; url: string }[];
-    serverConfigFields?: { key: string }[];
     customVars?: boolean | { name: string; value: string }[];
 }
 
@@ -299,7 +298,16 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
                 { kind: "block", type: "move_file" },
                 { kind: "block", type: "line_literal" },
                 { kind: "block", type: "find_replace_in_file" },
+                ...(isGame ? [
+                    { kind: "block" as const, type: "set_ini_value" },
+                    { kind: "block" as const, type: "set_gvas_name" },
+                    { kind: "block" as const, type: "find_subfolder" },
+                ] : []),
                 { kind: "block", type: "append_file" },
+                ...(isServer ? [
+                    { kind: "block" as const, type: "download_library_file" },
+                    { kind: "block" as const, type: "extract_archive" },
+                ] : []),
             ]
         },
         ...(isServer ? [{
@@ -405,6 +413,7 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
                 { kind: "block", type: "text_compose" },
                 { kind: "block", type: "text_length_value" },
                 { kind: "block", type: "text_if_equal" },
+                { kind: "block", type: "text_replace_pattern" },
                 { kind: "block", type: "text_char_code" },
                 { kind: "block", type: "text_uppercase" },
                 { kind: "block", type: "text_lowercase" },

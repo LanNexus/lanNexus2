@@ -78,8 +78,12 @@ export async function withPreparedGameExport<T>(game: Game, consume: (plan: Game
     }
     cancel.throwIfAborted();
     const libraryFiles = await prepareLibraryFiles('game', game.id);
-    cancel.throwIfAborted();
-    return await consume(exportGame(game, { artworkPaths, libraryFiles }), cancel);
+    try {
+      cancel.throwIfAborted();
+      return await consume(exportGame(game, { artworkPaths, libraryFiles }), cancel);
+    } finally {
+      await libraryFiles.release();
+    }
   } finally {
     try { if (directory) await fs.promises.rm(directory, { recursive: true, force: true }); }
     finally { if (!existingLease) lease.release(); }

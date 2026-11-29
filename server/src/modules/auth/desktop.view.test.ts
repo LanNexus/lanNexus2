@@ -21,24 +21,29 @@ describe('desktop sign-in pages', () => {
   });
 
   test('renders consistent completion and failure pages without authorization links', () => {
-    for (const status of ['approved', 'denied'] as const) {
-      const html = renderDesktopSignInPage({ status, serverName: 'LAN Server' });
+    for (const page of [
+      { status: 'approved' },
+      { status: 'denied', reason: 'discord_denied' },
+    ] as const) {
+      const html = renderDesktopSignInPage({ ...page, serverName: 'LAN Server' });
       expect(html).toContain(brandLogo);
       expect(html).toContain('role="img" aria-label="LAN Nexus"');
       expect(html).not.toContain('<span>LAN NEXUS</span>');
       expect(html).toContain('LAN Server');
-      expect(html).toContain(status === 'approved' ? 'Desktop sign-in approved' : 'Sign-in unsuccessful');
+      expect(html).toContain(page.status === 'approved' ? 'Desktop sign-in approved' : 'Sign-in unsuccessful');
       expect(html).not.toContain('Continue with Discord');
     }
   });
 
   test('replaces the server-name label with the uploaded logo in every sign-in state', () => {
-    for (const status of ['pending', 'approved', 'denied'] as const) {
+    for (const page of [
+      { status: 'pending', displayName: 'Player', authorizationUrl: 'https://discord.com/' },
+      { status: 'approved' },
+      { status: 'denied', reason: 'oauth_error' },
+    ] as const) {
       const html = renderDesktopSignInPage({
-        status,
+        ...page,
         serverName: 'LAN Server',
-        displayName: 'Player',
-        authorizationUrl: 'https://discord.com/',
         logoUrl: 'data:image/png;base64,dGVzdA==',
       });
       expect(html).toContain('<img class="server-logo" src="data:image/png;base64,dGVzdA==" alt="LAN Server">');

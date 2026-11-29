@@ -102,6 +102,7 @@ const envSchema = z.object({
   MDNS_SERVICE_PORT: optionalPort.default(5173),
   HTTP_TRANSFER_TIMEOUT_MS: transferTimeout(21600000),
   ARCHIVE_UPLOAD_MAX_BYTES: bytes(53687091200),
+  LIBRARY_URL_IMPORT_MAX_BYTES: bytes(53687091200),
   SERVER_IMPORT_MAX_BYTES: bytes(68719476736),
 
   // SQLite database file. Relative paths are resolved against the server/
@@ -112,22 +113,13 @@ const envSchema = z.object({
     z.string().min(1).default('./data/lannexus2.db'),
   ),
 
-  // Canonical public URL. FRONTEND_URL, CORS_ORIGIN and DISCORD_REDIRECT_URI
-  // are derived from it when they are not set explicitly.
+  // Canonical public URL. FRONTEND_URL and CORS_ORIGIN can override it.
   APP_URL: optionalUrl,
   CORS_ORIGIN: optionalOrigin,
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 
-  // Discord OAuth
-  DISCORD_CLIENT_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().min(1).optional()),
-  DISCORD_CLIENT_SECRET: z.preprocess((value) => value === '' ? undefined : value, z.string().min(1).optional()),
-  DISCORD_REDIRECT_URI: optionalUrl,
   FRONTEND_URL: optionalUrl,
 
-  STEAMGRIDDB_API_KEY: z.string().min(1).optional(),
-  RAWG_API_KEY: z.string().min(1).optional(),
-  IGDB_CLIENT_ID: z.string().min(1).optional(),
-  IGDB_CLIENT_SECRET: z.string().min(1).optional(),
   IGDB_HTTP_TIMEOUT_MS: optionalNumber.default(10000),
   // Timeout for RAWG / SteamGridDB / Steam Store finder requests
   FINDER_HTTP_TIMEOUT_MS: optionalNumber.default(5000),
@@ -193,16 +185,6 @@ const databasePath =
       ? data.DATABASE_PATH
       : path.resolve(APP_ROOT, data.DATABASE_PATH);
 
-/** Return `base` with its port replaced and an optional path set. */
-function withPort(base: string, port: number, path = ''): string {
-  const url = new URL(base);
-  url.port = String(port);
-  url.pathname = path;
-  url.search = '';
-  url.hash = '';
-  return url.toString().replace(/\/+$/, '');
-}
-
 const appUrl = data.APP_URL ?? 'http://localhost:5173';
 
 export const env = Object.freeze({
@@ -211,13 +193,7 @@ export const env = Object.freeze({
   APP_URL: appUrl,
   FRONTEND_URL: data.FRONTEND_URL ?? appUrl,
   CORS_ORIGIN: data.CORS_ORIGIN ?? (data.APP_URL ? appUrl : '*'),
-  DISCORD_REDIRECT_URI:
-    data.DISCORD_REDIRECT_URI ?? withPort(appUrl, 3000, '/api/v1/auth/discord/callback'),
   // Agents download archives straight from the API server, not the client.
   AGENT_ACCESS_URL: data.AGENT_ACCESS_URL ?? `http://localhost:${data.PORT}`,
 });
 export type Env = typeof env;
-
-export const discordOAuthEnabled = Boolean(
-  env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET && env.DISCORD_REDIRECT_URI,
-);

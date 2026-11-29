@@ -51,33 +51,43 @@ export interface RepoHealth {
   error?: string;
 }
 
-export interface RepoUploadJob {
-  id: string;
-  repoId: number;
+export type RepoUploadJob = ({
+  kind: 'game';
   gameId: string;
   gameName: string;
+} | {
+  kind: 'server';
+  serverId: string;
+  serverName: string;
+}) & {
+  id: string;
+  repoId: number;
   status: 'running' | 'succeeded' | 'failed';
   phase: 'preparing' | 'uploading' | 'finalizing';
+  preparation: { writtenBytes: number; totalBytes: number; estimatedSeconds: number | null } | null;
+  progress: { sentBytes: number; totalBytes: number; estimatedSeconds: number | null } | null;
   revision: number;
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;
   error: { code: string; message: string; outcomeUnknown: boolean } | null;
-}
+};
 
 export interface RepoUploadUpdate {
   instanceId: string;
   job: RepoUploadJob;
 }
 
-export async function startRepoGameUpload(repoId: number, gameId: string) {
-  const { data } = await api.post<RepoUploadUpdate>(`/repos/${repoId}/games/upload-jobs`, { gameId });
+export async function startRepoUpload(repoId: number, kind: RepoUploadJob['kind'], id: string) {
+  const path = kind === 'game' ? 'games' : 'servers';
+  const body = kind === 'game' ? { gameId: id } : { serverId: id };
+  const { data } = await api.post<RepoUploadUpdate>(`/repos/${repoId}/${path}/upload-jobs`, body);
   return data;
 }
 
-export async function listRepoGameUploads(repoId: number) {
+export async function listRepoUploads(repoId: number) {
   const { data } = await api.get<{ instanceId: string; items: RepoUploadJob[] }>(
-    `/repos/${repoId}/games/upload-jobs`,
+    `/repos/${repoId}/upload-jobs`,
   );
   return data;
 }
@@ -296,14 +306,6 @@ export async function listRemoteServers(repoId: number, params?: ListRemoteServe
 
 export async function getRemoteServer(repoId: number, serverId: string) {
   const { data } = await api.get<RemoteServerDetail>(`/repos/${repoId}/servers/${serverId}`);
-  return data;
-}
-
-/** Upload one of the local library's servers to a registered repository. */
-export async function uploadServerToRepo(repoId: number, serverId: string) {
-  const { data } = await api.post<RemoteServerDetail>(`/repos/${repoId}/servers/upload`, {
-    serverId,
-  });
   return data;
 }
 

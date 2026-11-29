@@ -23,7 +23,7 @@ function file(serverId: number, id = serverId * 10): ServerConfig {
 
 function detail(id: number): ServerDetail {
   return {
-    id, name: `Server ${id}`, nameAuto: false, gameId: 'game', agentId: null,
+    id, name: `Server ${id}`, description: null, nameAuto: false, gameId: 'game', agentId: null,
     sourceRepoId: null, sourceServerId: null, archive: null, archiveChecksum: null,
     executable: null, gamedigType: null, queryPort: null, serverPort: null,
     maxPlayers: null, serverConfig: null, serverConfigFields: null,

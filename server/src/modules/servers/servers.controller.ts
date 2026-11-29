@@ -24,6 +24,7 @@ import { GameStatusResource } from '../query/query.resource';
 import type {
   CreateServerInput,
   UpdateServerInput,
+  UpdateServerConfigInput,
   ListServersQuery,
   ServerStatusQuery,
   UploadConfigInput,
@@ -64,7 +65,8 @@ function unlinkQuiet(path: string | null): void {
 
 
 
-export async function listServers(req: Request) {
+export async function listServers(req: Request, res: Response) {
+  res.setHeader('Cache-Control', 'private, no-store');
   const query = req.query as unknown as ListServersQuery;
   const { page, perPage, offset } = parsePagination(query);
 
@@ -98,19 +100,20 @@ export async function listServers(req: Request) {
 
   return {
     items: rows.map((row) =>
-      ServerResource.make({
+      ServerResource.forViewer({
         ...row.server,
         gameName: row.gameName,
         agentName: row.agentName,
         agentIp: row.agentIp,
         agentStatus: row.agentStatus,
-      }),
+      }, req.user?.role),
     ),
     meta: buildMeta(total, page, perPage),
   };
 }
 
-export async function getServer(req: Request) {
+export async function getServer(req: Request, res: Response) {
+  res.setHeader('Cache-Control', 'private, no-store');
   const id = parseServerId(String(req.params.id));
   const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
   if (!row) throw new NotFoundError('Server not found');
@@ -126,8 +129,10 @@ export async function getServer(req: Request) {
     .orderBy(desc(serverConfigs.createdAt), desc(serverConfigs.id));
 
   return {
-    ...ServerResource.make(row),
-    game: game ? { id: game.id, name: game.name, icon: game.icon } : null,
+    ...ServerResource.forViewer(row, req.user?.role),
+    game: game ? {
+      id: game.id, name: game.name, icon: game.icon, gamedigType: game.gamedigType, queryPort: game.queryPort,
+    } : null,
     agent: agent
       ? { id: agent.id, name: agent.name, ip: agent.ip, status: agent.status, apiPort: agent.apiPort }
       : null,
@@ -163,6 +168,7 @@ export async function createServer(req: Request) {
       .insert(servers)
       .values({
         name: trimmedName || `${game.name} Server`,
+        description: input.description ?? null,
         nameAuto,
         gameId: input.gameId,
         agentId: input.agentId ?? null,
@@ -280,6 +286,24 @@ export async function updateServer(req: Request) {
   const resource = ServerResource.make(row!);
   broadcast({ type: 'server:updated', payload: resource as never });
   return resource;
+}
+
+export async function updateServerConfig(req: Request) {
+  const id = parseServerId(String(req.params.id));
+  const { serverConfig } = req.body as UpdateServerConfigInput;
+  const row = db.transaction((tx) => {
+    const existing = tx.select().from(servers).where(eq(servers.id, id)).get();
+    if (!existing) throw new NotFoundError('Server not found');
+    const fields = resolveServerConfigFields(existing.serverConfigFields, existing.serverConfig);
+    const updates = fields.filter(({ key }) => Object.hasOwn(serverConfig, key))
+      .map(({ key }) => [key, serverConfig[key]] as const);
+    const config = { ...existing.serverConfig, ...Object.fromEntries(updates) };
+    validateServerConfigValues(config, fields, existing.serverConfig);
+    return tx.update(servers).set({ serverConfig: config }).where(eq(servers.id, id)).returning().get()!;
+  });
+
+  broadcast({ type: 'server:updated', payload: ServerResource.make(row) as never });
+  return ServerResource.forViewer(row, req.user?.role);
 }
 
 export async function deleteServer(req: Request) {

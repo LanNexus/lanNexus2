@@ -185,7 +185,7 @@ function onSubmit() {
     steamAppId: form.value.steamAppId || undefined,
     rawgId: form.value.rawgId || undefined,
     igdbId: form.value.igdbId || undefined,
-    gamedigType: form.value.gamedigType || undefined,
+    gamedigType: form.value.gamedigType.trim() || (props.game ? null : undefined),
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
     archive: archiveUrl.value || (props.game?.archive ? null : undefined),
     // Send null (not undefined) when a script is cleared, so the partial

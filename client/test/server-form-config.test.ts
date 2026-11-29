@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { compileScript, parse } from '@vue/compiler-sfc';
+import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, nextTick, reactive, ref, watch } from 'vue';
-import { configFingerprint, configTypeOptions, resolveConfigFields, validateConfigFields } from '../src/utils/server-config';
+import { configFingerprint, configTypeOptions, parseDropdownOptions, resolveConfigFields, validateConfigFields } from '../src/utils/server-config';
 import type { ServerConfigField } from '../src/api/servers';
 import { formatBytes } from '../src/utils/format';
 
@@ -10,6 +10,18 @@ const { descriptor } = parse(source);
 const compiled = compileScript(descriptor, { id: 'server-form-config', genDefaultAs: 'component' });
 const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content)
   .replace(/^import .*? from .*?;?\s*$/gm, '');
+
+test('dropdown editor renders inside its field row', () => {
+  const template = compileTemplate({
+    id: 'server-form-config',
+    filename: 'ServerFormView.vue',
+    source: descriptor.template!.content,
+    compilerOptions: { bindingMetadata: compiled.bindings, isTS: true },
+  });
+  expect(template.errors).toEqual([]);
+  expect(template.code).toContain("row.type === 'dropdown'");
+  expect(template.code).not.toMatch(/_ctx\.(row|option)\b/);
+});
 
 function editor(config: Record<string, unknown> | null = null, fields: ServerConfigField[] | null = null) {
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
@@ -41,13 +53,31 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
     useRouter: () => ({ push() {}, replace() {} }), useRoute: () => route,
     useServersStore: () => store, useAuthStore: () => ({ user: { role: 'admin' } }),
     listGames: () => {}, listAgents: () => {}, PageLayout: {}, FormField: {}, RunScripts: {}, LibraryFileAttachments: {},
-    configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes, confirm: () => controls.confirm,
+    configTypeOptions, parseDropdownOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes, confirm: () => controls.confirm,
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const state = component.setup({}, { expose() {} });
   state.applyServer(store.current);
   return { state, updates, route, store, uploads, deletions, controls };
 }
+
+test('editing dropdown options tracks changes and saves labels and typed values without rewriting runtime values', async () => {
+  const form = editor({ Mode: 0 }, [{ key: 'Mode', type: 'dropdown', options: [{ name: 'Free-for-all', value: 0 }] }]);
+  const row = form.state.configRows.value[0];
+  expect(form.state.configDirty.value).toBe(false);
+  form.state.addDropdownOption(row);
+  Object.assign(row.options[1], { name: 'Capture the Flag', type: 'number', raw: '0' });
+  expect(form.state.configDirty.value).toBe(true);
+  await form.state.save();
+  expect(form.updates).toHaveLength(0);
+  expect(form.state.configErrors.value[row.id]?.options).toMatch(/unique/);
+  row.options[1].raw = '4';
+  await form.state.save();
+  expect(form.updates[0]?.payload).not.toHaveProperty('serverConfig');
+  expect(form.updates[0]?.payload.serverConfigFields).toEqual([{ key: 'Mode', type: 'dropdown', options: [
+    { name: 'Free-for-all', value: 0 }, { name: 'Capture the Flag', value: 4 },
+  ] }]);
+});
 
 test('immediate file upload and delete refresh script context without resetting unsaved form or fields', async () => {
   const form = editor(null, [{ key: 'port', type: 'number' }]);

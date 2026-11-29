@@ -2,21 +2,74 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { Download, RefreshCw, FileDown } from 'lucide-vue-next';
+import { Copy, Download, RefreshCw, FileDown } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
 import type { ServerDetail } from '../api/servers';
 import { formatBytes } from '../utils/format';
+import { resolveConfigFields } from '../utils/server-config';
 import PageLayout from '../components/PageLayout.vue';
 import ServerConfiguration from '../components/ServerConfiguration.vue';
 import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
+import type { LibraryFileAttachment } from '../api/library-files';
+import RunScriptPreviews from '../components/RunScriptPreviews.vue';
+
+const attachedLibraryFiles = ref<LibraryFileAttachment[]>([]);
 
 const route = useRoute();
 const router = useRouter();
 const store = useServersStore();
 const auth = useAuthStore();
 const isAdmin = computed(() => auth.user?.role === 'admin');
+const showStaffDetails = computed(() => isAdmin.value || auth.user?.role === 'moderator');
 const { current: server, loading, configs, liveStatus } = storeToRefs(store);
+const gamedigType = computed(() => server.value?.gamedigType ?? server.value?.game?.gamedigType);
+
+const connectAddress = computed(() => {
+  const current = server.value;
+  if (!current?.agent || current.agent.id !== current.agentId) return '';
+
+  const gamePort = current.game?.id === current.gameId ? current.game?.queryPort : null;
+  const port = current.serverPort ?? gamePort;
+  const ip = current.agent.ip;
+  if (!ip || !port) return '';
+
+  const host = ip.includes(':') && !ip.startsWith('[') ? `[${ip}]` : ip;
+  return `${host}:${port}`;
+});
+const addressInput = ref<HTMLInputElement | null>(null);
+const copyMessage = ref('');
+
+watch([connectAddress, () => server.value?.id], () => { copyMessage.value = ''; });
+
+async function copyAddress() {
+  const input = addressInput.value;
+  if (!input) return;
+  const address = input.value;
+
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(address);
+      copied = true;
+    } catch {
+      // Use the selection fallback when clipboard access is denied.
+    }
+  }
+  if (addressInput.value !== input || input.value !== address) return;
+
+  if (!copied) {
+    // The Clipboard API is unavailable on ordinary HTTP LAN addresses.
+    input.focus();
+    input.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      // Leave the address selected so it can still be copied manually.
+    }
+  }
+  copyMessage.value = copied ? 'Address copied.' : 'Copy the selected address manually.';
+}
 
 const error = ref('');
 const statusError = ref('');
@@ -25,15 +78,27 @@ const deleting = ref(false);
 const exporting = ref(false);
 const lifecycleLoading = ref(false);
 
+const lifecycleControls = computed(() => {
+  const current = server.value;
+  if (lifecycleLoading.value || !current?.agentId) {
+    return { start: false, stop: false, restart: false, installation: false, reinstall: false };
+  }
+  const stopped = current.status === 'stopped' && current.pid == null;
+  const installed = current.isInstalled && current.installStatus === 'idle';
+  const installation = stopped && current.installStatus !== 'installing';
+  return {
+    start: installed && stopped,
+    stop: installed && (current.status === 'starting' || current.status === 'running'),
+    restart: installed && current.status === 'running',
+    installation,
+    reinstall: installation && current.isInstalled,
+  };
+});
 
-const SCRIPT_TABS = [
-  { key: 'install', label: 'Install' },
-  { key: 'uninstall', label: 'Uninstall' },
-  { key: 'play', label: 'Play' },
-  { key: 'stop', label: 'Stop' },
-  { key: 'query', label: 'Query' },
-] as const;
-
+const scriptConfigFiles = computed(() => configs.value.map(({ name, url }) => ({ name, url })));
+const scriptConfigFields = computed(() => server.value
+  ? resolveConfigFields(server.value.serverConfigFields, server.value.serverConfig)
+  : []);
 
 function parseId(): number | null {
   const id = Number(route.params.id);
@@ -82,7 +147,7 @@ function installBadge(server: ServerDetail): { label: string; class: string } {
   if (server.isInstalled) return { label: 'Installed', class: 'badge-success' };
   switch (server.installStatus) {
     case 'installing':
-      return { label: 'Installing', class: 'badge-warning' };
+      return { label: 'Installation in progress', class: 'badge-warning' };
     case 'failed':
       return { label: 'Failed', class: 'badge-error' };
     default:
@@ -92,6 +157,7 @@ function installBadge(server: ServerDetail): { label: string; class: string } {
 
 async function queryStatus() {
   if (!isAdmin.value) return;
+  if (!gamedigType.value) return;
   const id = parseId();
   if (id === null) return;
 
@@ -106,24 +172,22 @@ async function queryStatus() {
   }
 }
 
-async function runLifecycle(action: 'install' | 'uninstall' | 'start' | 'stop') {
-  if (!isAdmin.value) return;
+async function runLifecycle(action: 'install' | 'uninstall' | 'reinstall' | 'start' | 'stop' | 'restart') {
+  if (!showStaffDetails.value) return;
   const id = parseId();
   if (id === null) return;
 
-  if (
-    action === 'uninstall' &&
-    !confirm(`Uninstall "${server.value?.name}"? This removes the server files from the agent.`)
-  ) {
-    return;
-  }
+  if (action === 'uninstall' && !confirm(`Uninstall "${server.value?.name}"? This removes the server files from the agent.`)) return;
+  if (action === 'reinstall' && !confirm(`Reinstall "${server.value?.name}"? This removes the existing server files and installs a fresh copy.`)) return;
 
   lifecycleLoading.value = true;
   error.value = '';
   try {
     if (action === 'install') await store.installServer(id);
     else if (action === 'uninstall') await store.uninstallServer(id);
+    else if (action === 'reinstall') await store.reinstallServer(id);
     else if (action === 'start') await store.startServer(id);
+    else if (action === 'restart') await store.restartServer(id);
     else await store.stopServer(id);
   } catch (e: any) {
     error.value = e?.response?.data?.message || `Failed to ${action} the server.`;
@@ -188,22 +252,56 @@ onUnmounted(() => {
 
 <template>
   <PageLayout :loading="loading">
-    <template v-if="server">
-      <!-- Breadcrumb -->
-      <div class="text-sm opacity-70 mb-4">
-        <router-link to="/servers" class="link link-hover">Servers</router-link>
-        <span class="mx-1">/</span>
-        <span>{{ server.name }}</span>
+    <div v-if="server" class="text-sm opacity-70 mb-4">
+      <router-link to="/servers" class="link link-hover">Servers</router-link>
+      <span v-if="showStaffDetails" class="mx-1">/</span>
+      <span v-if="showStaffDetails">{{ server.name }}</span>
+    </div>
+
+    <div v-if="server && error" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
+
+    <div v-if="server && !showStaffDetails" class="card bg-base-100 shadow">
+      <div class="card-body">
+        <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
+        <p v-if="server.description" class="whitespace-pre-wrap break-words text-base-content/80">
+          {{ server.description }}
+        </p>
+
+        <section class="border-t border-base-300 mt-4 pt-4" aria-labelledby="connect-heading">
+          <h2 id="connect-heading" class="font-semibold">Connection information</h2>
+          <template v-if="connectAddress">
+            <p class="text-sm text-base-content/70 mt-1">Paste this address into your game's multiplayer screen.</p>
+            <div class="flex flex-wrap gap-2 mt-3">
+              <input
+                ref="addressInput"
+                :value="connectAddress"
+                aria-label="Server address"
+                class="input input-bordered font-mono w-full sm:w-80"
+                readonly
+                @focus="addressInput?.select()"
+              />
+              <button type="button" class="btn btn-primary" @click="copyAddress">
+                <Copy :size="16" aria-hidden="true" />
+                Copy address
+              </button>
+            </div>
+            <p role="status" class="text-sm text-base-content/70 mt-2">{{ copyMessage }}</p>
+          </template>
+          <p v-else class="text-sm text-base-content/70 mt-1">Connection information is unavailable.</p>
+        </section>
       </div>
+    </div>
 
-      <div v-if="error" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
-
+    <template v-else-if="server">
       <!-- Info card -->
       <div class="bg-base-100 rounded-xl p-6 shadow mb-6">
         <div class="flex flex-col gap-4 mb-6 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0 flex-1">
             <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
-            <p class="text-sm opacity-60 mt-1">Game server instance hosted on an agent</p>
+            <p v-if="server.description" class="text-sm opacity-70 mt-1 whitespace-pre-wrap break-words">
+              {{ server.description }}
+            </p>
+            <p v-else class="text-sm opacity-60 mt-1">Game server instance hosted on an agent</p>
             <div class="flex flex-wrap gap-2 mt-3">
               <span class="badge" :class="statusBadgeClass(server.status)">
                 {{ statusLabel(server.status) }}
@@ -294,7 +392,9 @@ onUnmounted(() => {
           </div>
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">GameDig Type</dt>
-            <dd class="font-mono text-sm">{{ server.gamedigType || '-' }}</dd>
+            <dd class="font-mono text-sm">
+              {{ gamedigType || 'Not configured' }}<template v-if="gamedigType && !server.gamedigType"> (from game)</template>
+            </dd>
           </div>
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">Query Port</dt>
@@ -321,38 +421,55 @@ onUnmounted(() => {
             <dd class="font-medium text-sm">{{ server.autoStart ? 'Enabled' : 'Disabled' }}</dd>
           </div>
         </dl>
-        <!-- Lifecycle controls stay with the instance they affect. -->
-        <section v-if="isAdmin" class="border-t border-base-300 mt-6 pt-4" aria-labelledby="server-controls-heading">
-          <h2 id="server-controls-heading" class="text-sm font-semibold mb-3">Server controls</h2>
+      </div>
+
+      <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="server-controls-heading">
+        <div class="card-body">
+          <h2 id="server-controls-heading" class="card-title">Server controls</h2>
           <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
             <div class="flex flex-wrap gap-2" role="group" aria-label="Run controls">
               <button
                 class="btn btn-sm btn-primary"
-                :disabled="lifecycleLoading"
+                :disabled="!lifecycleControls.start"
                 @click="runLifecycle('start')"
               >
                 Start
               </button>
               <button
                 class="btn btn-sm btn-outline"
-                :disabled="lifecycleLoading"
+                :disabled="!lifecycleControls.stop"
                 @click="runLifecycle('stop')"
               >
                 Stop
               </button>
+              <button
+                class="btn btn-sm btn-outline"
+                :disabled="!lifecycleControls.restart"
+                @click="runLifecycle('restart')"
+              >
+                Restart
+              </button>
             </div>
             <div class="flex flex-wrap gap-2" role="group" aria-label="Installation controls">
               <button
+                v-if="isAdmin || !server.isInstalled"
                 class="btn btn-sm btn-outline"
-                :disabled="lifecycleLoading"
+                :disabled="!lifecycleControls.installation"
                 @click="runLifecycle('install')"
               >
                 <span v-if="lifecycleLoading" class="loading loading-spinner loading-xs"></span>
                 Install
               </button>
               <button
+                class="btn btn-sm btn-outline"
+                :disabled="!lifecycleControls.reinstall"
+                @click="runLifecycle('reinstall')"
+              >
+                Reinstall
+              </button>
+              <button
                 class="btn btn-sm btn-ghost text-error"
-                :disabled="lifecycleLoading"
+                :disabled="!lifecycleControls.installation"
                 @click="runLifecycle('uninstall')"
               >
                 Uninstall
@@ -360,10 +477,10 @@ onUnmounted(() => {
             </div>
           </div>
           <p class="text-xs opacity-70 mt-3">Status updates automatically from the agent.</p>
-        </section>
-      </div>
+        </div>
+      </section>
 
-      <ServerConfiguration v-if="isAdmin" :key="server.id" :server="server" />
+      <ServerConfiguration :key="server.id" :server="server" />
 
       <!-- Configs -->
       <div class="card bg-base-100 shadow-md mb-6">
@@ -380,8 +497,8 @@ onUnmounted(() => {
               class="flex flex-wrap items-center gap-3 p-3 bg-base-200 rounded-lg"
             >
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium truncate">{{ config.name }}</p>
-                <p v-if="config.description" class="text-xs opacity-60 truncate">
+                <p class="text-sm font-medium break-words">{{ config.name }}</p>
+                <p v-if="config.description" class="text-xs opacity-60 whitespace-pre-wrap break-words">
                   {{ config.description }}
                 </p>
                 <p class="text-xs opacity-50 font-mono truncate">
@@ -389,6 +506,7 @@ onUnmounted(() => {
                 </p>
               </div>
               <a
+                v-if="isAdmin"
                 :href="config.url"
                 target="_blank"
                 rel="noopener"
@@ -398,7 +516,6 @@ onUnmounted(() => {
                 Download
               </a>
               <router-link
-                v-if="isAdmin"
                 :to="{ name: 'server-config-edit', params: { id: server.id, configId: config.id } }"
                 class="btn btn-sm btn-outline"
                 :aria-label="`Edit contents of ${config.name}`"
@@ -418,39 +535,20 @@ onUnmounted(() => {
       <LibraryFileAttachments
         v-if="server.id === parseId()"
         :target="{ kind: 'server', id: server.id }"
+        :show-downloads="isAdmin"
         class="mb-6"
+        @update:attached="attachedLibraryFiles = $event"
       />
 
-      <!-- Run Scripts -->
-      <div class="card bg-base-100 shadow-md mb-6">
-        <div class="card-body">
-          <h2 class="card-title">Run Scripts</h2>
-          <p class="text-sm opacity-60">
-            Server scripts only; game client scripts are not inherited. Unset scripts use the
-            agent's built-in operation defaults.
-          </p>
-
-          <div class="space-y-3 mt-2">
-            <div
-              v-for="tab in SCRIPT_TABS"
-              :key="tab.key"
-              class="border border-base-300 rounded-lg overflow-hidden"
-            >
-              <div
-                class="flex items-center justify-between px-4 py-2 bg-base-200 border-b border-base-300"
-              >
-                <span class="text-sm font-medium">{{ tab.label }}</span>
-                <span v-if="server[tab.key]" class="text-xs opacity-50">{{ tab.key }}.js</span>
-                <span v-else class="text-xs opacity-50">Uses built-in agent default</span>
-              </div>
-              <pre
-                v-if="server[tab.key]"
-                class="p-4 text-sm font-mono overflow-x-auto bg-base-100 max-h-64"
-              ><code>{{ server[tab.key] }}</code></pre>
-            </div>
-          </div>
-        </div>
-      </div>
+      <RunScriptPreviews
+        v-if="isAdmin"
+        :key="server.id"
+        :record="server"
+        :server-configs="scriptConfigFiles"
+        :server-config-fields="scriptConfigFields"
+        :server-library-files="attachedLibraryFiles"
+        show-agent-defaults
+      />
 
       <!-- Live Status -->
       <div v-if="isAdmin" class="card bg-base-100 shadow-md mb-6">
@@ -459,21 +557,21 @@ onUnmounted(() => {
             <div>
               <h2 class="card-title">Live Status</h2>
               <p class="text-sm opacity-60">
-                Query the running server over its network protocol.
+                {{ gamedigType ? 'Query the running server over its network protocol.' : 'Network status is unavailable without GameDig. The status badge tracks the server process.' }}
               </p>
             </div>
-            <button class="btn btn-sm" :disabled="statusLoading" @click="queryStatus">
+            <button v-if="gamedigType" class="btn btn-sm" :disabled="statusLoading" @click="queryStatus">
               <span v-if="statusLoading" class="loading loading-spinner loading-xs"></span>
               <RefreshCw :size="16" />
               Query Status
             </button>
           </div>
 
-          <div v-if="statusError" class="alert alert-error text-sm py-2 mt-3">
+          <div v-if="gamedigType && statusError" class="alert alert-error text-sm py-2 mt-3">
             {{ statusError }}
           </div>
 
-          <div v-if="liveStatus" class="mt-4">
+          <div v-if="gamedigType && liveStatus" class="mt-4">
             <div class="flex flex-wrap items-center gap-2 mb-3">
               <span
                 class="badge"

@@ -1,0 +1,1 @@
+ALTER TABLE `library_files` ADD `sha1` text;

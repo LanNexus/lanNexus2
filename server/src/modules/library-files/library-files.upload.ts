@@ -23,7 +23,7 @@ const upload = multer({
     }
   },
   // No fileSize limit: uncapped administrator uploads are a product choice.
-  limits: { files: 1, fields: 3, parts: 5, fieldSize: 40_000, fieldNameSize: 64 },
+  limits: { files: 1, fields: 5, parts: 7, fieldSize: 40_000, fieldNameSize: 64 },
 }).single('file');
 
 export const parseLibraryFileUpload: RequestHandler = (req, res, next) => {

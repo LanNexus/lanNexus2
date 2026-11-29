@@ -82,7 +82,7 @@ new play sessions or server starts. Files already downloaded to a desktop
 cannot be revoked by the server.
 
 When editing a game, use **Images > Pick Artwork** to browse SteamGridDB cards,
-banners, logos, and icons in separate tabs. This requires `STEAMGRIDDB_API_KEY` on the API server.
+banners, logos, and icons in separate tabs. Add a SteamGridDB API key under **Admin > Integrations**.
 The picker uses the linked SteamGridDB game or lets you search for another match.
 Only selected images are replaced, downloaded locally, and applied when you
 click **Save Changes**; canceling the picker leaves the form unchanged.
@@ -132,7 +132,9 @@ The agent registers itself with the API, streams logs and host info over a WebSo
 Open `/files` to browse and download public files, with search and an OS filter.
 Admins can upload ZIP files with a name, description, and required OS selection:
 `windows`, `linux`, `macos`, or `any`. OS is descriptive metadata, not a
-compatibility check. Editing and deleting library entries are not supported.
+compatibility check. Use **Edit** on a library entry to change its details or
+replace its ZIP. The existing download link and all game/server attachments
+continue to point to that entry.
 Files are public, not secret storage. ZIP validation checks container sanity
 only; it does not extract files, fully verify CRCs, or scan for malware.
 
@@ -242,6 +244,14 @@ already installed or running. Uploaded files are available in the Blockly
 **Download Config** block. Files are separate from setting definitions on Edit
 and setting values on the detail page.
 
+Attach library ZIPs under **Files**, then use **File > Download File** in a
+server Blockly script. The agent saves the selected ZIP under its original
+filename in the chosen folder (the install folder by default). Use **Extract
+Archive** separately to unpack it. A saved Install script can run without an
+archive. If the script uses Download File and no server archive is uploaded,
+the agent skips the linked game's archive. After importing a server, verify
+and reselect the attachments in its Download File blocks; library IDs are local.
+
 The Blockly **get [key]** expression (`get_config_value`) reads a saved setting
 through `getConfigValue(key)` at runtime, without embedding its value in generated
 JavaScript. Newly dispatched commands use the latest saved `serverConfig`;
@@ -282,7 +292,7 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 | `SERVER_NAME` | `LAN Nexus Server` | Name shown in native client discovery |
 | `UDP_DISCOVERY_ENABLED` | `true` | Enable the native client UDP discovery responder |
 | `DATABASE_PATH` | `./data/lannexus2.db` | SQLite file path (relative to `server/`) |
-| `APP_URL` | `http://localhost:5173` | Canonical public URL; `FRONTEND_URL`, `CORS_ORIGIN`, and `DISCORD_REDIRECT_URI` are derived from it when left blank |
+| `APP_URL` | `http://localhost:5173` | Canonical public URL; `FRONTEND_URL`, `CORS_ORIGIN`, and the default Discord callback use it |
 | `CORS_ORIGIN` | _(derived from `APP_URL`)_ | Allowed CORS origin |
 | `LOG_LEVEL` | `debug` | Server log level |
 | `ARCHIVE_UPLOAD_MAX_BYTES` | `53687091200` | Raw game/server archive upload limit (50 GiB); not the agent install limit |
@@ -290,7 +300,6 @@ The API reads its environment from `server/.env` (Bun loads it automatically). K
 | `HTTP_TRANSFER_TIMEOUT_MS` | `21600000` | Incoming HTTP upload/response deadline (6 hours) |
 | `REPO_UPLOAD_MAX_BYTES` / `REPO_IMPORT_MAX_BYTES` | `68719476736` | Outer export ZIP upload/download limit for registered repositories (64 GiB) |
 | `REPO_UPLOAD_TIMEOUT_MS` / `REPO_IMPORT_TIMEOUT_MS` | `21600000` | Registered-repo upload/import deadlines (6 hours) |
-| `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | — | Discord OAuth login; optional and disabled when unset. The web client hides Discord login and account linking when disabled. |
 
 See the [environment setup guide](./ENVIRONMENT.md) for per-service `.env`
 files, all supported variables, defaults, and optional integrations.
@@ -357,8 +366,8 @@ to reload accounts created while that page was open; the list is not live-update
   basic account.
 
 Use HTTPS, including on LANs: Windows credential storage protects credentials
-at rest, not traffic over HTTP. Configure `DISCORD_REDIRECT_URI` to the reachable
-API callback URL and register that exact URL in Discord's developer portal.
+at rest, not traffic over HTTP. Set the reachable API callback URL under
+**Admin > Integrations** and register that exact URL in Discord's developer portal.
 The browser and desktop must reach the same API/database instance. Desktop
 sign-in can connect to the API through a different hostname (for example, its
 discovered LAN IP) because OAuth state is bound to the pending desktop sign-in
@@ -497,7 +506,7 @@ Copilot configuration and may require forwarding support.
 
 | Command | Purpose |
 |---|---|
-| `bun run dev` | Hot-reload dev server (auto-migrates on start) |
+| `bun run dev` | Restart the dev server on changes (auto-migrates on start) |
 | `bun run start` | Run without hot reload |
 | `bun run db:generate` | Generate migration SQL |
 | `bun run db:migrate` | Apply pending migrations |

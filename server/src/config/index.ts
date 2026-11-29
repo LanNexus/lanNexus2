@@ -1,1 +1,1 @@
-export { env, discordOAuthEnabled, APP_ROOT } from './env';
+export { env, APP_ROOT } from './env';

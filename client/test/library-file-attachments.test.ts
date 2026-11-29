@@ -54,13 +54,18 @@ function transport() {
 
 // Real compiled setup/template, Pinia and API; only HTTP transport and lifecycle
 // registration are supplied by the harness, as in library-files.test.ts.
-function panel(options: { role?: string | null; editable?: boolean; disabled?: boolean; target?: LibraryFileTarget } = {}) {
+function panel(options: { role?: string | null; editable?: boolean; disabled?: boolean; showDownloads?: boolean; target?: LibraryFileTarget } = {}) {
   setActivePinia(createPinia());
   const auth = useAuthStore();
   const role = options.role === undefined ? 'admin' : options.role;
   auth.user = role ? { id: 1, email: 'test@example.test', displayName: null, role } : null;
   const network = transport();
-  const props = Vue.reactive({ target: options.target ?? { kind: 'game' as const, id: 'saved-game' }, editable: options.editable ?? true, disabled: options.disabled ?? false });
+  const props = Vue.reactive({
+    target: options.target ?? { kind: 'game' as const, id: 'saved-game' },
+    editable: options.editable ?? true,
+    disabled: options.disabled ?? false,
+    showDownloads: options.showDownloads ?? true,
+  });
   const unmounted: (() => void)[] = [];
   const deps = {
     _defineComponent: Vue.defineComponent, computed: Vue.computed, ref: Vue.ref, watch: Vue.watch,
@@ -70,7 +75,7 @@ function panel(options: { role?: string | null; editable?: boolean; disabled?: b
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const scope = Vue.effectScope();
-  const state = scope.run(() => component.setup(props, { expose() {} }));
+  const state = scope.run(() => component.setup(props, { expose() {}, emit() {} }));
   let active = true;
   const unmount = () => { if (!active) return; active = false; for (const fn of unmounted) fn(); scope.stop(); };
   cleanups.push(unmount);
@@ -107,6 +112,17 @@ test.each([null, 'user', 'moderator', 'admin'])('read-only %s reader downloads w
   expect(tree.some(node => node.type === 'script')).toBe(false);
   await view.state.mutate(other, 'attach'); await view.state.mutate(entry, 'detach');
   expect(view.requests.map(request => request.url)).toEqual(['/games/saved-game/library-files']);
+});
+
+test('non-distribution files display names and descriptions without a download link', async () => {
+  const view = panel({ role: 'moderator', editable: false, showDownloads: false, target: { kind: 'server', id: 7 } });
+  await settle();
+  view.state.attached.value = [{ ...entry, downloadUrl: undefined, notForDistribution: true }];
+  const tree = nodes(view.tree());
+  expect(tree.some(node => node.type === 'a')).toBe(false);
+  expect(tree.some(node => node.type === 'p' && node.children === entry.name)).toBe(true);
+  expect(tree.some(node => node.type === 'p' && node.children === entry.description)).toBe(true);
+  expect(tree.some(node => node.type === 'span' && node.children === 'Not for Distribution')).toBe(true);
 });
 
 test.each([null, 'user', 'moderator'])('editable flag never grants %s management access', async role => {
@@ -299,8 +315,10 @@ test('server form requires the loaded saved route target; detail remains readonl
   expect((await integration(form, context))?.props).toMatchObject({ target: { kind: 'server', id: 7 }, editable: '', disabled: false });
   expect((await integration(form, { ...context, fileActionsBusy: true }))?.props.disabled).toBe(true);
   const detail = '../src/views/ServerDetailView.vue';
-  expect(await integration(detail, { server: { id: 7 }, parseId: () => 8 })).toBeUndefined();
-  const readonly = await integration(detail, { server: { id: 7 }, parseId: () => 7 });
-  expect(readonly?.props.target).toEqual({ kind: 'server', id: 7 });
-  expect(readonly?.props.editable).toBeUndefined();
+  expect(await integration(detail, { server: { id: 7 }, parseId: () => 8, isAdmin: false })).toBeUndefined();
+  for (const isAdmin of [false, true]) {
+    const readonly = await integration(detail, { server: { id: 7 }, parseId: () => 7, isAdmin });
+    expect(readonly?.props).toMatchObject({ target: { kind: 'server', id: 7 }, 'show-downloads': isAdmin });
+    expect(readonly?.props.editable).toBeUndefined();
+  }
 });

@@ -59,11 +59,17 @@ if (process.env.AGENT_COMMAND_TEST_CHILD !== '1') {
     expect(older.sent).toHaveLength(0);
     expect(newer.sent).toHaveLength(2);
 
+    const stop = { game_server_id: 42 };
+    const completionCommandId = crypto.randomUUID();
+    expect(await deliverAgentCommand(agent.id, 42, 'stop', stop, 1000, completionCommandId))
+      .toEqual({ status: 'unavailable', reason: 'MISSING_COMPLETION_CAPABILITY' });
+    expect(newer.sent).toHaveLength(2);
+
     await db.update(agents).set({ token: 'rotated' }).where(eq(agents.id, agent.id));
-    expect(await deliverAgentCommand(agent.id, 42, 'start', input)).toEqual({ status: 'unavailable' });
+    expect(await deliverAgentCommand(agent.id, 42, 'start', input)).toEqual({ status: 'unavailable', reason: 'NO_OPEN_AUTHENTICATED_SOCKET' });
     expect(newer.sent).toHaveLength(2);
     await db.delete(agents).where(eq(agents.id, agent.id));
-    expect(await deliverAgentCommand(agent.id, 42, 'start', input)).toEqual({ status: 'unavailable' });
+    expect(await deliverAgentCommand(agent.id, 42, 'start', input)).toEqual({ status: 'unavailable', reason: 'MISSING_IDENTITY' });
     for (const fixture of [older, newer, incapable]) unregisterCommandSocket(fixture.socket);
   });
 }

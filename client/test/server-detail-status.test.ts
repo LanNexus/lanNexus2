@@ -49,13 +49,16 @@ test('stopping waits for agent confirmation', () => {
   expect(template).toContain('Stop requested. Waiting for the agent to confirm the process has stopped.');
 });
 
-test.each(['start', 'stop', 'install', 'uninstall'])(
-  '%s lifecycle button remains wired and disabled while a lifecycle request is pending', (action) => {
+test.each([
+  ['start', 'start'], ['stop', 'stop'], ['restart', 'restart'],
+  ['install', 'installation'], ['uninstall', 'installation'], ['reinstall', 'reinstall'],
+])(
+  '%s lifecycle button uses its availability check', (action, control) => {
     const buttons = detailElements.filter((node) => node.tag === 'button'
       && text(node).toLowerCase() === action);
     expect(buttons).toHaveLength(1);
     expect(directive(buttons[0]!, 'on', 'click')).toBe(`runLifecycle('${action}')`);
-    expect(directive(buttons[0]!, 'bind', 'disabled')).toBe('lifecycleLoading');
+    expect(directive(buttons[0]!, 'bind', 'disabled')).toBe(`!lifecycleControls.${control}`);
   },
 );
 

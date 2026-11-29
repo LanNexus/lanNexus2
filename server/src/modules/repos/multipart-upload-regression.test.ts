@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, truncate } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { env } from '@/config';
 import { acquireTransfer } from '@/shared/utils/transfer-admission';
 import { readZip } from '@/shared/utils/zip-reader';
-import { uploadZip } from './multipart-upload';
+import { uploadZip, type RepoUploadPreparation, type RepoUploadProgress } from './multipart-upload';
 
 // Identify only this test's staged export, without assuming no other transfer
 // can create a staging directory concurrently. All fixtures are below 1 MiB.
@@ -32,6 +32,10 @@ describe('streamed multipart ZIP upload', () => {
     let staging: string | undefined;
     const calls: Array<{ method: string; auth: string | null }> = [];
     let uploadStarts = 0;
+    let receivedLength = 0;
+    let archiveLength = 0;
+    const reports: RepoUploadProgress[] = [];
+    const stagingReports: RepoUploadPreparation[] = [];
     const server = Bun.serve({
       hostname: '127.0.0.1', port: 0, maxRequestBodySize: 2 * 1024 * 1024,
       async fetch(request) {
@@ -42,6 +46,7 @@ describe('streamed multipart ZIP upload', () => {
         }
         staging = await locateStaging(marker);
         const bytes = await request.arrayBuffer();
+        receivedLength = bytes.byteLength;
         expect(bytes.byteLength).toBe(Number(request.headers.get('content-length')));
         const form = await new Request(request.url, {
           method: 'POST', headers: { 'content-type': request.headers.get('content-type')! }, body: bytes,
@@ -49,6 +54,7 @@ describe('streamed multipart ZIP upload', () => {
         const uploaded = form.get('file');
         expect(uploaded).toBeInstanceOf(File);
         if (!(uploaded instanceof File)) throw new Error('Missing multipart ZIP file');
+        archiveLength = uploaded.size;
         expect(uploaded.name).toBe('unsafe_name_.zip');
         const zip = path.join(directory, 'received.zip');
         await Bun.write(zip, uploaded);
@@ -71,7 +77,11 @@ describe('streamed multipart ZIP upload', () => {
           { name: 'game-server.json', data: Buffer.from(JSON.stringify({ id: marker })) },
           { name: 'configs/source.cfg', path: source },
         ],
-      }, { authorization: 'Bearer test-token' }, undefined, false, () => { uploadStarts++; });
+      }, { authorization: 'Bearer test-token' }, undefined, false, {
+        onPhase: () => { uploadStarts++; },
+        onPreparation: report => stagingReports.push(report),
+        onProgress: report => reports.push(report),
+      });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ received: true });
       expect(calls).toEqual([
@@ -79,6 +89,10 @@ describe('streamed multipart ZIP upload', () => {
         { method: 'POST', auth: 'Bearer test-token' },
       ]);
       expect(uploadStarts).toBe(2);
+      expect(reports.filter(report => report.sentBytes === 0)).toHaveLength(2);
+      expect(reports.at(-1)).toEqual({ sentBytes: receivedLength, totalBytes: receivedLength, estimatedSeconds: 0 });
+      expect(stagingReports[0]).toEqual({ writtenBytes: 0, totalBytes: archiveLength, estimatedSeconds: null });
+      expect(stagingReports.at(-1)).toEqual({ writtenBytes: archiveLength, totalBytes: archiveLength, estimatedSeconds: 0 });
       expect(staging).toBeDefined();
       expect(await Bun.file(path.join(staging!, 'export.zip')).exists()).toBe(false);
     } finally {
@@ -87,13 +101,45 @@ describe('streamed multipart ZIP upload', () => {
     }
   }, 15_000);
 
+  it.skipIf(env.REPO_SSRF_DENY_PRIVATE)('reports a partial byte count and ETA during a slow upload', async () => {
+    const directory = await mkdtemp('/tmp/opencode/multipart-progress-');
+    const source = path.join(directory, 'source.zip');
+    await Bun.write(source, '');
+    await truncate(source, 24 * 1024 * 1024);
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0, maxRequestBodySize: 32 * 1024 * 1024,
+      async fetch(request) {
+        const reader = request.body!.getReader();
+        await reader.read();
+        // Allow backpressure to reach the uploader before draining the body.
+        await Bun.sleep(1100);
+        while (!(await reader.read()).done) { /* Drain the request. */ }
+        return new Response(null, { status: 204 });
+      },
+    });
+    try {
+      const reports: RepoUploadProgress[] = [];
+      const response = await uploadZip(server.url.href, {
+        filename: 'export.zip', entries: [{ name: 'archive/source.zip', path: source }],
+      }, {}, AbortSignal.timeout(8000), false, {
+        onProgress: report => reports.push(report),
+      });
+      expect(response.status).toBe(204);
+      expect(reports.some(report => report.sentBytes > 0 && report.sentBytes < report.totalBytes &&
+        report.estimatedSeconds !== null && report.estimatedSeconds > 0)).toBe(true);
+    } finally {
+      server.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   it('releases admission after an already-cancelled upload fails', async () => {
     const controller = new AbortController();
     controller.abort(new Error('client disconnected'));
     let uploadStarts = 0;
     await expect(uploadZip('http://127.0.0.1:1/not-contacted', {
       filename: 'cancelled.zip', entries: [{ name: 'manifest.json', data: Buffer.from('{}') }],
-    }, {}, controller.signal, false, () => { uploadStarts++; })).rejects.toThrow();
+    }, {}, controller.signal, false, { onPhase: () => { uploadStarts++; } })).rejects.toThrow();
     expect(uploadStarts).toBe(0);
     // A leaked transfer reservation would make the second acquisition fail.
     const releases: Array<() => void> = [];

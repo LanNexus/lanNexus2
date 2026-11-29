@@ -7,8 +7,18 @@ import { ConflictError, UnauthorizedError, BadRequestError, ForbiddenError } fro
 import { isUniqueConstraintError } from '../../db/errors';
 import { hashPassword, verifyPassword } from '../../auth/crypto';
 import { createSession, createSessionCookie, clearSessionCookie, invalidateSession } from '../../auth/session';
-import { UserResource } from './auth.resource';
+import { UserResource, type UserSerializable } from './auth.resource';
 import type { RegisterInput, LoginInput, UpdateProfileInput, UpdatePasswordInput } from './auth.validation';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
+import { ROLES } from '@/shared/permissions';
+
+function serializeAuthUser(user: UserSerializable) {
+  const resource = UserResource.make(user);
+  if (user.role === ROLES.ADMIN) {
+    resource.integrationSetupRequired = !getIntegrationSettings().setupCompleted;
+  }
+  return resource;
+}
 
 export async function register(req: Request, res: Response) {
   const input = req.body as RegisterInput;
@@ -41,7 +51,7 @@ export async function register(req: Request, res: Response) {
   const { token } = await createSession(userId);
 
   res.setHeader('Set-Cookie', createSessionCookie(token));
-  return UserResource.make({
+  return serializeAuthUser({
     id: userId,
     email: input.email,
     displayName: input.displayName ?? null,
@@ -70,7 +80,7 @@ export async function login(req: Request, res: Response) {
   const { token } = await createSession(user.id);
 
   res.setHeader('Set-Cookie', createSessionCookie(token));
-  return UserResource.make(user);
+  return serializeAuthUser(user);
 }
 
 export async function logout(req: Request, res: Response) {
@@ -82,7 +92,7 @@ export async function logout(req: Request, res: Response) {
 }
 
 export async function me(req: Request) {
-  return UserResource.make(req.user!);
+  return serializeAuthUser(req.user!);
 }
 
 export async function updateProfile(req: Request) {
@@ -118,7 +128,7 @@ export async function updateProfile(req: Request) {
     throw new BadRequestError('User not found');
   }
 
-  return UserResource.make(updated);
+  return serializeAuthUser(updated);
 }
 
 export async function updatePassword(req: Request, res: Response) {
@@ -135,7 +145,7 @@ export async function updatePassword(req: Request, res: Response) {
 
   // OAuth-only users can set a password for the first time (no current password required)
   if (user.passwordHash) {
-    const valid = await verifyPassword(input.currentPassword, user.passwordHash);
+    const valid = Boolean(input.currentPassword) && await verifyPassword(input.currentPassword, user.passwordHash);
     if (!valid) {
       throw new UnauthorizedError('Current password is incorrect');
     }

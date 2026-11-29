@@ -10,7 +10,10 @@ import { logger } from '@/shared/utils/logger';
 import { version } from '../package.json';
 import { getSignInBranding } from '@/modules/admin/branding';
 import { startReadinessCoordinator, stopReadinessCoordinator } from '@/modules/servers/servers.readiness';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
+import { backfillLibraryFileHashes } from '@/modules/library-files/library-files.backfill';
 
+getIntegrationSettings();
 const app = createApp();
 const server = createServer((req, res) => {
   // Bun's node:http adapter uses Bun.serve internally (large bodies are already
@@ -55,6 +58,12 @@ server.listen(env.PORT, async () => {
   startReadinessCoordinator();
   server.once('close', stopReadinessCoordinator);
   console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}`);
+
+  const hashBackfill = new AbortController();
+  server.once('close', () => hashBackfill.abort());
+  void backfillLibraryFileHashes(hashBackfill.signal).catch(error => {
+    logger.warn('Library file SHA-1 backfill failed', { error: String(error) });
+  });
 
   if (env.UDP_DISCOVERY_ENABLED) {
     try {

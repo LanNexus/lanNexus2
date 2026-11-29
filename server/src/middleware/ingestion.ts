@@ -18,7 +18,7 @@ interface IngestionOptions { directory: string; maxBytes: number | null }
 type Work = (req: Request, res: Response) => Promise<unknown>;
 
 /** Own parsing AND terminal work: response close alone never releases an active writer/hash. */
-export function ingestUpload(options: IngestionOptions, parse: RequestHandler, work: Work): RequestHandler {
+export function ingestUpload(options: IngestionOptions, parse: RequestHandler | null, work: Work): RequestHandler {
   return (req, res, next) => {
     const run = async () => {
       const lease = acquireTransferLease();
@@ -56,11 +56,13 @@ export function ingestUpload(options: IngestionOptions, parse: RequestHandler, w
           if (declared > options.maxBytes + 1024 * 1024) throw new BadRequestError('Upload exceeds the transfer size limit');
         }
         controller.signal.throwIfAborted();
-        await new Promise<void>((resolve, reject) => {
-          // Three-argument middleware reports failures via next(err), not rejection.
-          try { parse(req, res, error => error ? reject(error) : resolve()); }
-          catch (error) { reject(error); }
-        });
+        if (parse) {
+          await new Promise<void>((resolve, reject) => {
+            // Three-argument middleware reports failures via next(err), not rejection.
+            try { parse(req, res, error => error ? reject(error) : resolve()); }
+            catch (error) { reject(error); }
+          });
+        }
         controller.signal.throwIfAborted();
         res.status(201);
         const result = await work(req, res);

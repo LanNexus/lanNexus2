@@ -668,12 +668,11 @@ test('the default 10 MiB cap is restored before each route load and after a fail
   await settle();
 });
 
-test('detail offers a per-file admin Edit link beside downloads and the standalone route is registered', async () => {
+test('staff detail offers the config Edit link beside downloads and the standalone route is registered', async () => {
   const detail = parse(await Bun.file(new URL('../src/views/ServerDetailView.vue', import.meta.url)).text()).descriptor.template!.content;
   const links = detail.match(/<router-link\b[\s\S]*?<\/router-link>/g) ?? [];
   const editLinks = links.filter((link) => link.includes("name: 'server-config-edit'"));
   expect(editLinks).toHaveLength(1);
-  expect(editLinks[0]).toContain('v-if="auth.user?.role === \'admin\'"');
   expect(editLinks[0]).toContain('id: server.id, configId: config.id');
   expect(editLinks[0]).toMatch(/>\s*Edit\s*<\/router-link>/);
   expect(detail).toContain('v-for="config in configs"');

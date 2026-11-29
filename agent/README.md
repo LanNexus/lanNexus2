@@ -249,7 +249,7 @@ The socket reconnects with exponential backoff from one to 30 seconds.
 
 | Command | Purpose |
 |---|---|
-| `bun run dev` | Hot-reload agent. |
+| `bun run dev` | Restart the agent on changes. |
 | `bun run start` | Run without hot reload. |
 | `bun run typecheck` | TypeScript checks. |
 | `bun test` | Agent tests. |

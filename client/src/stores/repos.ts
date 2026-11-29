@@ -88,8 +88,7 @@ export const useReposStore = defineStore('repos', () => {
   const repoStatuses = ref<RepoFetchStatus[]>([]);
   const allRemoteTruncated = ref(false);
 
-  // In-flight uploads (local game -> repo) and removals (repo -> gone), keyed
-  // by "repoId:gameId".
+  // Pending upload admissions, keyed by repository, kind, and local id.
   const uploadingKeys = ref<string[]>([]);
   const removingKeys = ref<string[]>([]);
 
@@ -134,7 +133,7 @@ export const useReposStore = defineStore('repos', () => {
     const initialRevisions = new Map(uploadJobs.value
       .filter((job) => job.repoId === repoId).map((job) => [job.id, job.revision]));
     try {
-      const snapshot = await reposApi.listRepoGameUploads(repoId);
+      const snapshot = await reposApi.listRepoUploads(repoId);
       if (authGeneration !== uploadAuthGeneration || auth.user?.id !== userId || auth.user?.role !== 'admin' ||
           snapshotRequests.get(repoId) !== request) return;
       // A newer socket event/instance wins over a snapshot begun earlier.
@@ -174,6 +173,7 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   wsService.on('repo:upload:updated', onUploadUpdated);
+  wsService.on('repo:server-upload:updated', onUploadUpdated);
   wsService.on('connection:ready', refreshUploadJobs);
   const stopUploadConnection = wsService.onState((connected) => {
     uploadConnected.value = connected;
@@ -195,6 +195,7 @@ export const useReposStore = defineStore('repos', () => {
     uploadAuthGeneration++;
     uploadGeneration++;
     wsService.off('repo:upload:updated', onUploadUpdated);
+    wsService.off('repo:server-upload:updated', onUploadUpdated);
     wsService.off('connection:ready', refreshUploadJobs);
     stopUploadConnection();
   });
@@ -210,7 +211,6 @@ export const useReposStore = defineStore('repos', () => {
   const remoteServerSearchTerm = ref('');
 
   // In-flight server uploads/removals keyed by "repoId:serverId".
-  const uploadingServerKeys = ref<string[]>([]);
   const removingServerKeys = ref<string[]>([]);
 
   const hasRepos = computed(() => repos.value.length > 0);
@@ -336,17 +336,17 @@ export const useReposStore = defineStore('repos', () => {
     return `${repoId}:${gameId}`;
   }
 
-  async function uploadGameToRepo(repoId: number, gameId: string): Promise<RepoUploadJob | undefined> {
-    if (auth.user?.role !== 'admin') return;
+  async function startUpload(repoId: number, kind: RepoUploadJob['kind'], id: string): Promise<RepoUploadJob | undefined> {
+    if (auth.user?.role !== 'admin' || uploadPending(repoId, kind, id)) return;
     uploadRepos.add(repoId);
-    const key = importKey(repoId, gameId);
+    const key = `${repoId}:${kind}:${id}`;
     const generation = uploadGeneration;
     const sequence = uploadEventSequence;
     const userId = auth.user.id;
     const authGeneration = uploadAuthGeneration;
     uploadingKeys.value = [...uploadingKeys.value, key];
     try {
-      const update = await reposApi.startRepoGameUpload(repoId, gameId);
+      const update = await reposApi.startRepoUpload(repoId, kind, id);
       if (authGeneration !== uploadAuthGeneration || auth.user?.id !== userId || auth.user?.role !== 'admin') return;
       if (update.instanceId !== uploadInstanceId.value &&
           (generation !== uploadGeneration || sequence !== uploadEventSequence)) {
@@ -367,6 +367,10 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
+  function uploadGameToRepo(repoId: number, gameId: string) {
+    return startUpload(repoId, 'game', gameId);
+  }
+
   async function removeGameFromRepo(repoId: number, gameId: string): Promise<void> {
     const key = importKey(repoId, gameId);
     removingKeys.value = [...removingKeys.value, key];
@@ -377,10 +381,15 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
-  function isUploading(repoId: number, gameId: string): boolean {
-    return uploadingKeys.value.includes(importKey(repoId, gameId)) || uploadJobs.value.some(
-      (job) => job.repoId === repoId && job.gameId === gameId && job.status === 'running',
+  function uploadPending(repoId: number, kind: RepoUploadJob['kind'], id: string): boolean {
+    return uploadingKeys.value.includes(`${repoId}:${kind}:${id}`) || uploadJobs.value.some(
+      (job) => job.repoId === repoId && job.kind === kind && job.status === 'running' &&
+        (job.kind === 'game' ? job.gameId : job.serverId) === id,
     );
+  }
+
+  function isUploading(repoId: number, gameId: string): boolean {
+    return uploadPending(repoId, 'game', gameId);
   }
 
   function isRemoving(repoId: number, gameId: string): boolean {
@@ -436,17 +445,8 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
-  async function uploadServerToRepo(
-    repoId: number,
-    serverId: string,
-  ): Promise<RemoteServerDetail> {
-    const key = remoteServerKey(repoId, serverId);
-    uploadingServerKeys.value = [...uploadingServerKeys.value, key];
-    try {
-      return await reposApi.uploadServerToRepo(repoId, serverId);
-    } finally {
-      uploadingServerKeys.value = uploadingServerKeys.value.filter((k) => k !== key);
-    }
+  function uploadServerToRepo(repoId: number, serverId: string) {
+    return startUpload(repoId, 'server', serverId);
   }
 
   async function removeServerFromRepo(repoId: number, serverId: string): Promise<void> {
@@ -460,7 +460,7 @@ export const useReposStore = defineStore('repos', () => {
   }
 
   function isUploadingServer(repoId: number, serverId: string): boolean {
-    return uploadingServerKeys.value.includes(remoteServerKey(repoId, serverId));
+    return uploadPending(repoId, 'server', serverId);
   }
 
   function isRemovingServer(repoId: number, serverId: string): boolean {
@@ -552,7 +552,6 @@ export const useReposStore = defineStore('repos', () => {
     remoteServerMeta,
     remoteServerLoading,
     remoteServerSearchTerm,
-    uploadingServerKeys,
     removingServerKeys,
     // Getters
     hasRepos,

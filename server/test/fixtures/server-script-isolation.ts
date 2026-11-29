@@ -133,7 +133,8 @@ try {
     // payload assertion is independent; do not carry optimistic stopping state
     // into the next round and expect the duplicate-start guard to ignore it.
     if (!execute) {
-      await db.update(servers).set({ status: 'stopped', pid: null, installStatus: 'idle' })
+      await db.update(servers).set({ status: operation === 'stop' ? 'running' : 'stopped',
+        pid: null, installStatus: 'idle', isInstalled: true })
         .where(eq(servers.id, created.id));
     }
     const count = commands.length;

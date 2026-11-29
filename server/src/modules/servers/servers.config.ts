@@ -3,10 +3,33 @@ import { ValidationError } from '@/shared/errors';
 
 export const SERVER_CONFIG_MAX_DEPTH = 32;
 
-export const serverConfigFieldSchema = z.object({
-  key: z.string().max(255).refine((key) => key.trim().length > 0, 'Key must not be blank'),
-  type: z.enum(['text', 'number', 'boolean', 'json']),
+const keySchema = z.string().max(255).refine((key) => key.trim().length > 0, 'Key must not be blank');
+const dropdownOptionSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  value: z.union([
+    z.string().max(4096).refine((value) => value.trim().length > 0, 'Value must not be blank'),
+    z.number().finite(),
+    z.boolean(),
+  ]),
 }).strict();
+
+export const serverConfigFieldSchema = z.discriminatedUnion('type', [
+  z.object({ key: keySchema, type: z.enum(['text', 'number', 'boolean', 'json']) }).strict(),
+  z.object({
+    key: keySchema,
+    type: z.literal('dropdown'),
+    options: z.array(dropdownOptionSchema).min(1).max(100).superRefine((options, ctx) => {
+      const names = new Set<string>();
+      const values = new Set<string | number | boolean>();
+      options.forEach(({ name, value }, index) => {
+        if (names.has(name)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [index, 'name'], message: 'Duplicate option name' });
+        if (values.has(value)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [index, 'value'], message: 'Duplicate option value' });
+        names.add(name);
+        values.add(value);
+      });
+    }),
+  }).strict(),
+]);
 
 export const serverConfigFieldsSchema = z.array(serverConfigFieldSchema).max(100)
   .superRefine((fields, ctx) => {
@@ -84,12 +107,15 @@ export function validateServerConfigValues(
     const value = config[field.key];
     if (previous != null && Object.hasOwn(previous, field.key)
       && structurallyEqual(value, previous[field.key])) continue;
-    const valid = field.type === 'text' ? typeof value === 'string'
+    const valid = field.type === 'dropdown' ? field.options.some((option) => option.value === value)
+      : field.type === 'text' ? typeof value === 'string'
       : field.type === 'number' ? typeof value === 'number' && Number.isFinite(value)
         : field.type === 'boolean' ? typeof value === 'boolean' : isServerConfigJson(value);
     if (!valid) {
       throw new ValidationError('Invalid server config', {
-        serverConfig: ['A changed declared config value does not match its field type'],
+        serverConfig: [field.type === 'dropdown'
+          ? 'A changed dropdown value must match a configured option'
+          : 'A changed declared config value does not match its field type'],
       });
     }
   }

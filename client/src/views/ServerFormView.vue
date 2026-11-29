@@ -12,8 +12,10 @@ import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import RunScripts from '../components/RunScripts.vue';
 import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
-import { configFingerprint, configTypeOptions, resolveConfigFields, validateConfigFields } from '../utils/server-config';
-import type { ServerConfigField } from '../api/servers';
+import type { LibraryFileAttachment } from '../api/library-files';
+import { booleanOptions, configFingerprint, configTypeOptions, dropdownValueTypes, parseDropdownOptions, resolveConfigFields, validateConfigFields } from '../utils/server-config';
+import type { DropdownOptionDraft } from '../utils/server-config';
+import type { ServerConfigField, ServerConfigValueType } from '../api/servers';
 import { formatBytes } from '../utils/format';
 
 const router = useRouter();
@@ -34,6 +36,7 @@ const runScriptsRef = ref<InstanceType<typeof RunScripts> | null>(null);
 
 const emptyForm = () => ({
   name: '',
+  description: '',
   gameId: '',
   agentId: '' as string,
   executable: '',
@@ -44,6 +47,7 @@ const emptyForm = () => ({
   autoStart: false,
 });
 const form = ref(emptyForm());
+let savedDescription = '';
 const routeGeneration = ref(0);
 let ownedDetailReadToken: number | null = null;
 
@@ -52,11 +56,15 @@ function releaseDetailRead() {
   ownedDetailReadToken = null;
 }
 
-interface ConfigRow extends ServerConfigField {
+interface ConfigRow {
   id: number;
+  key: string;
+  type: ServerConfigValueType;
+  options: (DropdownOptionDraft & { id: number })[];
 }
 interface ConfigRowErrors {
   key?: string;
+  options?: string;
 }
 
 let nextConfigRowId = 0;
@@ -65,12 +73,24 @@ const configValidationAttempted = ref(false);
 const configBaseline = ref('');
 const configSourceBaseline = ref('');
 const configConflict = ref(false);
-const configDraft = computed(() => configFingerprint(configRows.value.map(({ key, type }) => ({ key, type }))));
+const configDraft = computed(() => configFingerprint(configRows.value.map(({ key, type, options }) => ({
+  key, type, ...(type === 'dropdown' ? { options: options.map(({ name, type, raw }) => ({ name, type, raw })) } : {}),
+}))));
 const configDirty = computed(() => configDraft.value !== configBaseline.value);
 
 function resetConfigDefinitions(server: ServerDetail) {
   configRows.value = resolveConfigFields(server.serverConfigFields, server.serverConfig)
-    .map((field) => ({ ...field, id: nextConfigRowId++ }));
+    .map((field) => ({
+      key: field.key,
+      type: field.type,
+      id: nextConfigRowId++,
+      options: field.type === 'dropdown' ? field.options.map(({ name, value }) => ({
+        id: nextConfigRowId++,
+        name,
+        type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'text',
+        raw: String(value),
+      })) : [],
+    }));
   configBaseline.value = configDraft.value;
   configSourceBaseline.value = configFingerprint([server.serverConfigFields ?? null, server.serverConfig]);
   configConflict.value = false;
@@ -84,7 +104,7 @@ watch(() => store.current && configFingerprint([store.current.serverConfigFields
 });
 
 function addConfigRow() {
-  configRows.value.push({ id: nextConfigRowId++, key: '', type: 'text' });
+  configRows.value.push({ id: nextConfigRowId++, key: '', type: 'text', options: [] });
 }
 
 function removeConfigRow(id: number) {
@@ -94,10 +114,20 @@ function removeConfigRow(id: number) {
 function changeConfigType(row: ConfigRow, type: string | number) {
   if (!configTypeOptions.some((option) => option.value === type)) return;
   row.type = type as ServerConfigField['type'];
+  if (row.type === 'dropdown' && !row.options.length) addDropdownOption(row);
 }
+
+function addDropdownOption(row: ConfigRow) {
+  row.options.push({ id: nextConfigRowId++, name: '', type: 'text', raw: '' });
+}
+
+const dropdowns = computed(() => configRows.value.map((row) => row.type === 'dropdown' ? parseDropdownOptions(row.options) : null));
 const configValidation = computed(() => validateConfigFields(configRows.value));
 const configErrors = computed<Record<number, ConfigRowErrors>>(() => Object.fromEntries(
-  configValidationAttempted.value ? configRows.value.map((row, index) => [row.id, { key: configValidation.value[index] }]) : [],
+  configValidationAttempted.value ? configRows.value.map((row, index) => [row.id, {
+    key: configValidation.value[index],
+    options: dropdowns.value[index]?.error,
+  }]) : [],
 ));
 
 const emptyScripts = (): Record<string, string> => ({
@@ -121,6 +151,7 @@ const blockly = ref(emptyBlockly());
 const configFiles = computed(() => isEdit.value && store.current?.id === parseServerId()
   ? store.configs.filter((config) => config.serverId === parseServerId()) : []);
 const serverConfigs = computed(() => configFiles.value.map(({ name, url }) => ({ name, url })));
+const attachedLibraryFiles = ref<LibraryFileAttachment[]>([]);
 const serverConfigFields = computed(() => configRows.value.map(({ key, type }) => ({ key, type })));
 const configFileName = ref('');
 const configFileDescription = ref('');
@@ -151,8 +182,10 @@ const previousGame = ref<Game | null>(null);
 const suppressGamePrefill = ref(false);
 
 function resetLocalState() {
+  attachedLibraryFiles.value = [];
   suppressGamePrefill.value = true;
   form.value = emptyForm();
+  savedDescription = '';
   scripts.value = emptyScripts();
   blockly.value = emptyBlockly();
   configFileName.value = '';
@@ -217,9 +250,11 @@ const agentOptions = computed(() => [
 function applyServer(server: ServerDetail) {
   // Applying a server must not trigger the game-change prefill.
   suppressGamePrefill.value = true;
+  savedDescription = server.description ?? '';
 
   form.value = {
     name: server.name,
+    description: savedDescription,
     gameId: server.gameId,
     agentId: server.agentId != null ? String(server.agentId) : '',
     executable: server.executable ?? '',
@@ -387,10 +422,12 @@ async function removeArchive() {
 /** Field definitions never replace or delete saved runtime values. */
 function buildServerConfigFields(): { fields?: ServerConfigField[]; error?: string } {
   configValidationAttempted.value = true;
-  if (Object.keys(configValidation.value).length) {
+  if (Object.keys(configValidation.value).length || dropdowns.value.some((result) => result?.error)) {
     return { error: 'Check the highlighted server config fields.' };
   }
-  return { fields: configRows.value.map(({ key, type }) => ({ key, type })) };
+  return { fields: configRows.value.map(({ key, type }, index) => type === 'dropdown'
+    ? { key, type, options: dropdowns.value[index]!.options }
+    : { key, type }) };
 }
 
 async function save() {
@@ -426,12 +463,14 @@ async function save() {
     return;
   }
 
+  const description = form.value.description.trim();
   const payload: CreateServerPayload = {
     name,
+    description: description === savedDescription ? undefined : description || null,
     gameId: form.value.gameId,
     agentId: form.value.agentId ? Number(form.value.agentId) : null,
     executable: form.value.executable.trim() || undefined,
-    gamedigType: form.value.gamedigType.trim() || undefined,
+    gamedigType: form.value.gamedigType.trim() || null,
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
     serverPort: form.value.serverPort ? Number(form.value.serverPort) : undefined,
     maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : undefined,
@@ -472,11 +511,13 @@ async function save() {
       if (generation !== routeGeneration.value) return;
       serverId = server.id;
       createdServerId.value = serverId;
+      savedDescription = server.description ?? '';
     } else {
       // A previous submit created the server but failed to upload the archive.
       // Persist any edits before retrying the upload.
       await store.updateServer(serverId, payload);
       if (generation !== routeGeneration.value) return;
+      savedDescription = description;
     }
 
     if (pendingArchive.value) {
@@ -574,6 +615,19 @@ onUnmounted(() => {
             placeholder="Defaults to the game name + Server"
           />
 
+          <label class="form-control" for="server-description">
+            <span class="label-text">Description</span>
+            <textarea
+              id="server-description"
+              v-model="form.description"
+              class="textarea textarea-bordered"
+              name="description"
+              rows="3"
+              maxlength="2000"
+              placeholder="Add a short description for players"
+            ></textarea>
+          </label>
+
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <FormField
               v-model="form.gameId"
@@ -601,7 +655,7 @@ onUnmounted(() => {
         <div class="card-body">
           <h2 class="card-title">Archive</h2>
           <p class="text-sm opacity-60">
-            Upload a ZIP archive containing the game server files.
+            Optional when an Install script sets up the server. Install scripts using Download File skip the game's archive when no server archive is uploaded.
           </p>
 
           <div
@@ -765,6 +819,46 @@ onUnmounted(() => {
             >
               Remove
             </button>
+            <div v-if="row.type === 'dropdown'" class="flex min-w-0 flex-col gap-3 md:col-span-3">
+              <div
+                v-for="(option, optionIndex) in row.options"
+                :key="option.id"
+                class="grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)_auto]"
+              >
+                <FormField v-model="option.name" label="Option name" :id="`server-config-option-${option.id}-name`" class="min-w-0" />
+                <FormField
+                  :model-value="option.type"
+                  label="Value type"
+                  :id="`server-config-option-${option.id}-type`"
+                  variant="select"
+                  :options="dropdownValueTypes"
+                  @update:model-value="option.type = $event as DropdownOptionDraft['type']"
+                />
+                <FormField
+                  v-model="option.raw"
+                  label="Value"
+                  :id="`server-config-option-${option.id}-value`"
+                  :variant="option.type === 'boolean' ? 'select' : 'input'"
+                  :type="option.type === 'number' ? 'number' : 'text'"
+                  :step="option.type === 'number' ? 'any' : undefined"
+                  :options="option.type === 'boolean' ? booleanOptions : undefined"
+                  class="min-w-0"
+                />
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost justify-self-start sm:mt-6"
+                  :aria-label="`Remove option ${optionIndex + 1}${option.name ? `: ${option.name}` : ''}`"
+                  @click="row.options.splice(optionIndex, 1)"
+                >Remove</button>
+              </div>
+              <p v-if="configErrors[row.id]?.options" class="text-sm text-error">{{ configErrors[row.id]?.options }}</p>
+              <button
+                type="button"
+                class="btn btn-sm btn-outline self-start"
+                :disabled="row.options.length >= 100"
+                @click="addDropdownOption(row)"
+              >Add option</button>
+            </div>
           </div>
           <button type="button" class="btn btn-sm btn-outline self-start" @click="addConfigRow">
             Add field
@@ -822,6 +916,7 @@ onUnmounted(() => {
         :target="{ kind: 'server', id: store.current.id }"
         editable
         :disabled="fileActionsBusy || archiveUploading || loading"
+        @update:attached="attachedLibraryFiles = $event"
       />
 
       <!-- Run Scripts -->
@@ -838,6 +933,7 @@ onUnmounted(() => {
         editor-type="server"
         :server-configs="serverConfigs"
         :server-config-fields="serverConfigFields"
+        :server-library-files="attachedLibraryFiles"
         :custom-vars="true"
         :install="scripts.install"
         :uninstall="scripts.uninstall"

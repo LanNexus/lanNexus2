@@ -3,7 +3,7 @@ import type { Game, Repo } from '../../db/schema';
 import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
 import { withPreparedGameExport } from '../games/games.export';
 import { zipPlanBytes } from '@/shared/utils/zip-export';
-import { uploadZip } from './multipart-upload';
+import { uploadZip, type UploadProgressOptions } from './multipart-upload';
 import type { TransferLease } from '@/shared/utils/transfer-admission';
 import {
   normalizeBaseUrl,
@@ -38,14 +38,14 @@ export async function uploadLocalGameToRepo(
   repo: Repo,
   game: Game,
   signal?: AbortSignal,
-  options: { lease?: TransferLease; onPhase?: (phase: 'uploading' | 'finalizing') => void } = {},
+  options: UploadProgressOptions & { lease?: TransferLease } = {},
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
 
   const response = await withPreparedGameExport(game, (plan, cancel) => {
     zipPlanBytes(plan);
-    return uploadZip(`${baseUrl}/games`, plan, authHeaders(token), cancel, true, () => options.onPhase?.('uploading'));
+    return uploadZip(`${baseUrl}/games`, plan, authHeaders(token), cancel, true, options);
   }, signal, options.lease).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
     // the real reason; only network failures are "unreachable".

@@ -32,6 +32,7 @@ import {
   Download,
   Shield,
   CodeXml,
+  Settings,
 } from 'lucide-vue-next';
 import HomeView from '../views/HomeView.vue';
 
@@ -66,6 +67,7 @@ export interface NavItem {
  * grouped in one place while remaining real routes.
  */
 export const adminPages: NavItem[] = [
+  { path: '/admin/integrations', name: 'admin-integrations', component: () => import('../views/IntegrationsView.vue'), label: 'Integrations', description: 'Set up Discord sign-in, game metadata, and artwork providers', nav: false, icon: Settings, admin: true },
   { path: '/branding', name: 'admin-branding', component: () => import('../views/BrandingView.vue'), label: 'Branding', description: 'Customize the sign-in name and server logo', nav: false, icon: Pencil, admin: true },
   { path: '/repos', name: 'repos', component: () => import('../views/ReposView.vue'), label: 'Repositories', description: 'Register and manage remote game repositories', nav: false, icon: HardDriveDownload, admin: true },
   { path: '/repos/games', name: 'repo-games-all', component: () => import('../views/AllRepoGamesView.vue'), label: 'Import from Repository', description: 'Browse and import games from every registered repository', nav: false, icon: Download, admin: true },
@@ -81,6 +83,10 @@ export const navItems: NavItem[] = [
   { path: '/games', name: 'games', component: () => import('../views/GamesView.vue'), label: 'Games', nav: true, icon: Gamepad2 },
   { path: '/servers', name: 'servers', component: () => import('../views/ServersView.vue'), label: 'Servers', nav: true, icon: ServerCog },
   { path: '/files', name: 'file-library', component: () => import('../views/FileLibraryView.vue'), label: 'File Library', nav: true, icon: Download },
+  { path: '/files/new', name: 'file-create', component: () => import('../views/FileLibraryFormView.vue'), label: '', nav: false, icon: Plus },
+  { path: '/files/import', name: 'file-import', component: () => import('../views/FileLibraryFormView.vue'), label: '', nav: false, icon: Download },
+  { path: '/files/:id/edit', name: 'file-edit', component: () => import('../views/FileLibraryFormView.vue'), label: '', nav: false, icon: Pencil },
+  { path: '/files/:id', name: 'file-view', component: () => import('../views/FileLibraryArchiveView.vue'), label: '', nav: false, icon: Eye },
   { path: '/games/add', name: 'game-add', component: () => import('../views/FindGameView.vue'), label: '', nav: false, icon: Search },
   { path: '/games/new', name: 'game-create', component: () => import('../views/GameCreateView.vue'), label: '', nav: false, icon: Plus },
   { path: '/games/:id/edit', name: 'game-edit', component: () => import('../views/GameEditView.vue'), label: '', nav: false, icon: Pencil },

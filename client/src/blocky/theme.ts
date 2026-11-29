@@ -38,7 +38,19 @@ const normalizeColor = (value: string, fallback: string): string => {
     document.body.appendChild(swatch);
     const resolved = getComputedStyle(swatch).color;
     document.body.removeChild(swatch);
-    return resolved || fallback;
+
+    // Modern browsers may retain oklch() in computed styles. Blockly's colour
+    // parser needs an sRGB colour, so convert through a one-pixel canvas.
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    if (!context) return fallback;
+    context.fillStyle = fallback;
+    context.fillStyle = resolved || fallback;
+    context.fillRect(0, 0, 1, 1);
+    const { data } = context.getImageData(0, 0, 1, 1);
+    return `#${Array.from(data.subarray(0, 3), (channel) => channel.toString(16).padStart(2, '0')).join('')}`;
 };
 
 const buildBlockStyle = (

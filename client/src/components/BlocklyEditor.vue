@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import { computed, ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import * as Blockly from 'blockly';
 import {
   createWorkspace,
@@ -11,7 +11,7 @@ import {
   createBlocklyTheme,
   setWorkspaceServerContext,
 } from '../blocky';
-import type { EditorType, ServerConfig } from '../blocky';
+import type { EditorType, ServerConfig, ServerLibraryFile } from '../blocky';
 
 defineOptions({ inheritAttrs: false });
 
@@ -20,11 +20,13 @@ const props = withDefaults(
     modelValue?: Record<string, unknown>;
     code?: string;
     disabled?: boolean;
+    readOnly?: boolean;
     fullscreen?: boolean;
     editorType?: EditorType;
     includeGameKey?: boolean;
     serverConfigs?: ServerConfig[];
     serverConfigFields?: { key: string }[];
+    serverLibraryFiles?: ServerLibraryFile[];
     customVars?: boolean;
   }>(),
   {
@@ -51,12 +53,14 @@ let savedState = '';
 let lastEmittedState = '';
 let edited = false;
 let disposed = false;
+const previewState = computed(() => props.readOnly ? JSON.stringify(props.modelValue ?? {}) : '');
 
 function getState(): Record<string, unknown> {
   return workspace ? Blockly.serialization.workspaces.save(workspace) : {};
 }
 
 function flush(): { code: string; state: Record<string, unknown> } {
+  if (props.readOnly) return { code: props.code, state: props.modelValue ?? {} };
   const state = getState();
   // Merely opening a saved workspace must not rewrite its companion script.
   if (workspace && JSON.stringify(state) !== savedState) edited = true;
@@ -101,14 +105,25 @@ watch(() => props.fullscreen, async () => {
   if (workspace && !disposed) resizeWorkspace(workspace);
 });
 
-watch(() => [props.serverConfigs, props.serverConfigFields], () => {
+watch(() => [props.serverConfigs, props.serverConfigFields, props.serverLibraryFiles], () => {
   if (workspace && !disposed) {
     setWorkspaceServerContext(workspace, {
       serverConfigs: props.serverConfigs,
       serverConfigFields: props.serverConfigFields,
+      serverLibraryFiles: props.serverLibraryFiles,
     });
   }
 }, { deep: true });
+
+watch(previewState, (state) => {
+  if (!workspace || !props.readOnly || disposed) return;
+  Blockly.Events.disable();
+  try {
+    loadFailed.value = !loadFromJSON(workspace, state);
+  } finally {
+    Blockly.Events.enable();
+  }
+});
 
 onMounted(async () => {
   await nextTick();
@@ -118,28 +133,39 @@ onMounted(async () => {
   try {
     workspace = createWorkspace({
       workspaceContainer: workspaceDiv.value,
-      toolboxDefinition: createToolboxConfig({
+      readOnly: props.readOnly,
+      toolboxDefinition: props.readOnly ? undefined : createToolboxConfig({
         editorType: props.editorType,
         includeGameKey: props.includeGameKey,
         serverConfigs: props.serverConfigs,
         serverConfigFields: props.serverConfigFields,
+        serverLibraryFiles: props.serverLibraryFiles,
         customVars: props.customVars,
       }),
       themeFactory: createBlocklyTheme,
     });
+    if (props.readOnly) {
+      setWorkspaceServerContext(workspace, {
+        serverConfigs: props.serverConfigs,
+        serverConfigFields: props.serverConfigFields,
+        serverLibraryFiles: props.serverLibraryFiles,
+      });
+    }
     if (props.modelValue && Object.keys(props.modelValue).length > 0) {
       if (!loadFromJSON(workspace, JSON.stringify(props.modelValue))) {
         loadFailed.value = true;
-        emit('load-failed');
+        if (!props.readOnly) emit('load-failed');
       }
     }
-    savedState = JSON.stringify(getState());
-    lastEmittedState = savedState;
+    if (!props.readOnly) {
+      savedState = JSON.stringify(getState());
+      lastEmittedState = savedState;
+    }
   } finally {
     Blockly.Events.enable();
   }
 
-  workspace.addChangeListener(onChange);
+  if (!props.readOnly) workspace.addChangeListener(onChange);
   themeObserver = new MutationObserver(() => {
     workspace?.setTheme(createBlocklyTheme(Blockly));
   });
@@ -167,12 +193,13 @@ defineExpose({ getState, flush });
       class="blockly-editor relative w-full"
       :class="{ 'flex min-h-0 flex-1 flex-col': fullscreen }"
     >
-      <div class="flex shrink-0 items-center justify-between pb-2">
+      <div v-if="!readOnly || loadFailed" class="flex shrink-0 items-center justify-between pb-2">
         <span v-if="loadFailed" class="text-error text-sm" role="alert">
-          The saved workspace could not be loaded. The original script has been preserved.
+          {{ readOnly ? 'The saved Blockly workspace could not be displayed.' : 'The saved workspace could not be loaded. The original script has been preserved.' }}
         </span>
         <span v-else />
         <button
+          v-if="!readOnly"
           type="button"
           class="btn btn-outline btn-sm"
           :aria-pressed="fullscreen"

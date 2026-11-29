@@ -88,3 +88,31 @@ export async function uploadBrandingLogo(logo: File) {
 export async function removeBrandingLogo() {
   await api.delete('/admin/branding/logo');
 }
+
+export interface IntegrationSettings {
+  setupCompleted: boolean;
+  discordClientId: string | null;
+  discordRedirectUri: string | null;
+  defaultDiscordRedirectUri: string;
+  discordConfigured: boolean;
+  hasDiscordClientSecret: boolean;
+  hasSteamGridDbApiKey: boolean;
+  hasRawgApiKey: boolean;
+  igdbClientId: string | null;
+  hasIgdbClientSecret: boolean;
+}
+
+export type UpdateIntegrationSettings = Partial<Record<
+  'discordClientId' | 'discordClientSecret' | 'discordRedirectUri' | 'steamGridDbApiKey' |
+  'rawgApiKey' | 'igdbClientId' | 'igdbClientSecret', string | null
+>>;
+
+export async function getIntegrationSettings() {
+  const { data } = await api.get<IntegrationSettings>('/admin/integrations');
+  return data;
+}
+
+export async function updateIntegrationSettings(settings: UpdateIntegrationSettings) {
+  const { data } = await api.patch<IntegrationSettings>('/admin/integrations', settings);
+  return data;
+}

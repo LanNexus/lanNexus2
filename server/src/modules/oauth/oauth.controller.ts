@@ -5,15 +5,16 @@ import { initialUserRole } from '../../db/initial-user-role';
 import { eq, and } from 'drizzle-orm';
 import { createSession, createSessionCookie, parseSessionCookie, validateSessionToken } from '../../auth/session';
 import { createOAuthStateCookie, parseOAuthStateCookie, clearOAuthStateCookie } from '../../auth/oauth-state';
-import { discord, createDiscordAuthURL, discordOAuthEnabled } from './discord-client';
+import { createDiscordAuthURL, getDiscordClient } from '@/modules/oauth/discord-client';
 import { env } from '../../config';
 import { ConflictError, BadRequestError, InternalError } from '../../shared/errors';
-import { OAuth2RequestError, type OAuth2Tokens } from 'arctic';
+import { OAuth2RequestError, type Discord, type OAuth2Tokens } from 'arctic';
 import { denyDesktopLogin, finishDesktopLogin, pendingDesktopLoginByOAuthState } from '@/modules/auth/desktop.service';
-import { renderDesktopSignInPage } from '@/modules/auth/desktop.view';
+import { renderDesktopSignInPage, type DesktopSignInFailure } from '@/modules/auth/desktop.view';
 import { getSignInBranding } from '@/modules/admin/branding';
 
 const PROVIDER_DISCORD = 'discord';
+const desktopApprovals = new Map<string, Promise<DesktopSignInFailure | null>>();
 
 interface DiscordUser {
   id: string;
@@ -26,18 +27,21 @@ interface DiscordUser {
 
 // Step 1: Redirect user to Discord
 export async function discordLogin(_req: Request, res: Response) {
-  if (!discordOAuthEnabled) {
+  const discord = getDiscordClient();
+  if (!discord) {
     return res.redirect(`${env.FRONTEND_URL}?error=discord_not_configured`);
   }
 
-  const { url, state, codeVerifier } = createDiscordAuthURL();
+  const { url, state, codeVerifier } = createDiscordAuthURL(discord);
   res.setHeader('Set-Cookie', createOAuthStateCookie(state, codeVerifier));
   res.redirect(url.toString());
 }
 
 // Step 2: Handle Discord callback
 export async function discordCallback(req: Request, res: Response) {
-  if (!discordOAuthEnabled) {
+  const discord = getDiscordClient();
+  if (!discord) {
+    res.setHeader('Set-Cookie', clearOAuthStateCookie());
     return res.redirect(`${env.FRONTEND_URL}?error=discord_not_configured`);
   }
 
@@ -48,11 +52,11 @@ export async function discordCallback(req: Request, res: Response) {
   const desktopRequestId = desktopLogin?.id
     ?? (saved?.desktopRequestId && saved.state === state ? saved.desktopRequestId : undefined);
   const codeVerifier = desktopLogin?.oauthCodeVerifier ?? saved?.codeVerifier;
-  const fail = (reason: string) => {
+  const fail = (reason: DesktopSignInFailure) => {
     res.setHeader('Set-Cookie', clearOAuthStateCookie());
     if (desktopRequestId && state) {
       denyDesktopLogin(desktopRequestId, state);
-      res.type('html').send(renderDesktopSignInPage({ status: 'denied', ...getSignInBranding() }));
+      res.type('html').send(renderDesktopSignInPage({ status: 'denied', reason, ...getSignInBranding() }));
       return;
     }
     return res.redirect(`${env.FRONTEND_URL}?error=${reason}`);
@@ -67,7 +71,7 @@ export async function discordCallback(req: Request, res: Response) {
     return fail('discord_denied');
   }
 
-  const code = req.query.code as string | undefined;
+  const code = typeof req.query.code === 'string' ? req.query.code : undefined;
 
   if (!code || !state) {
     return fail('invalid_callback');
@@ -75,26 +79,25 @@ export async function discordCallback(req: Request, res: Response) {
 
   // Exchange code for tokens
   try {
-    const tokens = await discord.validateAuthorizationCode(code, codeVerifier);
-
-    // Fetch Discord user profile
-    const discordUser = await fetchDiscordUser(tokens.accessToken());
-    if (!discordUser.email) {
-      return fail('no_email');
-    }
-
-    // Require verified email to prevent account hijacking
-    if (!discordUser.emailVerified) {
-      return fail('email_not_verified');
-    }
-
     if (desktopRequestId) {
-      const userId = await findOrCreateUser(discordUser, tokens);
-      finishDesktopLogin(desktopRequestId, state, userId);
+      // Discord codes are single-use. Concurrent callbacks for one pending
+      // approval must share the exchange and completion.
+      let approval = desktopApprovals.get(state);
+      if (!approval) {
+        approval = approveDesktopDiscord(discord, code, codeVerifier, desktopRequestId, state)
+          .finally(() => desktopApprovals.delete(state));
+        desktopApprovals.set(state, approval);
+      }
+      const failure = await approval;
+      if (failure) return fail(failure);
       res.setHeader('Set-Cookie', clearOAuthStateCookie());
       res.type('html').send(renderDesktopSignInPage({ status: 'approved', ...getSignInBranding() }));
       return;
     }
+
+    const identity = await getDiscordIdentity(discord, code, codeVerifier);
+    if ('failure' in identity) return fail(identity.failure);
+    const { discordUser, tokens } = identity;
 
     const sessionToken = parseSessionCookie(req.headers.cookie);
     const browserSession = sessionToken ? await validateSessionToken(sessionToken) : null;
@@ -113,10 +116,10 @@ export async function discordCallback(req: Request, res: Response) {
     res.setHeader('Set-Cookie', [clearOAuthStateCookie(), createSessionCookie(token)]);
     res.redirect(env.FRONTEND_URL);
   } catch (e) {
-    console.error('Discord OAuth failed:', e instanceof Error ? e.message : 'Unknown error');
+    console.error('Discord OAuth failed');
     res.setHeader('Set-Cookie', clearOAuthStateCookie());
     if (e instanceof OAuth2RequestError) {
-      return fail('oauth_error');
+      return fail(desktopRequestId ? desktopExchangeFailure(e) : 'oauth_error');
     }
     if (desktopRequestId) denyDesktopLogin(desktopRequestId, state);
     throw e;
@@ -145,7 +148,7 @@ export async function discordUnlink(req: Request, res: Response) {
 
   if (account?.accessToken) {
     try {
-      await discord.revokeToken(account.accessToken);
+      await getDiscordClient()?.revokeToken(account.accessToken);
     } catch {
       // Ignore revocation failure — token may already be expired
     }
@@ -174,6 +177,35 @@ export async function discordStatus(req: Request, res: Response) {
 }
 
 // --- Helper functions ---
+
+function desktopExchangeFailure(error: OAuth2RequestError): DesktopSignInFailure {
+  // Map only known values; provider descriptions can contain request data.
+  if (error.code === 'invalid_client') return 'discord_client_rejected';
+  const description = error.description ?? '';
+  if (/\bcode_verifier\b/i.test(description)) return 'discord_verifier_rejected';
+  if (/\bredirect_uri\b/i.test(description)) return 'discord_redirect_rejected';
+  if (error.code === 'invalid_grant') return 'discord_grant_rejected';
+  return 'oauth_error';
+}
+
+async function approveDesktopDiscord(discord: Discord, code: string, codeVerifier: string, requestId: string, state: string) {
+  const identity = await getDiscordIdentity(discord, code, codeVerifier);
+  if ('failure' in identity) return identity.failure;
+  const userId = await findOrCreateUser(identity.discordUser, identity.tokens);
+  finishDesktopLogin(requestId, state, userId);
+  return null;
+}
+
+async function getDiscordIdentity(discord: Discord, code: string, codeVerifier: string): Promise<
+  { failure: 'no_email' | 'email_not_verified' } | { discordUser: DiscordUser; tokens: OAuth2Tokens }
+> {
+  const tokens = await discord.validateAuthorizationCode(code, codeVerifier);
+  const discordUser = await fetchDiscordUser(tokens.accessToken());
+  if (!discordUser.email) return { failure: 'no_email' };
+  // Require verified email to prevent account hijacking.
+  if (!discordUser.emailVerified) return { failure: 'email_not_verified' };
+  return { discordUser, tokens };
+}
 
 async function fetchDiscordUser(accessToken: string): Promise<DiscordUser> {
   const response = await fetch('https://discord.com/api/users/@me', {

@@ -22,6 +22,12 @@ export function formatBytes(bytes: number): string {
   return `${rounded} ${units[exponent]}`;
 }
 
+export function formatRemaining(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
+  return `${(seconds / 3600).toFixed(1)} hr`;
+}
+
 /** Format an ISO timestamp as a short locale date, e.g. "Nov 2, 2026". */
 export function formatDate(dateStr: string): string {
   const date = new Date(dateStr);

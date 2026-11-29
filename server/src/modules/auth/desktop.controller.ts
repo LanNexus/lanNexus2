@@ -3,10 +3,11 @@ import { eq, and } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import { basicCredentials, sessions } from '@/db/schema';
-import { discordOAuthEnabled, env } from '@/config';
+import { env } from '@/config';
 import { hashToken } from '@/auth/crypto';
 import { invalidateSession } from '@/auth/session';
-import { createDiscordAuthURL } from '@/modules/oauth/discord-client';
+import { createDiscordAuthURL, getDiscordClient } from '@/modules/oauth/discord-client';
+import { isDiscordConfigured } from '@/modules/integrations/integrations.service';
 import { AppError, ForbiddenError } from '@/shared/errors';
 import { bindDesktopApproval, basicLogin, cancelDesktopLogin, getServerId, pendingDesktopLogin, pollDesktopLogin, startDesktopLogin } from '@/modules/auth/desktop.service';
 import { basicLoginSchema, desktopStartSchema, desktopPollSchema, desktopForgetSchema } from '@/modules/auth/desktop.validation';
@@ -41,23 +42,23 @@ export function noDesktopCache(_req: Request, res: Response, next: NextFunction)
 }
 
 export async function desktopConfig() {
-  return { serverId: getServerId(), serverName: getSignInBranding().serverName, mode: discordOAuthEnabled ? 'discord' : 'basic', protocolVersion: 1 };
+  return { serverId: getServerId(), serverName: getSignInBranding().serverName, mode: isDiscordConfigured() ? 'discord' : 'basic', protocolVersion: 1 };
 }
 
 export async function desktopBasic(req: Request) {
-  if (discordOAuthEnabled) throw new ForbiddenError('This server requires Discord sign-in');
+  if (isDiscordConfigured()) throw new ForbiddenError('This server requires Discord sign-in');
   return basicLogin(basicLoginSchema.parse(req.body));
 }
 
 export async function desktopStart(req: Request) {
-  if (!discordOAuthEnabled) throw new ForbiddenError('Discord is not enabled on this server');
+  if (!isDiscordConfigured()) throw new ForbiddenError('Discord is not enabled on this server');
   const login = startDesktopLogin(desktopStartSchema.parse(req.body));
   // Return a relative URL so the desktop uses its selected, trusted server origin.
   return { ...login, verificationUrl: `${env.API_PREFIX}/auth/desktop/verify/${login.requestId}` };
 }
 
 export async function desktopPoll(req: Request, res: Response) {
-  if (!discordOAuthEnabled) throw new ForbiddenError('Discord is not enabled on this server');
+  if (!isDiscordConfigured()) throw new ForbiddenError('Discord is not enabled on this server');
   res.status(200);
   return pollDesktopLogin(desktopPollSchema.parse(req.body));
 }
@@ -68,10 +69,11 @@ export async function desktopCancel(req: Request, res: Response) {
 }
 
 export async function desktopVerify(req: Request, res: Response) {
-  if (!discordOAuthEnabled) throw new ForbiddenError('Discord is not enabled on this server');
+  const discord = getDiscordClient();
+  if (!discord) throw new ForbiddenError('Discord is not enabled on this server');
   const id = z.string().uuid().parse(req.params.id);
   const login = pendingDesktopLogin(id);
-  const { url, state, codeVerifier } = createDiscordAuthURL();
+  const { url, state, codeVerifier } = createDiscordAuthURL(discord);
   bindDesktopApproval(id, state, codeVerifier);
   res.type('html').send(renderDesktopSignInPage({
     status: 'pending',

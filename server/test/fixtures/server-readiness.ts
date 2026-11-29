@@ -17,7 +17,9 @@ let blockStopDelivery = false;
 let blockStartDelivery = false;
 let startDeliveryRelease: (() => void) | undefined;
 mock.module('@/ws', () => ({ broadcast: (event: any) => { events.push(event); } }));
-mock.module('@/ws/agent-commands', () => ({ deliverAgentCommand: async (
+mock.module('@/ws/agent-commands', () => ({
+  registerCommandSocket() {}, unregisterCommandSocket() {}, setCommandCapabilities() {}, handleCommandAck() {},
+  deliverAgentCommand: async (
   _agent: number, _server: number, operation: string, payload: any,
 ) => {
   commands.push({ operation, payload });
@@ -177,7 +179,7 @@ if (process.env.GAMEDIG_SSRF_DENY_PRIVATE === 'true') {
   // An old failed START delivery cannot reset a newer launch after confirmed
   // termination, even when both pending generations have a null PID.
   blockStartDelivery = true;
-  await startServer(report({}), response);
+  const oldStart = assert.rejects(startServer(report({}), response), { statusCode: 503 });
   while (!startDeliveryRelease) await Bun.sleep(1);
   const oldStartId = db.select().from(serverReadiness).where(eq(serverReadiness.serverId, server.id)).get()!.attemptId;
   await updateRunStatus(report({ status: 'stopped' }));
@@ -186,7 +188,7 @@ if (process.env.GAMEDIG_SSRF_DENY_PRIVATE === 'true') {
   const newStartId = db.select().from(serverReadiness).where(eq(serverReadiness.serverId, server.id)).get()!.attemptId;
   assert.notEqual(oldStartId, newStartId);
   startDeliveryRelease();
-  await Bun.sleep(5);
+  await oldStart;
   assert.equal(row().status, 'starting');
   assert.equal(db.select().from(serverReadiness).where(eq(serverReadiness.serverId, server.id)).get()!.attemptId, newStartId);
   await updateRunStatus(report({ status: 'stopped' }));

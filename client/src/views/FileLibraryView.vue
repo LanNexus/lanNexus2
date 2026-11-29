@@ -1,40 +1,139 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import axios from 'axios';
-import { Download, FileArchive } from 'lucide-vue-next';
+import { Download, Eye, FileArchive, Folder, FolderOpen, FolderPlus, Layers, Link, Pencil, Trash2, Upload } from 'lucide-vue-next';
+import CopyDownloadLink from '../components/CopyDownloadLink.vue';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import Pagination from '../components/Pagination.vue';
-import { listLibraryFiles, uploadLibraryFile, type LibraryFile, type LibraryFileOS } from '../api/library-files';
+import {
+  libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions, listLibraryFiles,
+  type LibraryFileListItem, type LibraryFileOS,
+} from '../api/library-files';
 import { useAuthStore } from '../stores/auth';
+import { parseLibraryFolderId, useLibraryFoldersStore } from '../stores/library-folders';
 import { formatBytes, formatDate } from '../utils/format';
 
 const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
+const folderStore = useLibraryFoldersStore();
 const isAdmin = computed(() => auth.user?.role === 'admin');
-const osOptions = [
-  { value: 'windows', label: 'Windows' },
-  { value: 'linux', label: 'Linux' },
-  { value: 'macos', label: 'macOS' },
-  { value: 'any', label: 'Any OS' },
-];
-const osLabels: Record<LibraryFileOS, string> = { windows: 'Windows', linux: 'Linux', macos: 'macOS', any: 'Any OS' };
+const selectedFolderId = computed(() => parseLibraryFolderId(route.query.folder));
+const selectedFolder = computed(() => folderStore.tree.find(folder => folder.id === selectedFolderId.value));
+const showFolders = computed(() => isAdmin.value || folderStore.folders.length > 0 || folderStore.loadError);
+const createLocation = computed(() => selectedFolder.value
+  ? { name: 'file-create', query: { folder: String(selectedFolder.value.id) } }
+  : { name: 'file-create' });
+const folderForm = ref<'create' | 'subfolder' | 'rename' | null>(null);
+const folderEditor = ref<HTMLFormElement | null>(null);
+const folderName = ref('');
+const folderError = ref('');
+const folderActionError = ref('');
+const folderSaving = ref(false);
 const search = ref('');
 const osFilter = ref('');
+const gameFilter = ref('');
+const serverFilter = ref('');
+const hasFilters = computed(() => !!(search.value.trim() || osFilter.value || gameFilter.value || serverFilter.value));
+const filterTargets = ref<LibraryFileListItem['usage']>({ games: [], servers: [] });
+const gameOptions = computed(() => [
+  { value: '', label: 'All games' },
+  ...filterTargets.value.games.map(game => ({ value: game.id, label: game.name })),
+]);
+const serverOptions = computed(() => [
+  { value: '', label: 'All servers' },
+  ...filterTargets.value.servers.map(server => ({ value: String(server.id), label: `${server.name} (#${server.id})` })),
+]);
+const filterError = ref(false);
 const currentPage = ref(1);
-const files = ref<LibraryFile[]>([]);
+const pageSize = 20;
+const files = ref<LibraryFileListItem[]>([]);
+const foldersById = computed(() => new Map(folderStore.tree.map(folder => [folder.id, folder])));
 const totalPages = ref(0);
 const total = ref(0);
 const loading = ref(true);
 const loadError = ref('');
+const filterController = new AbortController();
 let listController: AbortController | undefined;
 let requestId = 0;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
 
-function errorMessage(error: unknown, fallback: string) {
-  return axios.isAxiosError<{ message?: string }>(error)
-    ? error.response?.data?.message || fallback
-    : fallback;
+function browseFolder(value?: number | null) {
+  return router.push({ name: 'file-library', query: value ? { folder: String(value) } : {} });
+}
+
+async function openFolderForm(mode: 'create' | 'subfolder' | 'rename') {
+  folderForm.value = mode;
+  folderName.value = mode === 'rename' ? selectedFolder.value?.name ?? '' : '';
+  folderError.value = '';
+  await nextTick();
+  folderEditor.value?.querySelector('input')?.focus();
+}
+
+function messageFor(error: unknown, fallback: string) {
+  return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || fallback : fallback;
+}
+
+async function saveFolder() {
+  const mode = folderForm.value;
+  const current = selectedFolder.value?.id;
+  if (folderSaving.value || !mode || (mode !== 'create' && !current)) return;
+  folderSaving.value = true;
+  folderError.value = '';
+  try {
+    const saved = await folderStore.saveFolder(folderName.value, {
+      id: mode === 'rename' ? current : undefined,
+      parentId: mode === 'subfolder' ? current : undefined,
+    });
+    folderForm.value = null;
+    if (mode !== 'rename') await browseFolder(saved);
+  } catch (error) {
+    folderError.value = messageFor(error, 'Could not save the folder.');
+  } finally {
+    folderSaving.value = false;
+  }
+}
+
+async function deleteFolder() {
+  const folder = selectedFolder.value;
+  if (folderSaving.value || !folder || !window.confirm(`Delete the folder "${folder.name}"? Its files will remain in the library.`)) return;
+  folderSaving.value = true;
+  folderActionError.value = '';
+  try {
+    await folderStore.removeFolder(folder.id);
+    await browseFolder(folder.parentId);
+  } catch (error) {
+    folderActionError.value = messageFor(error, 'Could not delete the folder.');
+  } finally {
+    folderSaving.value = false;
+  }
+}
+
+async function importFolders() {
+  if (folderSaving.value) return;
+  folderSaving.value = true;
+  folderActionError.value = '';
+  try {
+    await folderStore.importBrowserFolders();
+    if (!disposed) await loadFiles();
+  } catch (error) {
+    folderActionError.value = messageFor(error, 'Could not import folders from this browser.');
+  } finally {
+    folderSaving.value = false;
+  }
+}
+
+async function loadFilterOptions() {
+  filterError.value = false;
+  try {
+    const options = await listLibraryFileFilterOptions(filterController.signal);
+    if (!disposed) filterTargets.value = options;
+  } catch {
+    if (!disposed) filterError.value = true;
+  }
 }
 
 async function loadFiles() {
@@ -47,9 +146,12 @@ async function loadFiles() {
   loadError.value = '';
   try {
     const result = await listLibraryFiles({
-      page: currentPage.value, perPage: 20,
+      page: currentPage.value, perPage: pageSize,
       search: search.value.trim() || undefined,
       os: (osFilter.value || undefined) as LibraryFileOS | undefined,
+      gameId: gameFilter.value || undefined,
+      serverId: serverFilter.value ? Number(serverFilter.value) : undefined,
+      folderId: selectedFolderId.value,
     }, controller.signal);
     if (id !== requestId || disposed) return;
     files.value = result.items;
@@ -58,13 +160,14 @@ async function loadFiles() {
     currentPage.value = result.meta.page;
   } catch (error: unknown) {
     if (id !== requestId || disposed || axios.isCancel(error)) return;
-    loadError.value = errorMessage(error, 'Could not load the file library. Please try again.');
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    loadError.value = message || 'Could not load the file library. Please try again.';
   } finally {
     if (id === requestId && !disposed) loading.value = false;
   }
 }
 
-watch([search, osFilter], ([, os], [, oldOS]) => {
+watch([search, osFilter, gameFilter, serverFilter, selectedFolderId], ([, os, game, server, folder], [, oldOS, oldGame, oldServer, oldFolder]) => {
   // Invalidate immediately, including during the search debounce window.
   ++requestId;
   listController?.abort();
@@ -72,159 +175,204 @@ watch([search, osFilter], ([, os], [, oldOS]) => {
   currentPage.value = 1;
   loading.value = true;
   loadError.value = '';
-  searchTimer = setTimeout(() => void loadFiles(), os !== oldOS ? 0 : 300);
+  const selectionChanged = os !== oldOS || game !== oldGame || server !== oldServer || folder !== oldFolder;
+  searchTimer = setTimeout(() => void loadFiles(), selectionChanged ? 0 : 300);
 }, { flush: 'sync' });
+
+function clearFilters() {
+  search.value = '';
+  osFilter.value = '';
+  gameFilter.value = '';
+  serverFilter.value = '';
+}
 
 function changePage(page: number) {
   currentPage.value = page;
   void loadFiles();
 }
 
-const showUpload = ref(false);
-const draft = reactive({ name: '', description: '', os: '' });
-const file = ref<File | null>(null);
-const pickerKey = ref(0);
-const fieldErrors = reactive({ name: '', description: '', os: '', file: '' });
-const uploading = ref(false);
-const progress = ref<number | null>(null);
-const uploadError = ref('');
-const uploadNotice = ref('');
-let uploadController: AbortController | undefined;
+watch(selectedFolderId, () => {
+  folderForm.value = null;
+  folderActionError.value = '';
+});
 
-function selectFile(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
-  fieldErrors.file = '';
-}
-
-async function submitUpload() {
-  if (!isAdmin.value || uploading.value) return;
-  fieldErrors.name = !draft.name.trim() ? 'Enter a name.' : draft.name.trim().length > 255 ? 'Use 255 characters or fewer.' : '';
-  fieldErrors.description = !draft.description.trim() ? 'Enter a description.' : draft.description.trim().length > 10000 ? 'Use 10,000 characters or fewer.' : '';
-  fieldErrors.os = !osOptions.some(option => option.value === draft.os) ? 'Choose an operating system.' : '';
-  fieldErrors.file = !file.value ? 'Choose a ZIP file.' : !/\.zip$/i.test(file.value.name) ? 'Choose a file with a .zip extension.' : '';
-  if (Object.values(fieldErrors).some(Boolean) || !file.value) return;
-  uploading.value = true;
-  progress.value = null;
-  uploadError.value = '';
-  uploadNotice.value = '';
-  const controller = new AbortController();
-  uploadController = controller;
-  try {
-    await uploadLibraryFile({ file: file.value, name: draft.name, description: draft.description, os: draft.os as LibraryFileOS }, {
-      signal: controller.signal,
-      onUploadProgress(event) {
-        if (event.total) progress.value = Math.min(100, Math.floor(event.loaded / event.total * 100));
-      },
-    });
-    if (disposed) return;
-    uploadNotice.value = 'File uploaded. It is now available in the library.';
-    draft.name = '';
-    draft.description = '';
-    draft.os = '';
-    file.value = null;
-    pickerKey.value++;
-    showUpload.value = false;
-    currentPage.value = 1;
-    void loadFiles();
-  } catch (error: unknown) {
-    if (disposed) return;
-    uploadError.value = `${axios.isCancel(error) ? 'Upload canceled.' : errorMessage(error, 'Upload failed.')} The file may already have been saved if the response was lost. Check the library before uploading again.`;
-    void loadFiles();
-  } finally {
-    uploading.value = false;
-    uploadController = undefined;
-  }
-}
-
-onMounted(() => void loadFiles());
+onMounted(() => {
+  void loadFiles();
+  void loadFilterOptions();
+  void folderStore.load();
+});
 onUnmounted(() => {
   disposed = true;
-  ++requestId;
   if (searchTimer) clearTimeout(searchTimer);
   listController?.abort();
-  uploadController?.abort();
+  filterController.abort();
 });
 </script>
 
 <template>
   <PageLayout title="File Library" subtitle="Shared ZIP downloads for your LAN.">
     <template #actions>
-      <button v-if="isAdmin" class="btn btn-primary btn-sm" :aria-expanded="showUpload" aria-controls="library-upload" :disabled="uploading" @click="showUpload = !showUpload">
-        {{ showUpload ? 'Close upload' : 'Upload file' }}
-      </button>
+      <div v-if="isAdmin" class="flex flex-wrap gap-2">
+        <RouterLink :to="{ ...createLocation, name: 'file-import' }" class="btn btn-outline btn-sm">
+          <Link class="size-4" aria-hidden="true" /> Import from URL
+        </RouterLink>
+        <RouterLink :to="createLocation" class="btn btn-primary btn-sm">
+          <Upload class="size-4" aria-hidden="true" /> Upload file
+        </RouterLink>
+      </div>
     </template>
 
-    <div class="flex flex-col gap-6">
-      <div v-if="uploadNotice" role="status" class="alert alert-success text-sm">{{ uploadNotice }}</div>
-      <section v-if="isAdmin && showUpload" id="library-upload" class="bg-base-100 rounded-xl p-4 md:p-6" aria-labelledby="upload-heading">
-        <h2 id="upload-heading" class="text-lg font-semibold mb-4">Upload a ZIP file</h2>
-        <form class="flex flex-col gap-4" @submit.prevent="submitUpload">
-          <fieldset :disabled="uploading" class="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-            <FormField v-model="draft.name" id="file-name" name="name" label="Name" required :error="fieldErrors.name" />
-            <FormField v-model="draft.os" id="file-os" name="os" label="Operating system" variant="select" :options="[{ value: '', label: 'Choose an OS' }, ...osOptions]" required :error="fieldErrors.os" />
-            <FormField v-model="draft.description" id="file-description" name="description" label="Description" variant="textarea" :rows="3" required :error="fieldErrors.description" class="md:col-span-2" />
-            <div class="form-control md:col-span-2">
-              <label for="library-zip" class="label-text mb-1">ZIP file</label>
-              <input id="library-zip" :key="pickerKey" name="file" type="file" accept=".zip,application/zip,application/x-zip-compressed" required class="file-input file-input-bordered w-full" :aria-invalid="fieldErrors.file ? true : undefined" :aria-describedby="fieldErrors.file ? 'zip-help zip-error' : 'zip-help'" @change="selectFile" />
-              <span v-if="fieldErrors.file" id="zip-error" class="text-error text-sm mt-1">{{ fieldErrors.file }}</span>
-              <p id="zip-help" class="text-sm opacity-70 mt-2">Downloads are public, not secret storage. No application size cap; storage, transfer deadlines, and proxy limits still apply. Leaving this page cancels the request; the file may already have been saved.</p>
-            </div>
-          </fieldset>
-          <div v-if="uploadError" role="alert" class="alert alert-error text-sm">{{ uploadError }}</div>
-          <div v-if="uploading" role="status" class="flex flex-col gap-2">
-            <p class="text-sm">{{ progress === 100 ? 'Finishing upload — waiting for server confirmation…' : progress === null ? 'Uploading…' : `Uploading… ${progress}%` }}</p>
-            <progress class="progress progress-primary w-full" :value="progress === null ? undefined : progress" max="100" aria-label="Upload progress"></progress>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <button type="submit" class="btn btn-primary btn-sm" :disabled="uploading">Upload file</button>
-            <button v-if="uploading" type="button" class="btn btn-ghost btn-sm" @click="uploadController?.abort()">Cancel upload</button>
+    <div class="grid items-start gap-5" :class="{ 'lg:grid-cols-[14rem_minmax(0,1fr)]': showFolders }">
+      <aside v-if="showFolders" class="min-w-0 rounded-xl border border-base-300 bg-base-100 p-3">
+        <div class="mb-2 flex min-h-8 items-center justify-between gap-2 px-2">
+          <h2 class="text-sm font-semibold">Folders</h2>
+          <button v-if="isAdmin" type="button" class="btn btn-ghost btn-sm btn-square" title="New folder" aria-label="New folder" :aria-expanded="folderForm === 'create'" :disabled="folderSaving" @click="openFolderForm('create')">
+            <FolderPlus class="size-4" aria-hidden="true" />
+          </button>
+        </div>
+        <nav aria-label="File Library folders" class="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+          <button type="button" :aria-current="!selectedFolder ? 'true' : undefined"
+            class="flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm"
+            :class="selectedFolder ? 'hover:bg-base-200' : 'bg-primary/10 font-semibold text-primary'"
+            @click="browseFolder()">
+            <Layers class="size-4 shrink-0" aria-hidden="true" /> All files
+          </button>
+          <button v-for="folder in folderStore.tree" :key="folder.id" type="button"
+            :aria-current="selectedFolder?.id === folder.id ? 'true' : undefined" :title="folder.path"
+            class="flex max-w-48 shrink-0 items-center gap-2 rounded-lg py-2 pr-3 text-left text-sm lg:max-w-full"
+            :class="selectedFolder?.id === folder.id ? 'bg-primary/10 font-semibold text-primary' : 'hover:bg-base-200'"
+            :style="{ paddingInlineStart: `${12 + Math.min(folder.depth, 5) * 10}px` }"
+            @click="browseFolder(folder.id)">
+            <FolderOpen v-if="selectedFolder?.id === folder.id" class="size-4 shrink-0" aria-hidden="true" />
+            <Folder v-else class="size-4 shrink-0 opacity-60" aria-hidden="true" />
+            <span class="truncate">{{ folder.name }}</span>
+          </button>
+        </nav>
+        <form v-if="folderForm" ref="folderEditor" class="mt-3 grid grid-cols-1 gap-2 border-t border-base-300 p-2" @submit.prevent="saveFolder">
+          <FormField
+            v-model="folderName"
+            id="library-folder-name"
+            :label="folderForm === 'subfolder' ? 'Subfolder name' : 'Folder name'"
+            required
+            :error="folderError"
+            class="min-w-0 [&>input]:w-full [&>input]:min-w-0"
+          />
+          <div class="flex flex-wrap gap-1">
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="folderSaving">{{ folderForm === 'rename' ? 'Save name' : 'Create' }}</button>
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="folderSaving" @click="folderForm = null">Cancel</button>
           </div>
         </form>
-      </section>
+        <p v-if="folderActionError" role="alert" class="px-2 pt-3 text-xs text-error">{{ folderActionError }}</p>
+        <div v-if="folderStore.loadError" class="px-2 pt-3">
+          <p role="alert" class="text-xs text-error">Could not load folders.</p>
+          <button type="button" class="btn btn-ghost btn-xs mt-1" @click="folderStore.load()">Retry</button>
+        </div>
+        <button v-if="isAdmin && folderStore.hasBrowserFolders" type="button" class="btn btn-ghost btn-sm mt-2 w-full" :disabled="folderSaving" @click="importFolders">
+          Import browser folders
+        </button>
+      </aside>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <FormField v-model="search" id="library-search" name="search" label="Search files" type="search" placeholder="Search the library…" class="md:col-span-2" />
-        <FormField v-model="osFilter" id="library-os-filter" name="os-filter" label="Operating system" variant="select" :options="[{ value: '', label: 'All operating systems' }, ...osOptions]" />
-      </div>
-
-      <section :aria-busy="loading" aria-label="Library files" class="min-w-0">
-        <div v-if="loading" role="status" class="flex items-center justify-center gap-3 py-12">
-          <span class="loading loading-spinner loading-md" aria-hidden="true"></span>
-          <span class="text-sm">Loading files…</span>
-        </div>
-        <div v-else-if="loadError" role="alert" class="alert alert-error">
-          <span>{{ loadError }}</span>
-          <button class="btn btn-sm" @click="loadFiles">Try again</button>
-        </div>
-        <div v-else-if="!files.length" class="text-center py-12">
-          <FileArchive class="w-10 h-10 mx-auto mb-3 opacity-50" aria-hidden="true" />
-          <h2 class="font-semibold">{{ search.trim() || osFilter ? 'No matching files' : 'No files yet' }}</h2>
-          <p class="text-sm opacity-70 mt-1">{{ search.trim() || osFilter ? 'Try another search or operating system.' : 'Shared downloads will appear here when an administrator uploads them.' }}</p>
-          <button v-if="search || osFilter" class="btn btn-ghost btn-sm mt-3" @click="search = ''; osFilter = ''">Clear filters</button>
-        </div>
-        <template v-else>
-          <p class="text-sm opacity-70 mb-3" role="status">{{ total }} {{ total === 1 ? 'file' : 'files' }}</p>
-          <!-- A single list keeps descriptions readable without nesting cards. -->
-          <ul class="bg-base-100 rounded-xl divide-y divide-base-300">
-            <li v-for="entry in files" :key="entry.id" class="flex flex-col md:flex-row md:items-start gap-4 p-4 md:p-6">
-              <div class="flex-1 min-w-0">
-                <h2 class="font-semibold break-words">{{ entry.name }}</h2>
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-sm">
-                  <span class="badge badge-ghost">{{ osLabels[entry.os] }}</span>
-                  <span class="opacity-70">{{ formatBytes(entry.size) }} · ZIP</span>
-                  <time :datetime="entry.createdAt" class="opacity-70">{{ formatDate(entry.createdAt) }}</time>
-                </div>
-                <p class="text-sm whitespace-pre-wrap break-words mt-3">{{ entry.description }}</p>
-              </div>
-              <a :href="entry.downloadUrl" class="btn btn-outline btn-sm self-start" :aria-label="`Download ${entry.name}`">
-                <Download class="w-4 h-4" aria-hidden="true" />Download
-              </a>
-            </li>
-          </ul>
-          <div class="overflow-x-auto">
-            <Pagination v-if="totalPages > 1" :total-pages="totalPages" :current-page="currentPage" @page-change="changePage" />
+      <section aria-label="Library files" class="min-w-0 rounded-xl border border-base-300 bg-base-100">
+        <header class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300 px-4 py-3 sm:px-5">
+          <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 class="min-w-0 break-words text-lg font-semibold">{{ selectedFolder?.path ?? (selectedFolderId ? 'Folder' : 'All files') }}</h2>
+            <span v-if="!loading && !loadError" class="text-xs tabular-nums opacity-60" role="status">{{ total }} {{ total === 1 ? 'file' : 'files' }}</span>
           </div>
-        </template>
+          <div v-if="isAdmin && selectedFolder" class="flex gap-1">
+            <button type="button" class="btn btn-ghost btn-sm btn-square" title="New subfolder" aria-label="New subfolder" :aria-expanded="folderForm === 'subfolder'" :disabled="folderSaving" @click="openFolderForm('subfolder')">
+              <FolderPlus class="size-4" aria-hidden="true" />
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm btn-square" title="Rename folder" aria-label="Rename folder" :aria-expanded="folderForm === 'rename'" :disabled="folderSaving" @click="openFolderForm('rename')">
+              <Pencil class="size-4" aria-hidden="true" />
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm btn-square hover:text-error" title="Delete folder" aria-label="Delete folder" :disabled="folderSaving" @click="deleteFolder">
+              <Trash2 class="size-4" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <div class="grid grid-cols-2 gap-3 border-b border-base-300 bg-base-200/40 px-4 py-3 sm:px-5 xl:grid-cols-4">
+          <FormField v-model="search" id="library-search" name="search" label="Search files" type="search" placeholder="Search the library…" class="col-span-2 min-w-0 sm:col-span-1" />
+          <FormField v-model="osFilter" id="library-os-filter" name="os-filter" label="Operating system" variant="select" :options="[{ value: '', label: 'All OS' }, ...libraryFileOSOptions]" class="min-w-0" />
+          <FormField v-model="gameFilter" id="library-game-filter" name="game-filter" label="Game" variant="select" :options="gameOptions" class="min-w-0" />
+          <FormField v-model="serverFilter" id="library-server-filter" name="server-filter" label="Server" variant="select" :options="serverOptions" class="min-w-0" />
+        </div>
+        <div v-if="filterError" role="alert" class="alert alert-error rounded-none">
+          <span>Could not load game and server filters.</span>
+          <button class="btn btn-sm" @click="loadFilterOptions">Try again</button>
+        </div>
+
+        <div :aria-busy="loading">
+          <div v-if="loading" role="status" class="flex items-center justify-center gap-3 py-12">
+            <span class="loading loading-spinner loading-md" aria-hidden="true"></span>
+            <span class="text-sm">Loading files…</span>
+          </div>
+          <div v-else-if="loadError" role="alert" class="alert alert-error">
+            <span>{{ loadError }}</span>
+            <button class="btn btn-sm" @click="loadFiles">Try again</button>
+          </div>
+          <div v-else-if="!files.length" class="px-4 py-12 text-center">
+            <FileArchive class="mx-auto mb-3 size-10 opacity-50" aria-hidden="true" />
+            <h3 class="font-semibold">{{ hasFilters ? 'No matching files' : selectedFolder ? 'No files in this folder' : selectedFolderId ? 'Folder not available' : 'No files yet' }}</h3>
+            <p v-if="hasFilters" class="mt-1 text-sm opacity-70">Try changing your filters.</p>
+            <p v-else-if="selectedFolder && isAdmin" class="mt-1 text-sm opacity-70">Upload here or move a file from its Edit page.</p>
+            <button v-else-if="selectedFolderId && !selectedFolder" type="button" class="btn btn-ghost btn-sm mt-3" @click="browseFolder()">All files</button>
+            <button v-if="hasFilters" class="btn btn-ghost btn-sm mt-3" @click="clearFilters">Clear filters</button>
+          </div>
+          <template v-else>
+            <ul class="divide-y divide-base-300">
+              <li v-for="entry in files" :key="entry.id" class="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 sm:px-5 xl:flex-nowrap">
+                <span class="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg bg-base-200 text-base-content/60" aria-hidden="true">
+                  <FileArchive class="size-4" />
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <h3 class="min-w-0 break-words font-semibold">{{ entry.name }}</h3>
+                    <span v-if="entry.notForDistribution" class="badge badge-warning badge-outline badge-sm">Not for distribution</span>
+                  </div>
+                  <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-70">
+                    <span>{{ libraryFileOSLabels[entry.os] }}</span>
+                    <span>{{ formatBytes(entry.size) }} · ZIP</span>
+                    <time :datetime="entry.createdAt">{{ formatDate(entry.createdAt) }}</time>
+                    <span v-if="!selectedFolderId && entry.folderId && foldersById.has(entry.folderId)" class="inline-flex min-w-0 items-center gap-1">
+                      <Folder class="size-3 shrink-0" aria-hidden="true" /> <span class="break-all">{{ foldersById.get(entry.folderId)?.path }}</span>
+                    </span>
+                  </div>
+                  <p class="mt-2 whitespace-pre-wrap break-words text-sm">{{ entry.description }}</p>
+                  <div v-if="entry.usage?.games.length || entry.usage?.servers.length" class="mt-2 flex flex-wrap items-center gap-2">
+                    <span class="text-xs opacity-60">Used by</span>
+                    <RouterLink
+                      v-for="game in entry.usage.games"
+                      :key="game.id"
+                      :to="{ name: 'game-detail', params: { id: game.id } }"
+                      class="badge badge-outline badge-primary h-auto max-w-full whitespace-normal break-all py-0.5 hover:underline"
+                    >Game: {{ game.name }}</RouterLink>
+                    <RouterLink
+                      v-for="server in entry.usage.servers"
+                      :key="server.id"
+                      :to="{ name: 'server-detail', params: { id: server.id } }"
+                      class="badge badge-outline badge-secondary h-auto max-w-full whitespace-normal break-all py-0.5 hover:underline"
+                    >Server: {{ server.name }}</RouterLink>
+                  </div>
+                </div>
+                <div class="flex flex-wrap basis-full justify-end gap-1 xl:shrink-0 xl:basis-auto">
+                  <RouterLink :to="{ ...createLocation, name: 'file-view', params: { id: entry.id } }" class="btn btn-ghost btn-sm" :aria-label="`View ${entry.name}`">
+                    <Eye class="size-4" aria-hidden="true" /> View
+                  </RouterLink>
+                  <RouterLink v-if="isAdmin" :to="{ ...createLocation, name: 'file-edit', params: { id: entry.id } }" class="btn btn-ghost btn-sm btn-square" :title="`Edit ${entry.name}`" :aria-label="`Edit ${entry.name}`">
+                    <Pencil class="size-4" aria-hidden="true" />
+                  </RouterLink>
+                  <CopyDownloadLink :download-url="entry.downloadUrl" :name="entry.name" />
+                  <a :href="entry.downloadUrl" class="btn btn-ghost btn-sm" :aria-label="`Download ${entry.name}`">
+                    <Download class="size-4" aria-hidden="true" /> Download
+                  </a>
+                </div>
+              </li>
+            </ul>
+            <div v-if="totalPages > 1" class="overflow-x-auto border-t border-base-300 px-4 py-3">
+              <Pagination :total-pages="totalPages" :current-page="currentPage" @page-change="changePage" />
+            </div>
+          </template>
+        </div>
       </section>
     </div>
   </PageLayout>

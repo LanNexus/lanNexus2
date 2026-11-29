@@ -1,10 +1,27 @@
-import type { ServerConfigField, ServerConfigValueType } from '../api/servers';
+import type { ServerConfigField, ServerConfigOption, ServerConfigScalarType, ServerConfigValueType } from '../api/servers';
 
-export const configTypeOptions = [
+export const dropdownValueTypes = [
   { value: 'text', label: 'Text' },
   { value: 'number', label: 'Number' },
   { value: 'boolean', label: 'Boolean' },
+];
+
+export const configTypeOptions = [
+  ...dropdownValueTypes,
   { value: 'json', label: 'JSON (advanced)' },
+  { value: 'dropdown', label: 'Dropdown' },
+];
+
+export interface DropdownOptionDraft {
+  name: string;
+  type: ServerConfigScalarType;
+  raw: string;
+}
+
+export const booleanOptions = [
+  { value: '', label: 'Choose True or False' },
+  { value: 'true', label: 'True' },
+  { value: 'false', label: 'False' },
 ];
 
 export function inferConfigFields(config: Record<string, unknown> | null): ServerConfigField[] {
@@ -19,7 +36,7 @@ export function resolveConfigFields(fields: ServerConfigField[] | null | undefin
   return fields ?? inferConfigFields(config);
 }
 
-export function validateConfigFields(fields: ServerConfigField[]): Record<number, string> {
+export function validateConfigFields(fields: Pick<ServerConfigField, 'key'>[]): Record<number, string> {
   const errors: Record<number, string> = {};
   const keys = new Set<string>();
   fields.forEach((field, index) => {
@@ -36,7 +53,11 @@ export function formatConfigValue(type: ServerConfigValueType, value: unknown): 
   return JSON.stringify(value, null, 2) ?? '';
 }
 
-export function parseConfigValue(type: ServerConfigValueType, raw: string): { value?: unknown; error?: string } {
+export function parseConfigValue(type: ServerConfigValueType, raw: string, options?: ServerConfigOption[]): { value?: unknown; error?: string } {
+  if (type === 'dropdown') {
+    const option = options?.find(({ value }) => formatConfigValue('dropdown', value) === raw);
+    return option ? { value: option.value } : { error: 'Choose one of the listed options.' };
+  }
   if (type === 'text') return raw.trim() ? { value: raw } : { error: 'Enter a value.' };
   if (type === 'boolean') {
     return raw === 'true' || raw === 'false' ? { value: raw === 'true' } : { error: 'Choose True or False.' };
@@ -63,6 +84,24 @@ export function parseConfigValue(type: ServerConfigValueType, raw: string): { va
   } catch {
     return { error: 'Enter valid JSON, such as an object, array, or null.' };
   }
+}
+
+export function parseDropdownOptions(drafts: DropdownOptionDraft[]): { options: ServerConfigOption[]; error?: string } {
+  if (!drafts.length || drafts.length > 100) return { options: [], error: 'Add between 1 and 100 options.' };
+  const options: ServerConfigOption[] = [];
+  for (const [index, draft] of drafts.entries()) {
+    const name = draft.name.trim();
+    if (!name || name.length > 255) return { options: [], error: `Enter a name for option ${index + 1} (up to 255 characters).` };
+    const { value, error } = parseConfigValue(draft.type, draft.raw);
+    if (error || (typeof value === 'string' && value.length > 4096)) {
+      return { options: [], error: `Option ${index + 1}: ${error ?? 'Values must be at most 4,096 characters.'}` };
+    }
+    if (options.some((option) => option.name === name || option.value === value)) {
+      return { options: [], error: 'Option names and values must be unique.' };
+    }
+    options.push({ name, value: value as ServerConfigOption['value'] });
+  }
+  return { options };
 }
 
 // Stable content comparison ignores object key ordering and unrelated status updates.

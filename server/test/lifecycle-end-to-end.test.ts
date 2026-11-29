@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
-test('real controller and agent install, auto-start once, stop, and uninstall', async () => {
+test('real controller and agent support moderator config and sequenced lifecycle controls', async () => {
   const root = mkdtempSync('/tmp/opencode/lifecycle-end-to-end-');
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, 'fixtures', 'lifecycle-end-to-end.ts')], {
     cwd: path.join(import.meta.dir, '..'),

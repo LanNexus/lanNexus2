@@ -47,6 +47,16 @@ export async function confinedPath(root: string, ...parts: string[]): Promise<st
 }
 
 export async function downloadUpload(controller: string, source: string, destination: string, checksum?: string): Promise<void> {
+  await downloadControllerFile(controller, source, destination, 'upload', checksum);
+}
+
+export async function downloadLibraryZip(controller: string, source: string, destination: string): Promise<void> {
+  await downloadControllerFile(controller, source, destination, 'library');
+}
+
+async function downloadControllerFile(
+  controller: string, source: string, destination: string, kind: 'upload' | 'library', checksum?: string,
+): Promise<void> {
   const url = new URL(source, controller);
   const controllerOrigin = new URL(controller).origin;
   const reasons: string[] = [];
@@ -55,8 +65,11 @@ export async function downloadUpload(controller: string, source: string, destina
   }
   if (url.username || url.password) reasons.push('URL credentials are not allowed');
   if (url.search || url.hash) reasons.push('URL query strings and fragments are not allowed');
-  if (!/^\/uploads\/(?:games|servers)\//.test(url.pathname)) {
+  if (kind === 'upload' && !/^\/uploads\/(?:games|servers)\//.test(url.pathname)) {
     reasons.push('path must start with /uploads/games/ or /uploads/servers/');
+  }
+  if (kind === 'library' && !/^\/(?:[^/]+\/)*library-files\/[1-9]\d*\/download$/.test(url.pathname)) {
+    reasons.push('path must be a library file download endpoint');
   }
   if (/%|\\/.test(url.pathname)) reasons.push('encoded paths and backslashes are not allowed');
   if (reasons.length > 0) {
@@ -315,12 +328,18 @@ export async function extractZip(root: string, source: string, destination: stri
       entry.start = start;
     }
     const signal = AbortSignal.timeout(60 * 60 * 1000);
+    // Stream bounded ranges from the shared handle without adding a close listener for every entry.
+    const readEntry = async function* (entry: Entry) {
+      for (let offset = 0; offset < entry.size; offset += 64 * 1024) {
+        signal.throwIfAborted();
+        yield await read(entry.start + offset, Math.min(64 * 1024, entry.size - offset));
+      }
+    };
     const consume = async (entry: Entry, output?: Writable, collect = false): Promise<Buffer> => {
       const chunks: Buffer[] = [];
       let expanded = 0, collected = 0;
       try {
-        const input = entry.size === 0 ? Readable.from([]) :
-          file.createReadStream({ start: entry.start, end: entry.start + entry.size - 1, autoClose: false, highWaterMark: 64 * 1024 });
+        const input = Readable.from(readEntry(entry), { objectMode: false });
         const validate = async function* (data: AsyncIterable<Buffer>) {
           for await (const chunk of data) {
             expanded += chunk.length;

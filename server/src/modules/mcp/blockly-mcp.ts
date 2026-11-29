@@ -9,6 +9,7 @@ import { db } from '@/db/client';
 import { games, servers, serverConfigs } from '@/db/schema';
 import { GameResource } from '@/modules/games/games.resource';
 import { ServerResource } from '@/modules/servers/servers.resource';
+import { getServerLibraryFiles } from '@/modules/library-files/library-file-links.controller';
 import { broadcast } from '@/ws';
 import { generateHeadlessCode, getHeadlessBlockCatalog } from './blockly-compiler';
 
@@ -17,7 +18,7 @@ const operationSchema = z.enum(['install', 'uninstall', 'play', 'stop', 'query']
 type Kind = z.infer<typeof kindSchema>;
 type Operation = z.infer<typeof operationSchema>;
 type ScriptRow = typeof games.$inferSelect | typeof servers.$inferSelect;
-type WorkspaceContext = { serverConfigs?: { name: string; url: string }[]; serverConfigFields?: { key: string }[] };
+type WorkspaceContext = NonNullable<Parameters<typeof generateHeadlessCode>[1]>;
 
 function parseId(kind: Kind, id: string): string | number {
   if (kind === 'game') return id;
@@ -36,7 +37,8 @@ function readTarget(kind: Kind, id: string): { row: ScriptRow; context: Workspac
   if (!row) throw new Error('Server not found');
   const configs = db.select({ name: serverConfigs.name, url: serverConfigs.url })
     .from(serverConfigs).where(eq(serverConfigs.serverId, row.id)).all();
-  return { row, context: { serverConfigs: configs, serverConfigFields: row.serverConfigFields ?? [] } };
+  const serverLibraryFiles = getServerLibraryFiles(row.id).map(({ id, name, originalFilename }) => ({ id, name, originalFilename }));
+  return { row, context: { serverConfigs: configs, serverConfigFields: row.serverConfigFields ?? [], serverLibraryFiles } };
 }
 
 function scriptState(target: { row: ScriptRow; context: WorkspaceContext }, operation: Operation) {

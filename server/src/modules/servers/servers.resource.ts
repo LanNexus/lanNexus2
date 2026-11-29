@@ -1,5 +1,14 @@
 import { Resource } from '../../shared/resources/resource';
 import type { Server, ServerConfig } from '../../db/schema';
+import { ROLES } from '@/shared/permissions';
+
+export function hideServerScripts<T extends object>(server: T) {
+  return {
+    ...server,
+    install: null, uninstall: null, play: null, stop: null, query: null,
+    installBlockly: null, uninstallBlockly: null, playBlockly: null, stopBlockly: null, queryBlockly: null,
+  };
+}
 
 /** A server row optionally joined with its game/agent names for list views. */
 export type ServerWithRelations = Server & {
@@ -10,10 +19,16 @@ export type ServerWithRelations = Server & {
 };
 
 export class ServerResource extends Resource<ServerWithRelations> {
+  static forViewer(server: ServerWithRelations, role: string | undefined) {
+    const resource = ServerResource.make(server);
+    return role === ROLES.ADMIN ? resource : hideServerScripts(resource);
+  }
+
   toArray() {
     return {
       id: this.data.id,
       name: this.data.name,
+      description: this.data.description,
       nameAuto: this.data.nameAuto,
       gameId: this.data.gameId,
       agentId: this.data.agentId,

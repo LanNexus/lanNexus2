@@ -64,10 +64,10 @@ export function createApp() {
     next();
   });
 
-  // Only admin config writes may use the larger JSON parser. The existing
+  // Only moderator and admin config writes may use the larger JSON parser. The existing
   // server route still performs validation and handles the actual update.
   app.put(`${env.API_PREFIX}/servers/:id/configs/:configId/content`,
-    authenticate, authorize(role(ROLES.ADMIN)), createConfigContentParser());
+    authenticate, authorize(role(ROLES.MODERATOR)), createConfigContentParser());
 
   // Body parsing
   app.use(express.json({ limit: '1mb' }));

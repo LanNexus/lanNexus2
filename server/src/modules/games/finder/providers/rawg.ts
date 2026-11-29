@@ -11,6 +11,7 @@
 import { env } from '../../../../config';
 import { InternalError, BadRequestError, BadGatewayError } from '../../../../shared/errors';
 import type { FinderGame, FinderGameDetails } from '../types';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
 
 const BASE_URL = 'https://api.rawg.io/api';
 
@@ -38,12 +39,13 @@ interface RawgSearchResponse {
 interface RawgDetailResponse extends RawgGame {}
 
 async function request<T>(path: string, params: Record<string, string> = {}): Promise<T> {
-  if (!env.RAWG_API_KEY) {
+  const { rawgApiKey } = getIntegrationSettings();
+  if (!rawgApiKey) {
     throw new InternalError('RAWG API key is not configured');
   }
 
   const url = new URL(`${BASE_URL}${path}`);
-  url.searchParams.set('key', env.RAWG_API_KEY);
+  url.searchParams.set('key', rawgApiKey);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
@@ -90,7 +92,7 @@ function mapGame(game: RawgGame, provider = 'rawg'): FinderGame {
 export const rawgProvider = {
   name: 'rawg',
   get configured() {
-    return !!env.RAWG_API_KEY;
+    return Boolean(getIntegrationSettings().rawgApiKey);
   },
 
   async search(query: string): Promise<FinderGame[]> {

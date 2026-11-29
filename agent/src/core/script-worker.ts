@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createFileRuntime, downloadUpload, extractZip, resolveScriptPath } from './script-runtime';
+import { createFileRuntime, downloadLibraryZip, downloadUpload, extractZip, resolveScriptPath } from './script-runtime';
 import { hasMeaningfulBlockly, type ExecutionCommand } from './lifecycle-commands';
 import { createConfigValueGetter } from './script-config';
 import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { terminateWindowsProcessTree } from './platform';
 
 interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string; userProfile?: string }
@@ -82,6 +83,14 @@ try {
   const path = async (...parts: string[]) => (await resolveScriptPath(root, input.userProfile, ...parts)).target;
   const runtime = {
     ...createFileRuntime(root, controller, input.userProfile),
+    downloadLibraryFile: async (id: string, directory = '') => {
+      const file = command.input.library_files?.find(file => String(file.id) === id);
+      if (!file) throw new Error(`Library file ${id} is not attached to this server; check the Download File block`);
+      if (!/^[^/\\\x00-\x1f]+\.zip$/i.test(file.originalFilename)) {
+        throw new Error('Invalid library ZIP filename');
+      }
+      await downloadLibraryZip(controller, file.downloadUrl, await path(directory, file.originalFilename));
+    },
     getConfigValue: createConfigValueGetter(fields.server_config),
     run: async (exe: string, params: string | Record<string, string> = {}, options?: { consoleWindow?: boolean }) => {
       const args = typeof params === 'string' ? splitArgs(params) : Object.entries(params).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)]);
@@ -99,7 +108,14 @@ try {
         await launch(join(process.env.SystemRoot!, 'System32', 'cmd.exe'),
           ['/d', '/v:on', '/s', '/c', `"${shellCommand}"`], root, command.operation === 'start', true, options?.consoleWindow, env);
       } else {
-        await launch(executablePath, args, root, command.operation === 'start', false, options?.consoleWindow);
+        try {
+          await launch(executablePath, args, root, command.operation === 'start', false, options?.consoleWindow);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOEXEC') {
+            throw new Error(`Cannot run "${exe}": invalid executable format. Shell scripts need a shebang naming an installed interpreter.`, { cause: error });
+          }
+          throw error;
+        }
       }
     },
     runCommand: async (text: string, cwd = '', options?: { detached?: boolean; newWindow?: boolean; consoleWindow?: boolean }) => {
@@ -118,18 +134,23 @@ try {
   };
   const key = command.operation === 'start' ? 'play_script' : `${command.operation}_script`;
   const script = fields[key];
+  const hasScript = typeof script === 'string' && Boolean(script.trim());
   const blocklyKey = command.operation === 'start' ? 'play_blockly' : `${command.operation}_blockly`;
   const workspace = (fields as Record<string, unknown>)[blocklyKey];
-  if ((typeof script !== 'string' || !script.trim()) && hasMeaningfulBlockly(workspace)) {
+  if (!hasScript && hasMeaningfulBlockly(workspace)) {
     throw new Error('Saved Blockly workspace has no generated JavaScript; save the script again');
   }
   if (command.operation === 'install') {
-    if (typeof fields.archive !== 'string') throw new Error('Install requires an archive');
-    if (typeof fields.archive_checksum !== 'string' || !/^[a-f\d]{64}$/i.test(fields.archive_checksum)) throw new Error('Install requires SHA-256 archive checksum');
-    await downloadUpload(controller, fields.archive, runtime.packageFile, fields.archive_checksum);
-    if (typeof script !== 'string' || !script.trim()) await extractZip(root, runtime.packageFile, root);
+    if (typeof fields.archive === 'string') {
+      if (typeof fields.archive_checksum !== 'string' || !/^[a-f\d]{64}$/i.test(fields.archive_checksum)) throw new Error('Install requires SHA-256 archive checksum');
+      await downloadUpload(controller, fields.archive, runtime.packageFile, fields.archive_checksum);
+      if (!hasScript) await extractZip(root, runtime.packageFile, root);
+    } else {
+      if (!hasScript) throw new Error('Install requires an archive or an Install script');
+      await rm(await path(runtime.packageFile), { force: true });
+    }
   }
-  if (typeof script === 'string' && script.trim()) {
+  if (hasScript) {
     // Administrator code runs ONLY here, never in the credential-bearing parent.
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     await new AsyncFunction(...Object.keys(runtime), script)(...Object.values(runtime));

@@ -7,11 +7,15 @@ import { listUsersSchema, createUserSchema, updateUserSchema } from './admin.val
 import { listUsers, getUser, createUser, updateUser, deleteUser } from './admin.controller';
 import { brandingSchema, getBranding, saveBranding, saveBrandingLogo, removeBrandingLogo, uploadBrandingLogo } from '@/modules/admin/branding';
 import { handleMulterError } from '@/middleware/upload';
+import { getIntegrations, saveIntegrations } from '@/modules/integrations/integrations.controller';
+import { updateIntegrationsSchema } from '@/modules/integrations/integrations.validation';
 
 export const adminRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
 
+adminRouter.get('/integrations', authenticate, adminOnly, getIntegrations);
+adminRouter.patch('/integrations', authenticate, adminOnly, validate(updateIntegrationsSchema), saveIntegrations);
 adminRouter.get('/branding', authenticate, adminOnly, async () => getBranding());
 adminRouter.patch('/branding', authenticate, adminOnly, validate(brandingSchema), saveBranding);
 adminRouter.post('/branding/logo', authenticate, adminOnly, uploadBrandingLogo, handleMulterError, saveBrandingLogo);

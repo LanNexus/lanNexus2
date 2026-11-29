@@ -32,14 +32,22 @@ export function zipPlanBytes(plan: ZipPlan): number {
 }
 
 /** ZIP64 is forced even for small exports so the format never changes at 4 GiB. */
-export async function writeZip(plan: ZipPlan, output: Writable, maxBytes = Infinity, signal?: AbortSignal): Promise<void> {
+export async function writeZip(
+  plan: ZipPlan,
+  output: Writable,
+  maxBytes = Infinity,
+  signal?: AbortSignal,
+  onProgress?: (writtenBytes: number, totalBytes: number) => void,
+): Promise<void> {
   const zip = new yazl.ZipFile();
   const outputStream = zip.outputStream as Readable;
   const inputs = new Set<ReadStream>();
   let stopped = false;
   let bytes = 0;
+  let totalBytes: number | undefined;
   const cap = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     bytes += chunk.length;
+    if (totalBytes !== undefined && bytes < totalBytes && bytes <= maxBytes) onProgress?.(bytes, totalBytes);
     callback(bytes > maxBytes ? new BadRequestError('Export exceeds the transfer size limit') : null, chunk);
   } });
   zip.on('error', (error) => outputStream.destroy(error));
@@ -70,8 +78,15 @@ export async function writeZip(plan: ZipPlan, output: Writable, maxBytes = Infin
         });
       }
     }
-    zip.end({ forceZip64Format: true, comment: '' });
+    // Every entry is stored uncompressed with a known size. Yazl can calculate
+    // the final ZIP64 length before streaming the entries.
+    zip.end({ forceZip64Format: true, comment: '' }, onProgress && ((size?: number) => {
+      if (size === undefined || size <= 0) return;
+      totalBytes = size;
+      onProgress(0, totalBytes);
+    }));
     await writing;
+    if (totalBytes !== undefined) onProgress?.(bytes, bytes);
   } catch (error) {
     outputStream.destroy(error instanceof Error ? error : new Error('ZIP export failed'));
     await writing.catch(() => {});

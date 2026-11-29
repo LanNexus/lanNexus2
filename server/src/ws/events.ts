@@ -50,6 +50,7 @@ export interface SerializedGame {
 export interface SerializedServer {
   id: number;
   name: string;
+  description: string | null;
   nameAuto: boolean;
   gameId: string;
   agentId: number | null;
@@ -166,6 +167,7 @@ export interface SerializedEvent {
 
 export type WSEvent =
   | { type: 'repo:upload:updated'; payload: { instanceId: string; job: RepoUploadJob } }
+  | { type: 'repo:server-upload:updated'; payload: { instanceId: string; job: RepoUploadJob } }
   | { type: 'repo:import:updated'; payload: { instanceId: string; job: RepoImportJob } }
   | { type: 'connection:ready'; payload: Record<string, never> }
   | { type: 'game:created'; payload: SerializedGame }

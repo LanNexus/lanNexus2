@@ -1,5 +1,5 @@
 import { env } from '@/config';
-import type { Game, Repo } from '@/db/schema';
+import type { Game, Repo, Server } from '@/db/schema';
 import { AppError, ServiceUnavailableError } from '@/shared/errors';
 import { ROLES } from '@/shared/permissions';
 import { acquireTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
@@ -7,20 +7,35 @@ import { broadcast } from '@/ws';
 import { requireToken, uploadLocalGameToRepo } from '@/modules/repos/proxy.service';
 import { reserveRepoUpload } from '@/modules/repos/upload-reservations';
 import { logger } from '@/shared/utils/logger';
+import { loadServerForExport } from '@/modules/servers/servers.export';
+import { uploadLocalServerToRepo } from '@/modules/repos/servers.proxy';
+import type { RepoUploadPreparation, RepoUploadProgress, UploadProgressOptions } from '@/modules/repos/multipart-upload';
 
-export interface RepoUploadJob {
-  id: string;
-  repoId: number;
+type UploadTarget =
+  | { kind: 'game'; game: Game }
+  | { kind: 'server'; server: Pick<Server, 'id' | 'name'> };
+
+export type RepoUploadJob = ({
+  kind: 'game';
   gameId: string;
   gameName: string;
+} | {
+  kind: 'server';
+  serverId: string;
+  serverName: string;
+}) & {
+  id: string;
+  repoId: number;
   status: 'running' | 'succeeded' | 'failed';
   phase: 'preparing' | 'uploading' | 'finalizing';
+  preparation: RepoUploadPreparation | null;
+  progress: RepoUploadProgress | null;
   revision: number;
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;
   error: { code: string; message: string; outcomeUnknown: boolean } | null;
-}
+};
 
 // Intentionally process-local: a restart loses history and never replays work.
 export const instanceId = crypto.randomUUID();
@@ -29,21 +44,19 @@ const MAX_JOBS = 100;
 
 function publish(job: RepoUploadJob): void {
   try {
-    broadcast({ type: 'repo:upload:updated', payload: { instanceId, job: structuredClone(job) } }, { roles: [ROLES.ADMIN] });
+    const type = job.kind === 'game' ? 'repo:upload:updated' : 'repo:server-upload:updated';
+    broadcast({ type, payload: { instanceId, job: structuredClone(job) } }, { roles: [ROLES.ADMIN] });
   } catch {
     // Progress delivery is best effort; polling remains authoritative.
   }
 }
 
-export function listRepoUploadJobs(repoId: number): { instanceId: string; items: RepoUploadJob[] } {
-  return { instanceId, items: structuredClone([...jobs.values()].filter(job => job.repoId === repoId).reverse()) };
+export function listRepoUploadJobs(repoId: number, kind?: RepoUploadJob['kind']): { instanceId: string; items: RepoUploadJob[] } {
+  return { instanceId, items: structuredClone([...jobs.values()]
+    .filter(job => job.repoId === repoId && (!kind || job.kind === kind)).reverse()) };
 }
 
-function activeJob(repoId: number, gameId: string): RepoUploadJob | undefined {
-  return [...jobs.values()].find(job => job.repoId === repoId && job.gameId === gameId && job.status === 'running');
-}
-
-function update(jobId: string, changes: Partial<RepoUploadJob>): void {
+function update(jobId: string, changes: Partial<Pick<RepoUploadJob, 'phase' | 'preparation' | 'progress' | 'status' | 'finishedAt' | 'error'>>): void {
   const previous = jobs.get(jobId);
   if (!previous || previous.status !== 'running') return;
   const job = { ...previous, ...changes, revision: previous.revision + 1, updatedAt: new Date().toISOString() };
@@ -51,33 +64,48 @@ function update(jobId: string, changes: Partial<RepoUploadJob>): void {
   publish(job);
 }
 
-async function run(jobId: string, repo: Repo, game: Game, signal: AbortSignal, lease: TransferLease, releaseReservation: () => void): Promise<void> {
+async function run(jobId: string, repo: Repo, target: UploadTarget, signal: AbortSignal, lease: TransferLease, releaseReservation: () => void): Promise<void> {
   let failure: RepoUploadJob['error'] = null;
   try {
     signal.throwIfAborted();
-    await uploadLocalGameToRepo(repo, game, signal, {
+    const options: UploadProgressOptions & { lease: TransferLease } = {
       lease,
       onPhase(phase) {
-        const job = jobs.get(jobId);
-        if (job?.phase !== phase) update(jobId, { phase });
+        if (phase === 'finalizing' && jobs.get(jobId)?.phase !== phase) update(jobId, { phase });
       },
-    });
+      onPreparation(preparation) {
+        update(jobId, { preparation });
+      },
+      onProgress(progress) {
+        update(jobId, { progress, phase: progress.sentBytes === progress.totalBytes ? 'finalizing' : 'uploading' });
+      },
+    };
+    if (target.kind === 'game') {
+      await uploadLocalGameToRepo(repo, target.game, signal, options);
+    } else {
+      const { server, game, configs, libraryFiles } = await loadServerForExport(target.server.id);
+      try {
+        await uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles, options);
+      } finally {
+        await libraryFiles.release();
+      }
+    }
     signal.throwIfAborted();
   } catch (error) {
     const outcomeUnknown = jobs.get(jobId)?.phase !== 'preparing';
     failure = {
       code: signal.aborted ? 'UPLOAD_TIMEOUT' : 'UPLOAD_FAILED',
       message: outcomeUnknown
-        ? 'Upload could not be confirmed. Check the repository before trying again; the game may already have been uploaded.'
+        ? `Upload could not be confirmed. Check the repository before trying again; the ${target.kind} may already have been uploaded.`
         : signal.aborted
           ? 'Upload preparation timed out. Try again later.'
-          : 'Upload preparation failed. Check the game files, repository settings, and available disk space before trying again.',
+          : `Upload preparation failed. Check the ${target.kind} files, repository settings, and available disk space before trying again.`,
       outcomeUnknown,
     };
     try {
       // Never log exception messages, stacks, URLs, credentials, or remote bodies.
-      logger.warn('Repository game upload failed', {
-        jobId, repoId: repo.id, phase: jobs.get(jobId)?.phase,
+      logger.warn('Repository upload failed', {
+        jobId, repoId: repo.id, kind: target.kind, phase: jobs.get(jobId)?.phase,
         code: failure.code, outcomeUnknown,
         category: error instanceof AppError ? 'operational' : 'unexpected',
       });
@@ -93,24 +121,37 @@ async function run(jobId: string, repo: Repo, game: Game, signal: AbortSignal, l
 }
 
 export function startRepoUploadJob(repo: Repo, game: Game): { instanceId: string; job: RepoUploadJob } {
-  const existing = activeJob(repo.id, game.id);
+  return startUpload(repo, { kind: 'game', game });
+}
+
+export function startRepoServerUploadJob(repo: Repo, server: Pick<Server, 'id' | 'name'>): { instanceId: string; job: RepoUploadJob } {
+  return startUpload(repo, { kind: 'server', server });
+}
+
+function startUpload(repo: Repo, target: UploadTarget): { instanceId: string; job: RepoUploadJob } {
+  const targetId = target.kind === 'game' ? target.game.id : String(target.server.id);
+  const existing = [...jobs.values()].find(job => job.repoId === repo.id && job.kind === target.kind &&
+    job.status === 'running' && (job.kind === 'game' ? job.gameId : job.serverId) === targetId);
   if (existing) return { instanceId, job: structuredClone(existing) };
   requireToken(repo);
   // Keep credentials and mutable input snapshots exclusively in the worker closure.
   const repoSnapshot = structuredClone(repo);
-  const gameSnapshot = structuredClone(game);
+  const targetSnapshot = structuredClone(target);
   if (jobs.size >= MAX_JOBS && ![...jobs.values()].some(job => job.status !== 'running')) {
     throw new ServiceUnavailableError('Upload history is busy; try again later');
   }
-  const releaseReservation = reserveRepoUpload(repo.id, game.id);
+  const releaseReservation = reserveRepoUpload(repo.id, targetId, target.kind);
   let lease: TransferLease | undefined;
   try {
     lease = acquireTransferLease();
     const signal = AbortSignal.timeout(env.REPO_UPLOAD_TIMEOUT_MS);
     const now = new Date().toISOString();
     const job: RepoUploadJob = {
-      id: crypto.randomUUID(), repoId: repo.id, gameId: game.id, gameName: game.name,
-      status: 'running', phase: 'preparing', revision: 1,
+      ...(target.kind === 'game'
+        ? { kind: 'game', gameId: targetId, gameName: target.game.name }
+        : { kind: 'server', serverId: targetId, serverName: target.server.name }),
+      id: crypto.randomUUID(), repoId: repo.id,
+      status: 'running', phase: 'preparing', preparation: null, progress: null, revision: 1,
       createdAt: now, updatedAt: now, finishedAt: null, error: null,
     };
     while (jobs.size >= MAX_JOBS) {
@@ -122,7 +163,7 @@ export function startRepoUploadJob(repo: Repo, game: Game): { instanceId: string
     publish(job);
     // No request signal: closing the browser must not cancel accepted work.
     const acceptedLease = lease;
-    void Promise.resolve().then(() => run(job.id, repoSnapshot, gameSnapshot, signal, acceptedLease, releaseReservation));
+    void Promise.resolve().then(() => run(job.id, repoSnapshot, targetSnapshot, signal, acceptedLease, releaseReservation));
     return { instanceId, job: structuredClone(job) };
   } catch (error) {
     try { lease?.release(); }

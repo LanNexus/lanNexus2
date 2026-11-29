@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { attachLibraryFile, detachLibraryFile, listAttachedLibraryFiles, listLibraryFiles } from '../api/library-files';
-import type { LibraryFile, LibraryFileTarget } from '../api/library-files';
+import type { LibraryFileAttachment, LibraryFileListItem, LibraryFileTarget } from '../api/library-files';
 import { useAuthStore } from '../stores/auth';
 import { formatBytes } from '../utils/format';
 import FormField from './FormField.vue';
@@ -11,19 +11,23 @@ const props = withDefaults(defineProps<{
   target: LibraryFileTarget;
   editable?: boolean;
   disabled?: boolean;
-}>(), { editable: false, disabled: false });
+  showDownloads?: boolean;
+}>(), { editable: false, disabled: false, showDownloads: true });
+
+const emit = defineEmits<{ 'update:attached': [files: LibraryFileAttachment[]] }>();
 
 const auth = useAuthStore();
 const canManage = computed(() => props.editable && auth.user?.role === 'admin');
 const targetKey = computed(() => `${props.target.kind}:${props.target.id}`);
-const attached = ref<LibraryFile[]>([]);
+const attached = ref<LibraryFileAttachment[]>([]);
+watch(attached, files => emit('update:attached', files));
 const loading = ref(true);
 const error = ref('');
 const mutationError = ref('');
 const busy = ref<number | null>(null);
 const search = ref('');
 const page = ref(1);
-const catalog = ref<LibraryFile[]>([]);
+const catalog = ref<LibraryFileListItem[]>([]);
 const totalPages = ref(0);
 const catalogLoading = ref(false);
 const catalogError = ref('');
@@ -97,7 +101,7 @@ watch([targetKey, canManage, search, page, catalogRetry], async (_, __, onCleanu
   }
 }, { immediate: true, flush: 'sync' });
 
-async function mutate(file: LibraryFile, operation: 'attach' | 'detach') {
+async function mutate(file: { id: number }, operation: 'attach' | 'detach') {
   if (!canManage.value || auth.user?.role !== 'admin' || actionsDisabled.value) return;
   if (attachedIds.value.has(file.id) === (operation === 'attach')) return;
   const target = { ...props.target };
@@ -146,9 +150,10 @@ onUnmounted(() => {
             <p class="font-medium break-words">{{ file.name }}</p>
             <p v-if="file.description" class="text-sm opacity-70 whitespace-pre-line break-words">{{ file.description }}</p>
             <p class="text-xs opacity-70 mt-1">{{ osLabels[file.os] }} · {{ formatBytes(file.size) }}</p>
+            <span v-if="file.notForDistribution" class="badge badge-outline badge-sm mt-1">Not for Distribution</span>
           </div>
-          <div class="flex flex-wrap gap-2 shrink-0">
-            <a :href="file.downloadUrl" download class="btn btn-sm btn-outline" :aria-label="`Download ${file.name}`">Download</a>
+          <div v-if="(showDownloads && file.downloadUrl) || canManage" class="flex flex-wrap gap-2 shrink-0">
+            <a v-if="showDownloads && file.downloadUrl" :href="file.downloadUrl" download class="btn btn-sm btn-outline" :aria-label="`Download ${file.name}`">Download</a>
             <button v-if="canManage" type="button" class="btn btn-sm btn-ghost" :disabled="actionsDisabled" :aria-label="`Detach ${file.name}`" @click="mutate(file, 'detach')">{{ busy === file.id ? 'Updating...' : 'Detach' }}</button>
           </div>
         </li>

@@ -84,7 +84,7 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
   async function request(url: string, status: number, method = 'GET', headers: Record<string, string> = {}) {
     const response = await fetch(origin + url, { method, headers });
     expect(response.status).toBe(status);
-    if (url.startsWith('/api/v1/games/') && url.includes('/library-files')) {
+    if ((url.startsWith('/api/v1/games/') || (url.startsWith('/api/v1/servers/') && method === 'GET')) && url.includes('/library-files')) {
       expect(response.headers.get('cache-control')).toBe('no-store');
     }
     if (status === 204) { expect(await response.text()).toBe(''); return null; }
@@ -124,6 +124,106 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
     await assertBytesRemain();
   });
 
+  it('shows moderators metadata for restricted server attachments without exposing library entries or download links', async () => {
+    const stored = await file('Restricted download');
+    db.update(libraryFiles).set({ notForDistribution: true }).where(eq(libraryFiles.id, stored.id)).run();
+    const targetGame = game();
+    const targetServer = host(targetGame.id);
+    await attach(gameUrl(targetGame.id), stored.id);
+    await attach(serverUrl(targetServer.id), stored.id);
+    const endpoint = '/api/v1/library-files';
+    const contentsUrl = `${endpoint}/${stored.id}/contents`;
+    const missing = await request(`${endpoint}/9007199254740991/contents`, 404);
+    for (const viewer of [{}, user, moderator]) {
+      expect(await ids(gameUrl(targetGame.id), viewer)).toEqual([]);
+      if (viewer !== moderator) expect(await ids(serverUrl(targetServer.id), viewer)).toEqual([]);
+      expect(await ids(`${endpoint}?gameId=${targetGame.id}`, viewer)).toEqual([]);
+      expect(await ids(`${endpoint}?serverId=${targetServer.id}`, viewer)).toEqual([]);
+      expect(await request(contentsUrl, 404, 'GET', viewer)).toEqual(missing);
+      const options = await request(`${endpoint}/filter-options`, 200, 'GET', viewer);
+      expect(options.games.some((item: { id: string }) => item.id === targetGame.id)).toBe(false);
+      expect(options.servers.some((item: { id: number }) => item.id === targetServer.id)).toBe(false);
+    }
+    const moderatorAttachments = await request(serverUrl(targetServer.id), 200, 'GET', moderator);
+    expect(moderatorAttachments.items).toEqual([{
+      id: stored.id,
+      name: stored.name,
+      description: stored.description,
+      os: stored.os,
+      originalFilename: stored.originalFilename,
+      size: stored.size,
+      notForDistribution: true,
+    }]);
+    for (const viewer of [admin, desktopAdmin]) {
+      expect(await ids(gameUrl(targetGame.id), viewer)).toEqual([stored.id]);
+      expect(await ids(serverUrl(targetServer.id), viewer)).toEqual([stored.id]);
+      expect(await ids(`${endpoint}?gameId=${targetGame.id}&serverId=${targetServer.id}`, viewer)).toEqual([stored.id]);
+      const result = await request(contentsUrl, 200, 'GET', viewer);
+      expect(result.file).toMatchObject({ id: stored.id, notForDistribution: true });
+      const options = await request(`${endpoint}/filter-options`, 200, 'GET', viewer);
+      expect(options.games).toContainEqual({ id: targetGame.id, name: targetGame.name });
+      expect(options.servers).toContainEqual({ id: targetServer.id, name: targetServer.name });
+    }
+    const direct = await fetch(`${origin}${endpoint}/${stored.id}/download`);
+    expect(direct.status).toBe(200);
+    expect(Buffer.from(await direct.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('lists each file’s game and server usage without exposing Draft game links to public viewers', async () => {
+    const publishedGame = game();
+    const draftGame = game('Draft');
+    const linkedServers = [host(publishedGame.id), host(draftGame.id)];
+    const linked = await file('Usage chips');
+    const unused = await file('Unused tools');
+    for (const url of [gameUrl(publishedGame.id), gameUrl(draftGame.id), ...linkedServers.map(server => serverUrl(server.id))]) {
+      await attach(url, linked.id);
+    }
+    const endpoint = '/api/v1/library-files';
+    const linkedUrl = `${endpoint}?search=Usage%20chips&perPage=1`;
+    const publicUsage = {
+      games: [{ id: publishedGame.id, name: publishedGame.name }],
+      servers: linkedServers.map(({ id, name }) => ({ id, name })),
+    };
+    const adminUsage = {
+      games: [publishedGame, draftGame].map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
+      servers: publicUsage.servers,
+    };
+
+    for (const viewer of [{}, user, moderator, desktopAdmin, { Cookie: 'session=invalid' }, admin]) {
+      const response = await fetch(`${origin}${linkedUrl}`, { headers: viewer });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect((await response.json()).items).toEqual([
+        expect.objectContaining({ id: linked.id, usage: viewer === admin ? adminUsage : publicUsage }),
+      ]);
+    }
+    const result = await request(`${endpoint}?search=Unused%20tools`, 200);
+    expect(result.items).toEqual([expect.objectContaining({ id: unused.id, usage: { games: [], servers: [] } })]);
+
+    const gameOnly = await file('Usage chips game only');
+    await attach(gameUrl(publishedGame.id), gameOnly.id);
+    const server = linkedServers[0]!;
+    expect(await ids(`${endpoint}?gameId=${publishedGame.id}`)).toEqual([gameOnly.id, linked.id]);
+    expect(await ids(`${endpoint}?serverId=${server.id}`)).toEqual([linked.id]);
+    const filtered = await request(`${linkedUrl}&os=any&gameId=${publishedGame.id}&serverId=${server.id}`, 200);
+    expect(filtered.meta).toMatchObject({ total: 1, totalPages: 1 });
+    expect(filtered.items).toEqual([expect.objectContaining({ id: linked.id, usage: publicUsage })]);
+    expect(await ids(`${endpoint}?gameId=${publishedGame.id}&serverId=${server.id}&os=linux`)).toEqual([]);
+    for (const viewer of [{}, user, moderator, desktopAdmin, { Cookie: 'session=invalid' }, admin]) {
+      const canViewDraft = viewer === admin;
+      expect(await ids(`${endpoint}?gameId=${draftGame.id}`, viewer)).toEqual(canViewDraft ? [linked.id] : []);
+      const options = await request(`${endpoint}/filter-options`, 200, 'GET', viewer);
+      expect(options.games.filter((option: { id: string }) => option.id === publishedGame.id)).toHaveLength(1);
+      expect(options.games.some((option: { id: string }) => option.id === draftGame.id)).toBe(canViewDraft);
+      expect(options.servers).toEqual(expect.arrayContaining(publicUsage.servers));
+    }
+    await request(`${endpoint}?gameId=bad%2Fid`, 400);
+    await request(`${endpoint}?serverId=0`, 400);
+
+    await request(`${gameUrl(publishedGame.id)}/${linked.id}`, 204, 'DELETE', admin);
+    expect((await request(`${linkedUrl}&serverId=${server.id}`, 200)).items[0].usage).toEqual({ ...publicUsage, games: [] });
+  });
+
   it('returns safe resources with public download URLs and deterministic name/id ordering', async () => {
     const target = game();
     const later = await file('Z tools');
@@ -132,7 +232,7 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
     for (const row of [later, tie, first]) {
       const item = await attach(gameUrl(target.id), row.id);
       expect(item).toEqual({ id: row.id, name: row.name, description: row.description, os: row.os,
-        originalFilename: row.originalFilename, size: bytes.length, createdAt: row.createdAt.toISOString(),
+        originalFilename: row.originalFilename, size: bytes.length, sha1: row.sha1, createdAt: row.createdAt.toISOString(),
         downloadUrl: `/api/v1/library-files/${row.id}/download` });
       expect(item).not.toHaveProperty('storedFilename');
       expect(item).not.toHaveProperty('path');

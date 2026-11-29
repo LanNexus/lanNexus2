@@ -12,6 +12,8 @@ import type { RemoteServerSummary, RemoteServerDetail } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
+import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
+import RepoUploadProgress from '../components/RepoUploadProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
@@ -35,6 +37,11 @@ const importError = ref('');
 const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
+const repoUploadJobs = computed(() => store.uploadJobs
+  .filter(job => job.kind === 'server')
+  .filter(job => job.repoId === repoId.value && !store.dismissedUploadIds.includes(job.id))
+  .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') ||
+    b.createdAt.localeCompare(a.createdAt)));
 
 // Write access is gated on the repo having a stored upload token.
 const canWrite = computed(() => Boolean(repo.value?.hasAuthToken));
@@ -75,6 +82,7 @@ async function loadRepo() {
   repoLoading.value = true;
   repoError.value = '';
   store.clearRemoteServers();
+  void store.fetchUploadJobs(repoId.value);
   try {
     const loaded = await store.fetchRepo(repoId.value);
     if (!loaded) {
@@ -194,20 +202,33 @@ function closeUpload() {
 
 async function confirmUpload() {
   const server = selectedLocalServer.value;
-  if (!server || store.isUploadingServer(repoId.value, String(server.id))) return;
+  const id = repoId.value;
+  if (!server || store.isUploadingServer(id, String(server.id))) return;
   uploadError.value = '';
   try {
-    await store.uploadServerToRepo(repoId.value, String(server.id));
+    const job = await store.uploadServerToRepo(id, String(server.id));
+    if (!job || id !== repoId.value || selectedLocalServer.value?.id !== server.id) return;
     closeUpload();
-    successMessage.value = `"${server.name}" was uploaded to the repository.`;
-    // New uploads sort to the top of the remote list, so return to page 1.
-    currentPage.value = 1;
-    await loadRemoteServers();
   } catch (e: any) {
-    uploadError.value =
-      e?.response?.data?.message || 'Failed to upload server to the repository.';
+    if (id === repoId.value && selectedLocalServer.value?.id === server.id) {
+      uploadError.value = e?.response?.data?.message ||
+        'Could not confirm the upload was accepted. Check upload status before trying again.';
+    }
   }
 }
+
+watch(
+  () => repoUploadJobs.value.filter(job => job.status === 'succeeded').map(job => job.id).sort().join(','),
+  (completed, previous) => {
+    if (completed && completed !== previous && auth.user?.role === 'admin') void loadRemoteServers();
+  },
+);
+
+watch(() => auth.user?.role, (role) => {
+  if (role === 'admin') return;
+  closeUpload();
+  uploadServers.value = [];
+});
 
 // ── Remove flow ───────────────────────────────────────────────────────────
 
@@ -310,6 +331,22 @@ onUnmounted(() => {
     <div v-if="repoError" class="alert alert-error text-sm py-2 mb-4">{{ repoError }}</div>
 
     <template v-else>
+      <RepoUploadConnectionStatus
+        :key="repoId" :repo-id="repoId" :has-running="repoUploadJobs.some(job => job.status === 'running')"
+        @restart="loadRemoteServers"
+      />
+      <section v-if="repoUploadJobs.length" aria-label="Repository uploads" class="mb-4 space-y-2">
+        <h2 class="font-semibold">Repository uploads</h2>
+        <div v-for="job in repoUploadJobs" :key="job.id" class="rounded-lg border border-base-300 bg-base-100 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-medium break-words">{{ job.serverName }}</p>
+            <button v-if="job.status !== 'running'" class="btn btn-sm btn-ghost" @click="store.dismissUpload(job.id)">
+              Dismiss
+            </button>
+          </div>
+          <RepoUploadProgress :job="job" />
+        </div>
+      </section>
       <!-- Remote list error (e.g. repository unreachable) -->
       <div v-if="remoteError" class="alert alert-error text-sm py-2 mb-4">
         <div class="flex flex-wrap items-center justify-between gap-2 w-full">

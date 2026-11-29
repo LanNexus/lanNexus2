@@ -11,6 +11,7 @@ export class LibraryFileResource extends Resource<LibraryFile> {
       os: this.data.os,
       originalFilename: this.data.originalFilename,
       size: this.data.size,
+      sha1: this.data.sha1,
       downloadUrl: `${env.API_PREFIX}/library-files/${this.data.id}/download`,
       createdAt: this.data.createdAt,
     };

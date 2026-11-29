@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue';
 import type { RepoImportJob } from '../api/repos';
 import { useRepoImportsStore } from '../stores/repo-imports';
-import { formatBytes } from '../utils/format';
+import { formatBytes, formatRemaining } from '../utils/format';
 
 const props = defineProps<{ kind: RepoImportJob['kind']; repoId?: number }>();
 const store = useRepoImportsStore();
@@ -28,12 +28,6 @@ function percent(job: RepoImportJob) {
   if (!download) return 0;
   if (!download.totalBytes) return undefined;
   return Math.floor(100 * download.receivedBytes / download.totalBytes);
-}
-
-function remaining(seconds: number) {
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
-  return `${(seconds / 3600).toFixed(1)} hr`;
 }
 </script>
 
@@ -76,7 +70,7 @@ function remaining(seconds: number) {
           </template>
           <template v-else> downloaded · total size unavailable</template>
           <template v-if="job.download.estimatedSeconds">
-            · About {{ remaining(job.download.estimatedSeconds) }} left to download
+            · About {{ formatRemaining(job.download.estimatedSeconds) }} left to download
           </template>
         </p>
       </template>

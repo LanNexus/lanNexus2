@@ -7,7 +7,7 @@ import path from 'node:path';
 const MAX_BYTES = 10 * 1024 * 1024;
 const TRANSPORT_MAX_BYTES = 6 * MAX_BYTES + 1024;
 const scenarios = {
-  authorization: 'config content requires an admin session and disables caching, including errors',
+  authorization: 'config content requires a moderator or admin session and disables caching, including errors',
   text: 'config content preserves UTF-8 bytes, BOM, CRLF and empty text',
   boundary: 'config content accepts exactly 10 MiB on GET and PUT and rejects byte overflow unchanged',
   escaped: 'config content accepts a fully Unicode-escaped 10 MiB ASCII document',
@@ -129,17 +129,20 @@ async function runScenario(scenario: string) {
       const config = await fixture();
       for (const method of ['GET', 'PUT']) {
         const body = method === 'PUT' ? { content: 'changed', revision: digest('original\r\n') } : undefined;
-        for (const [session, status] of [[null, 401], ['session=invalid', 401], [player, 403], [moderator, 403]] as const) {
+        for (const [session, status] of [[null, 401], ['session=invalid', 401], [player, 403]] as const) {
           await json(await request(config, method, body, session), status);
         }
       }
       // A body beyond even the route-specific limit must be rejected by auth,
       // not parsed first and reported as a payload error.
-      for (const [session, status] of [[null, 401], ['session=invalid', 401], [player, 403], [moderator, 403]] as const) {
+      for (const [session, status] of [[null, 401], ['session=invalid', 401], [player, 403]] as const) {
         await json(await rawPut(config, ' '.repeat(TRANSPORT_MAX_BYTES + 1), {}, session), status);
       }
       await unchanged(config, 'original\r\n');
-      assert.equal((await request(config)).status, 200);
+      const read = await json(await request(config, 'GET', undefined, moderator), 200);
+      const saved = await json(await request(config, 'PUT', { content: 'changed', revision: read.revision }, moderator), 200);
+      assert.equal(saved.revision, digest('changed'));
+      assert.equal((await json(await request(config), 200)).content, 'changed');
     }
     if (scenario === 'text') {
       for (const initial of ['', '\ufeffkey=value\r\n\tname=café 日本語\r\n', '😀'.repeat(16384)]) {

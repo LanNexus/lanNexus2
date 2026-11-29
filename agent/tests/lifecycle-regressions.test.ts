@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { JobRunner, MAX_MANAGED_SERVERS, MAX_COMMAND_HISTORY } from '../src/core/job-runner';
@@ -15,7 +15,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 4000;
   while (!await predicate()) { if (Date.now() > deadline) throw new Error('Condition timed out'); await Bun.sleep(10); }
 }
-function command(operation: 'start' | 'stop' | 'install', input: Record<string, unknown> = {}, serverId = 1) {
+function command(operation: 'start' | 'stop' | 'install' | 'uninstall', input: Record<string, unknown> = {}, serverId = 1) {
   const now = Date.now();
   return { version: 1 as const, commandId: crypto.randomUUID(), agentId: 7, serverId, operation,
     issuedAt: now, expiresAt: now + 60_000, input: { game_server_id: serverId, ...input } };
@@ -33,6 +33,10 @@ async function fixture(server = 'http://127.0.0.1:3000') {
   const journal = new Database(join(root, 'authenticated-lifecycle.sqlite'));
   cleanup.push(async () => journal.close());
   const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+  for (let id = 1; id <= MAX_MANAGED_SERVERS + 1; id++) {
+    await mkdir(join(root, 'instances', namespace, '7', String(id)), { recursive: true });
+    journal.query('INSERT INTO installed VALUES (?,?,?)').run(namespace, 7, id);
+  }
   return { root, client, delivered, journal, config, get runner() { return runner; },
     instance: join(root, 'instances', namespace, '7', '1'),
     status(id: string) { return journal.query<{status: string}, [string]>('SELECT status FROM commands WHERE id=?').get(id)?.status; },
@@ -83,6 +87,9 @@ test('terminal install reports survive outage and offline restart without execut
   f.client.reportInstallStatus = async (_id, payload) => { if (!online) throw new Error('offline'); f.delivered.push(payload); };
   const install = command('install', { archive: `${f.config.server}/uploads/servers/archives/empty.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex') });
   expect((await f.runner.accept(install)).accepted).toBe(true);
+  for (const operation of ['start', 'stop'] as const) {
+    expect(await f.runner.accept(command(operation))).toEqual({ accepted: false, code: 'BUSY' });
+  }
   await until(() => f.status(install.commandId) === 'completed');
   expect(f.journal.query<{count: number}, []>('SELECT count(*) AS count FROM status_outbox').get()?.count).toBe(1);
   f.client.agentId = null; f.client.token = null;
@@ -129,14 +136,14 @@ test('terminal commands compact scripts but retain replay-window dedup and pendi
   expect((await f.runner.accept(first)).code).toBe('DUPLICATE');
   expect((await f.runner.accept({ ...first, input: { ...first.input, install_script: 'different' } })).code).toBe('COMMAND_CONFLICT');
   // Keep this tombstone through the validity+skew window, even after newer work.
-  const second = command('stop');
+  const second = command('uninstall');
   await f.runner.accept(second);
   await until(() => f.status(second.commandId) === 'completed');
   expect(f.status(first.commandId)).toBe('failed');
   f.journal.query("UPDATE commands SET command=json_set(command,'$.expiresAt',?) WHERE id=?").run(Date.now() - 30_001, first.commandId);
-  await f.runner.accept(command('stop'));
+  await f.runner.accept(command('uninstall'));
   expect(f.status(first.commandId)).toBeUndefined();
-  expect(f.journal.query<{count: number}, []>("SELECT count(*) AS count FROM status_outbox WHERE kind='install'").get()?.count).toBe(1);
+  expect(f.journal.query<{count: number}, []>("SELECT count(*) AS count FROM status_outbox WHERE kind='install'").get()?.count).toBe(2);
 });
 
 test('managed capacity reserves queued starts and stopping releases a slot', async () => {
@@ -172,7 +179,7 @@ test('journal record ceiling rejects admission without evicting retained reports
         .run(controller, retained.commandId, 7, retained.serverId, JSON.stringify(retained), 'completed', 'tombstone');
     }
   })();
-  expect((await f.runner.accept(command('stop'))).code).toBe('JOURNAL_CAPACITY');
+  expect((await f.runner.accept(command('stop', {}, 2))).code).toBe('JOURNAL_CAPACITY');
   expect(f.journal.query<{count: number}, []>('SELECT count(*) AS count FROM commands').get()?.count).toBe(MAX_COMMAND_HISTORY);
   expect(f.journal.query<{count: number}, []>("SELECT count(*) AS count FROM status_outbox WHERE kind='install'").get()?.count).toBe(1);
 });

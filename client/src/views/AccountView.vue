@@ -297,11 +297,11 @@ async function submitPassword() {
               v-model="currentPassword"
               label="Current Password"
               id="currentPassword"
-              name="currentPassword"
-              type="password"
-              autocomplete="current-password"
-              required
-            />
+               name="currentPassword"
+               type="password"
+               autocomplete="current-password"
+             />
+            <p class="text-sm opacity-70">Leave the current password blank only if you have never set one.</p>
 
             <FormField
               v-model="newPassword"

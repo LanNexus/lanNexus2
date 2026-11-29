@@ -3,11 +3,11 @@ import { computed, nextTick, ref, watch } from 'vue';
 import type { Server, ServerConfigField } from '../api/servers';
 import { useServersStore } from '../stores/servers';
 import FormField from './FormField.vue';
-import { configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields } from '../utils/server-config';
+import { booleanOptions, configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields } from '../utils/server-config';
 
 const props = defineProps<{ server: Server }>();
 const store = useServersStore();
-interface ValueRow extends ServerConfigField { id: number; raw: string; }
+type ValueRow = ServerConfigField & { id: number; raw: string };
 const rows = ref<ValueRow[]>([]);
 const baselineConfig = ref<Record<string, unknown>>({});
 const baselineSource = ref('');
@@ -59,7 +59,17 @@ watch(source, (value) => {
   else reset();
 }, { immediate: true, flush: 'sync' });
 
-const validation = computed(() => rows.value.map((row) => parseConfigValue(row.type, row.raw)));
+const validation = computed(() => rows.value.map((row) =>
+  parseConfigValue(row.type, row.raw, row.type === 'dropdown' ? row.options : undefined)));
+
+function fieldOptions(row: ValueRow) {
+  if (row.type === 'boolean') return booleanOptions;
+  if (row.type !== 'dropdown') return undefined;
+  return [
+    { value: '', label: 'Choose an option' },
+    ...row.options.map(({ name, value }) => ({ label: name, value: formatConfigValue('dropdown', value) })),
+  ];
+}
 
 async function save() {
   if (saving.value || conflict.value || !canSave.value) return;
@@ -81,7 +91,7 @@ async function save() {
   expectedSource = configFingerprint([latestServer.value.serverConfigFields ?? null, config]);
   saving.value = true;
   try {
-    await store.updateServer(id, { serverConfig: config });
+    await store.updateServerConfiguration(id, config);
     await nextTick();
     // An external change during the request still requires an explicit reset;
     // successful completion must not silently discard that conflict/draft.
@@ -106,24 +116,26 @@ async function save() {
       <h2 id="server-configuration-title" class="card-title">Server Configuration</h2>
       <p class="text-sm opacity-70">All defined fields require a value. Configuration is not secret storage.</p>
       <p v-if="undeclaredCount" class="text-sm opacity-70">{{ undeclaredCount }} saved value(s) have no field definition and will be preserved.</p>
-      <p v-if="!rows.length" class="text-sm py-4">No fields defined. Add field names and types in Edit to enter values here.</p>
+      <p v-if="!rows.length" class="text-sm py-4">No configuration fields are defined.</p>
       <div v-if="conflict" role="alert" class="alert alert-warning text-sm">Saved configuration or field definitions changed while you were editing. Reset to latest before saving.</div>
       <div v-if="error" role="alert" class="alert alert-error text-sm">{{ error }}</div>
-      <fieldset :disabled="saving || conflict" class="flex flex-col gap-4">
-        <div v-for="row in rows" :key="row.id" class="border-b border-base-300 pb-4 min-w-0">
-          <span class="badge badge-ghost">{{ row.type === 'json' ? 'JSON (advanced)' : row.type }}</span>
-          <FormField
-            v-model="row.raw"
-            :id="`runtime-config-${row.id}-value`"
-            :name="`serverConfig[${row.id}]`"
-            :label="row.key"
-            :variant="row.type === 'boolean' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
-            :rows="4"
-            :options="[{ value: '', label: 'Choose True or False' }, { value: 'true', label: 'True' }, { value: 'false', label: 'False' }]"
-            required
-            :error="attempted ? validation[row.id]?.error : undefined"
-          />
-        </div>
+      <fieldset :disabled="saving || conflict" class="flex flex-col gap-3">
+        <FormField
+          v-for="row in rows"
+          :key="row.id"
+          v-model="row.raw"
+          :id="`runtime-config-${row.id}-value`"
+          :name="`serverConfig[${row.id}]`"
+          :label="row.key"
+          :variant="row.type === 'boolean' || row.type === 'dropdown' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
+          :type="row.type === 'number' ? 'number' : 'text'"
+          :step="row.type === 'number' ? 'any' : undefined"
+          :rows="4"
+          :options="fieldOptions(row)"
+          horizontal
+          required
+          :error="attempted || (row.type === 'dropdown' && row.raw) ? validation[row.id]?.error : undefined"
+        />
       </fieldset>
       <div class="flex flex-wrap items-center gap-2">
         <button type="submit" class="btn btn-primary btn-sm" :disabled="saving || conflict || !canSave">

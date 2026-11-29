@@ -3,7 +3,7 @@ import { db } from '../../db/client';
 import { servers, serverReadiness, type Agent } from '../../db/schema';
 import { env } from '../../config';
 import { broadcast } from '../../ws';
-import { deliverAgentCommand } from '@/ws/agent-commands';
+import { deliverAgentCommand, type CommandDeliveryResult } from '@/ws/agent-commands';
 import { logger } from '@/shared/utils/logger';
 
 const REJECTION_CODES = new Set([
@@ -11,22 +11,27 @@ const REJECTION_CODES = new Set([
   'BACKEND_UNAVAILABLE', 'SHUTTING_DOWN', 'INSECURE_TRANSPORT', 'INVALID_COMMAND',
   'OWNER_UNCONFIRMED', 'WRONG_AGENT', 'EXPIRED', 'COMMAND_CONFLICT', 'ALREADY_RUNNING',
   'ALREADY_STARTING', 'CAPACITY', 'QUEUE_FULL', 'JOURNAL_CAPACITY', 'STORAGE_UNAVAILABLE',
-  'ALREADY_INSTALLED',
+  'ALREADY_INSTALLED', 'NOT_INSTALLED',
 ]);
 
 interface TriggerOptions {
+  completionCommandId?: string;
   /** A readiness timeout is already stopping; late failures must not rewrite it. */
   preserveStateOnFailure?: boolean;
-  failureGuard?: { agentId: number | null; status: string; pid: number | null; attemptId?: string };
+  failureGuard?: {
+    agentId: number | null; status: string; pid: number | null; attemptId?: string | null;
+    isInstalled?: boolean; installStatus?: string;
+  };
   serverId?: number;
   operation?: 'install' | 'uninstall' | 'start' | 'stop';
   /** State before the optimistic transition, restored on failure. */
   previousStatus?: string;
   previousIsInstalled?: boolean;
+  previousInstallStatus?: string;
 }
 
 /** Restore the pre-trigger state (or a sensible failure state) on failure. */
-async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
+async function resetServerOnFailure(options: TriggerOptions, rejectionCode?: string): Promise<void> {
   if (options.preserveStateOnFailure) return;
   const { serverId, operation, previousStatus, previousIsInstalled } = options;
   if (!serverId || !operation) return;
@@ -34,14 +39,16 @@ async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
   try {
     const updates: Partial<typeof servers.$inferInsert> = {};
     if (operation === 'install') {
-      updates.installStatus = 'failed';
+      updates.installStatus = previousIsInstalled ? (options.previousInstallStatus ?? 'idle') : 'failed';
       updates.isInstalled = previousIsInstalled ?? false;
     } else if (operation === 'start') {
       updates.status = previousStatus ?? 'stopped';
+      if (rejectionCode === 'NOT_INSTALLED') updates.isInstalled = false;
     } else if (operation === 'stop') {
       updates.status = previousStatus ?? 'running';
     } else if (operation === 'uninstall') {
       updates.isInstalled = previousIsInstalled ?? true;
+      if (options.previousInstallStatus !== undefined) updates.installStatus = options.previousInstallStatus;
     }
 
     if (Object.keys(updates).length === 0) return;
@@ -51,12 +58,15 @@ async function resetServerOnFailure(options: TriggerOptions): Promise<void> {
       if (guard) {
         const current = tx.select().from(servers).where(eq(servers.id, serverId)).get();
         if (!current || current.status !== guard.status || current.agentId !== guard.agentId || current.pid !== guard.pid) return false;
-        if (guard.attemptId) {
+        if (guard.isInstalled !== undefined && current.isInstalled !== guard.isInstalled) return false;
+        if (guard.installStatus !== undefined && current.installStatus !== guard.installStatus) return false;
+        if (guard.attemptId !== undefined) {
           const durable = tx.select().from(serverReadiness).where(eq(serverReadiness.serverId, serverId)).get();
-          if (durable?.attemptId !== guard.attemptId) return false;
+          if ((durable?.attemptId ?? null) !== guard.attemptId) return false;
         }
       }
       tx.update(servers).set(updates).where(eq(servers.id, serverId)).run();
+      if (operation === 'start') tx.delete(serverReadiness).where(eq(serverReadiness.serverId, serverId)).run();
       return true;
     });
     if (!changed) return;
@@ -81,7 +91,7 @@ export async function triggerAgentAction(
   path: string,
   payload: Record<string, unknown>,
   options: TriggerOptions = {},
-): Promise<void> {
+): Promise<CommandDeliveryResult> {
   let diagnostic: { agentId: number; serverId?: number; operation?: TriggerOptions['operation'] } = { agentId: agent.id };
   try {
     const match = /^\/game-servers\/(\d+)\/(install|uninstall|start|stop)$/.exec(path);
@@ -90,10 +100,10 @@ export async function triggerAgentAction(
     if (!Number.isSafeInteger(serverId) || serverId <= 0 || !operation) {
       logger.warn('Lifecycle command rejected', { ...diagnostic, code: 'INVALID_INPUT' });
       await resetServerOnFailure(options);
-      return;
+      return { status: 'rejected', code: 'INVALID_INPUT' };
     }
     diagnostic = { agentId: agent.id, serverId, operation };
-    const result = await deliverAgentCommand(agent.id, serverId, operation, payload, env.AGENT_HTTP_TIMEOUT_MS);
+    const result = await deliverAgentCommand(agent.id, serverId, operation, payload, env.AGENT_HTTP_TIMEOUT_MS, options.completionCommandId);
     if (result.status === 'rejected') {
       logger.warn('Lifecycle command rejected', {
         ...diagnostic,
@@ -110,16 +120,19 @@ export async function triggerAgentAction(
             payload: { id: options.serverId, isInstalled: true, installStatus: 'idle' },
           });
         }
-        return;
+        return { status: 'accepted' };
       }
     }
 
-    if (result.status === 'unavailable') logger.warn('Lifecycle command unavailable', diagnostic);
     if (result.status === 'ambiguous') logger.warn('Lifecycle command acknowledgment ambiguous; execution may have started; no reset or retry', diagnostic);
 
-    if (result.status === 'rejected' || result.status === 'unavailable') await resetServerOnFailure(options);
+    if (result.status === 'rejected' || result.status === 'unavailable') {
+      await resetServerOnFailure(options, result.status === 'rejected' ? result.code : undefined);
+    }
+    return result;
   } catch {
     logger.warn('Lifecycle command delivery threw', diagnostic);
     await resetServerOnFailure(options);
+    return { status: 'unavailable' };
   }
 }

@@ -39,7 +39,7 @@ function parseId(value: unknown): number | null {
 }
 const serverId = computed(() => parseId(route.params.id));
 const configId = computed(() => parseId(route.params.configId));
-const isAdmin = computed(() => auth.user?.role === 'admin');
+const canEditConfig = computed(() => auth.user?.role === 'admin' || auth.user?.role === 'moderator');
 const fileDirty = computed(() => fileDraft.value !== fileBaseline.value);
 const fileActionsBusy = computed(() => loading.value || fileLoading.value || fileSaving.value);
 const fileLimitLabel = computed(() => {
@@ -90,14 +90,14 @@ function confirmFileDiscard() {
 async function loadFileContents(generation = routeGeneration) {
   const id = serverId.value;
   const fileId = configId.value;
-  if (!isAdmin.value || id === null || fileId === null
+  if (!canEditConfig.value || id === null || fileId === null
     || editingFile.value?.id !== fileId || editingFile.value.serverId !== id) return;
   resetFileEditor();
   const read = ++fileReadGeneration;
   fileLoading.value = true;
   try {
     const result = await getServerConfigContent(id, fileId);
-    if (generation !== routeGeneration || read !== fileReadGeneration || !isAdmin.value) return;
+    if (generation !== routeGeneration || read !== fileReadGeneration || !canEditConfig.value) return;
     fileMaxBytes.value = result.maxBytes;
     fileHasBom.value = result.content.startsWith('\uFEFF');
     const text = fileHasBom.value ? result.content.slice(1) : result.content;
@@ -123,7 +123,7 @@ async function reloadFileContents() {
 async function saveFileContents() {
   const id = serverId.value;
   const fileId = configId.value;
-  if (!isAdmin.value || id === null || fileId === null || editingFile.value?.id !== fileId
+  if (!canEditConfig.value || id === null || fileId === null || editingFile.value?.id !== fileId
     || editingFile.value.serverId !== id || fileRevision.value === null || fileActionsBusy.value
     || !fileDirty.value || fileLimitError.value || fileConflict.value) return;
   const generation = routeGeneration;
@@ -134,7 +134,7 @@ async function saveFileContents() {
   fileEditorStatus.value = '';
   try {
     const result = await store.saveConfigContent(id, fileId, { content, revision: fileRevision.value });
-    if (generation !== routeGeneration || !isAdmin.value) return;
+    if (generation !== routeGeneration || !canEditConfig.value) return;
     fileRevision.value = result.revision;
     editingFile.value = result.config;
     fileBaseline.value = draft;
@@ -151,14 +151,14 @@ async function saveFileContents() {
   }
 }
 
-watch([() => route.params.id, () => route.params.configId, isAdmin], async () => {
+watch([() => route.params.id, () => route.params.configId, canEditConfig], async () => {
   const generation = ++routeGeneration;
   releaseDetailRead();
   resetFileEditor();
   editingFile.value = null;
   serverName.value = '';
   loading.value = false;
-  if (!isAdmin.value) {
+  if (!canEditConfig.value) {
     void router.replace(auth.user ? '/' : '/login');
     return;
   }
@@ -173,7 +173,7 @@ watch([() => route.params.id, () => route.params.configId, isAdmin], async () =>
     const request = store.fetchServer(id);
     ownedDetailReadToken = store.getDetailReadToken();
     const server = await request;
-    if (generation !== routeGeneration || !isAdmin.value) return;
+    if (generation !== routeGeneration || !canEditConfig.value) return;
     const file = server?.id === id ? server.configs.find((item) => item.id === fileId && item.serverId === id) : undefined;
     if (!file) {
       fileEditorError.value = 'Server or config file not found.';
@@ -242,15 +242,15 @@ onUnmounted(() => {
         <div class="flex flex-wrap items-center gap-2">
           <span v-if="fileDirty" class="text-xs opacity-70">Unsaved changes</span>
           <router-link :to="serverId === null ? '/servers' : `/servers/${serverId}`" class="btn btn-sm btn-ghost">Back to server</router-link>
-          <a v-if="editingFile && isAdmin" :href="editingFile.url" download class="btn btn-sm btn-outline" :aria-label="`Download ${editingFile.name}`">Download</a>
-          <button v-if="editingFile && isAdmin" type="button" class="btn btn-sm btn-outline" :disabled="fileActionsBusy" @click="reloadFileContents">Reload latest</button>
-          <button v-if="fileRevision !== null && isAdmin" type="submit" form="config-contents-form" class="btn btn-sm btn-primary" :disabled="fileActionsBusy || !fileDirty || !!fileLimitError || fileConflict">
+          <a v-if="editingFile && auth.user?.role === 'admin'" :href="editingFile.url" download class="btn btn-sm btn-outline" :aria-label="`Download ${editingFile.name}`">Download</a>
+          <button v-if="editingFile && canEditConfig" type="button" class="btn btn-sm btn-outline" :disabled="fileActionsBusy" @click="reloadFileContents">Reload latest</button>
+          <button v-if="fileRevision !== null && canEditConfig" type="submit" form="config-contents-form" class="btn btn-sm btn-primary" :disabled="fileActionsBusy || !fileDirty || !!fileLimitError || fileConflict">
             <span v-if="fileSaving" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
             Save file
           </button>
         </div>
       </header>
-      <section v-if="isAdmin" class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden" :aria-busy="loading || fileLoading || fileSaving">
+      <section v-if="canEditConfig" class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden" :aria-busy="loading || fileLoading || fileSaving">
         <p v-if="fileNewlineWarning" role="status" class="alert alert-warning shrink-0 py-2 text-sm">{{ fileNewlineWarning }}</p>
         <p v-if="loading || fileLoading" role="status" class="flex shrink-0 items-center gap-2 text-sm"><span class="loading loading-spinner loading-xs" aria-hidden="true"></span>Loading contents...</p>
         <div v-if="fileEditorError" role="alert" class="alert alert-error shrink-0 py-2 text-sm">{{ fileEditorError }}</div>

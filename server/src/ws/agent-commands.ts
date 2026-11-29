@@ -6,7 +6,13 @@ import { agents } from '@/db/schema';
 import { logger } from '@/shared/utils/logger';
 
 const CAPABILITY = 'lifecycle:v1';
+const COMPLETION_CAPABILITY = 'lifecycle:completion:v1';
 const MAX_COMMAND_BYTES = 512 * 1024;
+const libraryFilesSchema = z.array(z.object({
+  id: z.number().int().positive(),
+  downloadUrl: z.string().max(8192),
+  originalFilename: z.string().min(1),
+}).strict());
 const inputSchema = z.record(z.unknown()).superRefine((input, ctx) => {
   const issue = (): void => ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid lifecycle input' });
   for (const [key, value] of Object.entries(input)) {
@@ -18,6 +24,8 @@ const inputSchema = z.record(z.unknown()).superRefine((input, ctx) => {
       if (typeof value !== 'string' || value.length > 255) issue();
     } else if (key.endsWith('_script') || ['gamedig_type', 'executable', 'archive', 'archive_checksum'].includes(key)) {
       if (typeof value !== 'string' || value.length > 128 * 1024) issue();
+    } else if (key === 'library_files') {
+      if (!libraryFilesSchema.safeParse(value).success) issue();
     } else if (!key.endsWith('_blockly') && key !== 'server_config') issue();
   }
 });
@@ -26,19 +34,22 @@ interface CommandSocket {
   agentId: number;
   tokenHash: string;
   capable: boolean;
+  reportsCompletion: boolean;
 }
 const connections = new Map<WebSocket, CommandSocket>();
 const pending = new Map<string, {
   connection: CommandSocket;
   finish: (result: CommandDeliveryResult) => void;
 }>();
+type UnavailableReason = 'MISSING_IDENTITY' | 'NO_OPEN_AUTHENTICATED_SOCKET' | 'MISSING_LIFECYCLE_CAPABILITY' | 'MISSING_COMPLETION_CAPABILITY' | 'PENDING_CAPACITY';
 export type CommandDeliveryResult =
   | { status: 'accepted' }
   | { status: 'rejected'; code?: string; message?: string }
-  | { status: 'unavailable' | 'ambiguous' };
+  | { status: 'unavailable'; reason?: UnavailableReason }
+  | { status: 'ambiguous' };
 
 export function registerCommandSocket(socket: WebSocket, agentId: number, tokenHash: string): void {
-  connections.set(socket, { socket, agentId, tokenHash, capable: false });
+  connections.set(socket, { socket, agentId, tokenHash, capable: false, reportsCompletion: false });
 }
 
 export function setCommandCapabilities(socket: WebSocket, payload: unknown): void {
@@ -46,6 +57,7 @@ export function setCommandCapabilities(socket: WebSocket, payload: unknown): voi
   if (!connection) return;
   const capabilities = z.object({ capabilities: z.array(z.string().max(100)).max(20) }).safeParse(payload);
   connection.capable = capabilities.success && capabilities.data.capabilities.includes(CAPABILITY);
+  connection.reportsCompletion = capabilities.success && capabilities.data.capabilities.includes(COMPLETION_CAPABILITY);
 }
 
 export function unregisterCommandSocket(socket: WebSocket): void {
@@ -71,7 +83,7 @@ export function handleCommandAck(socket: WebSocket, payload: unknown): void {
 /** One attempt only. A lost acknowledgment is ambiguous and is never replayed. */
 export async function deliverAgentCommand(
   agentId: number, serverId: number, operation: 'install' | 'uninstall' | 'start' | 'stop',
-  input: Record<string, unknown>, timeoutMs = 15_000,
+  input: Record<string, unknown>, timeoutMs = 15_000, completionCommandId?: string,
 ): Promise<CommandDeliveryResult> {
   if (!Number.isSafeInteger(agentId) || agentId <= 0 || !Number.isSafeInteger(serverId) || serverId <= 0 ||
       !['install', 'uninstall', 'start', 'stop'].includes(operation) ||
@@ -79,9 +91,9 @@ export async function deliverAgentCommand(
     return { status: 'rejected', code: 'INVALID_INPUT' };
   }
   const [agent] = await db.select({ token: agents.token }).from(agents).where(eq(agents.id, agentId)).limit(1);
-  const unavailable = (reason: 'MISSING_IDENTITY' | 'NO_OPEN_AUTHENTICATED_SOCKET' | 'MISSING_LIFECYCLE_CAPABILITY' | 'PENDING_CAPACITY'): CommandDeliveryResult => {
+  const unavailable = (reason: UnavailableReason): CommandDeliveryResult => {
     logger.warn('Lifecycle command unavailable', { agentId, serverId, operation, reason });
-    return { status: 'unavailable' };
+    return { status: 'unavailable', reason };
   };
   if (!agent?.token) return unavailable('MISSING_IDENTITY');
   const connection = [...connections.values()].reverse().find(entry =>
@@ -91,8 +103,9 @@ export async function deliverAgentCommand(
       entry.agentId === agentId && entry.tokenHash === agent.token && entry.socket.readyState === WebSocket.OPEN);
     return unavailable(hasOpenAuthenticatedSocket ? 'MISSING_LIFECYCLE_CAPABILITY' : 'NO_OPEN_AUTHENTICATED_SOCKET');
   }
+  if (completionCommandId && !connection.reportsCompletion) return unavailable('MISSING_COMPLETION_CAPABILITY');
   if (pending.size >= 1000) return unavailable('PENDING_CAPACITY');
-  const commandId = crypto.randomUUID();
+  const commandId = completionCommandId ?? crypto.randomUUID();
   const issuedAt = Date.now();
   const ttl = Math.max(1000, Math.min(timeoutMs, 60_000));
   let message: string;

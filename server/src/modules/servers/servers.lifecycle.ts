@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { agents, games, servers, serverReadiness, type Agent, type Game, type Server } from '../../db/schema';
 import { isUniqueConstraintError } from '../../db/errors';
-import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../../shared/errors';
+import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../shared/errors';
 import { broadcast } from '../../ws';
 import { noteAgentContact } from '../../ws/agent';
 import { ROLES } from '../../shared/permissions';
@@ -20,6 +20,8 @@ import {
 import { triggerAgentAction } from './agent-trigger';
 import type { HeartbeatInput, InstallStatusInput, RunStatusInput } from './servers.validation';
 import { assertGameVisible } from '@/modules/games/games.access';
+import { getServerLibraryFiles } from '@/modules/library-files/library-file-links.controller';
+import { LibraryFileResource } from '@/modules/library-files/library-files.resource';
 import { beginReadiness, checkReadiness, clearReadinessAfterStop, ensureReadinessDeadline, forgetReadiness, hasPendingReadiness, isReadinessVerified } from './servers.readiness';
 import { logger } from '@/shared/utils/logger';
 
@@ -29,10 +31,58 @@ type ServerContext = {
   agent: Agent | undefined;
 };
 
-function startupFailureGuard(server: Server) {
+type LifecycleOperation = 'install' | 'uninstall' | 'start' | 'stop';
+type MaintenanceAction = 'restart' | 'reinstall';
+type MaintenanceRequest = {
+  action: MaintenanceAction;
+  commandId: string;
+  agentId: number;
+  gameId: string;
+  timer: ReturnType<typeof setTimeout>;
+  advancing: boolean;
+};
+const maintenance = new Map<number, MaintenanceRequest>();
+const completedMaintenance = new Map<string, { serverId: number; agentId: number }>();
+
+function clearMaintenance(id: number, request: MaintenanceRequest) {
+  if (maintenance.get(id) !== request) return;
+  clearTimeout(request.timer);
+  maintenance.delete(id);
+}
+
+function isRepeatedMaintenanceReport(id: number, agentId: number | undefined, commandId: string | undefined) {
+  const done = commandId ? completedMaintenance.get(commandId) : undefined;
+  return done?.serverId === id && done.agentId === agentId;
+}
+
+type MaintenanceReport = { completedCommandId?: string; failedCommandId?: string };
+
+function onMaintenanceReport(row: Server, agentId: number | undefined, input: MaintenanceReport, action: MaintenanceAction, confirmed: boolean) {
+  const request = maintenance.get(row.id);
+  if (!request || request.advancing || request.action !== action || request.agentId !== agentId) return;
+  const failed = input.failedCommandId === request.commandId;
+  if (!failed && (!confirmed || input.completedCommandId !== request.commandId)) return;
+
+  completedMaintenance.set(request.commandId, { serverId: row.id, agentId: request.agentId });
+  // Bound remembered receipts so a retry of the first report doesn't roll back
+  // the start/install that its first delivery triggered.
+  if (completedMaintenance.size > 256) completedMaintenance.delete(completedMaintenance.keys().next().value!);
+  if (failed) {
+    clearMaintenance(row.id, request);
+    logger.warn('Server maintenance first step failed', { serverId: row.id, action });
+    return;
+  }
+
+  request.advancing = true;
+  void performLifecycle(row.id, action === 'restart' ? 'start' : 'install', request)
+    .catch((error) => logger.warn('Server maintenance follow-up failed', { serverId: row.id, action, error: String(error) }))
+    .finally(() => clearMaintenance(row.id, request));
+}
+
+function lifecycleFailureGuard(server: Server) {
   const durable = db.select().from(serverReadiness).where(eq(serverReadiness.serverId, server.id)).get();
   return { agentId: server.agentId, status: server.status, pid: server.pid,
-    ...(durable ? { attemptId: durable.attemptId } : {}) };
+    isInstalled: server.isInstalled, installStatus: server.installStatus, attemptId: durable?.attemptId ?? null };
 }
 
 async function loadServerContext(id: number): Promise<ServerContext> {
@@ -47,13 +97,33 @@ async function loadServerContext(id: number): Promise<ServerContext> {
   return { server, game, agent };
 }
 
-/** Build the agent HTTP payload for one lifecycle operation. */
+function usesLibraryFiles(script: string | null | undefined): boolean {
+  return /\bdownloadLibraryFile\s*\(/.test(script ?? '');
+}
+
+function installArchive(server: Server | undefined, game: Game | undefined): string | null {
+  // A file-based install supplies its own packages unless a server archive is explicitly set.
+  return server?.archive || (!usesLibraryFiles(server?.install) ? game?.archive : null) || null;
+}
+
+function canInstall(server: Server | undefined, game: Game | undefined): boolean {
+  return Boolean(installArchive(server, game) || server?.install?.trim());
+}
+
+/** Build the agent WebSocket payload for one lifecycle operation. */
 async function buildAgentPayload(
   server: Server,
   game: Game | undefined,
-  operation: 'install' | 'uninstall' | 'start' | 'stop',
+  operation: LifecycleOperation,
 ): Promise<Record<string, unknown>> {
   const scripts = resolveScripts(server);
+  const script = scripts[operation === 'start' ? 'play' : operation];
+  const files = usesLibraryFiles(script)
+    ? getServerLibraryFiles(server.id).map(file => {
+        const { id, downloadUrl, originalFilename } = new LibraryFileResource(file).toArray();
+        return { id, downloadUrl, originalFilename };
+      })
+    : undefined;
   const base = {
     game_server_id: server.id,
     gamedig_type: resolveGamedigType(server, game),
@@ -65,25 +135,26 @@ async function buildAgentPayload(
     server_port: server.serverPort,
     max_players: server.maxPlayers,
     server_config: server.serverConfig,
+    ...(files?.length ? { library_files: files } : {}),
   };
-  // A server created by get-or-start may not have its own archive yet; fall
-  // back to the linked game's archive so the agent always has something to
-  // download.
-  const archive = server.archive ?? game?.archive ?? null;
-
   switch (operation) {
-    case 'install':
+    case 'install': {
+      if (!canInstall(server, game)) {
+        throw new BadRequestError('This server needs an archive or an Install script');
+      }
+      const archive = installArchive(server, game);
       return {
         ...base,
         archive: archive ? archiveUrlForAgent(archive) : null,
         archive_checksum:
-          server.archiveChecksum ?? (archive ? await checksumForArchiveUrl(archive) : null),
+          archive ? (server.archive ? server.archiveChecksum : null) ?? await checksumForArchiveUrl(archive) : null,
         server_port: server.serverPort,
         max_players: server.maxPlayers,
         server_config: server.serverConfig,
         install_script: scripts.install,
         install_blockly: scripts.installBlockly,
       };
+    }
     case 'uninstall':
       return {
         ...base,
@@ -206,74 +277,138 @@ function assertAgentOwnsServer(server: Server, agent: { id: number } | undefined
   }
 }
 
-async function triggerLifecycle(
-  req: Request,
-  res: Response,
-  operation: 'install' | 'uninstall' | 'start' | 'stop',
+async function performLifecycle(
+  id: number,
+  operation: LifecycleOperation,
+  sequence?: MaintenanceAction | MaintenanceRequest,
 ) {
-  const id = parseServerId(String(req.params.id));
   const { server, game, agent } = await loadServerContext(id);
+  const firstStep = typeof sequence === 'string' ? sequence : undefined;
+  const followUp = typeof sequence === 'object' ? sequence : undefined;
 
   if (!agent) throw new BadRequestError('This server has no agent assigned');
-  if (operation === 'start' && (server.status !== 'stopped' || server.pid != null || server.installStatus === 'installing')) {
-    res.status(202);
-    return ServerResource.make(server);
+  if (firstStep === 'reinstall' && !canInstall(server, game)) {
+    throw new BadRequestError('This server needs an archive or an Install script before it can be reinstalled');
   }
-
+  const runOperation = operation === 'start' || operation === 'stop';
+  const canClaim = (current: Server): boolean => {
+    if (current.agentId !== agent.id) throw new BadRequestError('The server assignment changed; retry the request');
+    if (firstStep && current.gameId !== server.gameId) throw new ConflictError('The linked game changed; retry the request');
+    if (followUp) {
+      if (maintenance.get(id) !== followUp || current.agentId !== followUp.agentId || current.gameId !== followUp.gameId) {
+        throw new ConflictError('Server maintenance expired or the server assignment changed');
+      }
+    } else if (maintenance.has(id)) {
+      if (firstStep) throw new ConflictError('Server maintenance is already in progress');
+      return false;
+    }
+    if (firstStep === 'restart' && current.status !== 'running') {
+      throw new ConflictError('Only a running server can be restarted');
+    }
+    if (firstStep === 'reinstall' && (!current.isInstalled || current.status !== 'stopped' ||
+      current.pid != null || current.installStatus === 'installing')) {
+      throw new ConflictError('Stop the installed server before reinstalling');
+    }
+    if (runOperation && !current.isInstalled) {
+      throw new BadRequestError('This server must be installed before it can be started or stopped');
+    }
+    if (runOperation && current.installStatus !== 'idle') {
+      throw new BadRequestError('This server is not ready to start or stop; check its installation status');
+    }
+    if (operation === 'stop') return current.status === 'running' || current.status === 'starting';
+    return current.installStatus !== 'installing' && current.status === 'stopped' && current.pid == null;
+  };
+  if (!canClaim(server)) return server;
   const optimistic: Partial<typeof servers.$inferInsert> =
-    operation === 'install'
+    !runOperation
       ? { installStatus: 'installing', isInstalled: false }
-      : operation === 'uninstall'
-        ? { isInstalled: false }
-        : operation === 'start'
-          ? { status: 'starting' }
-          : { status: 'stopping' };
+      : { status: operation === 'start' ? 'starting' : 'stopping' };
 
   // Build the payload first: a failure here must not leave an optimistic state.
   const payload = await buildAgentPayload(server, game, operation);
-  let row: Server;
-  if (operation === 'start') {
-    const claimed = db.transaction((tx) => {
-      const value = tx.update(servers).set({ status: 'starting' }).where(and(
-        eq(servers.id, id), eq(servers.agentId, agent.id), eq(servers.status, 'stopped'),
-        isNull(servers.pid), eq(servers.installStatus, server.installStatus),
-      )).returning().get();
-      if (value) ensureReadinessDeadline(value, game, tx);
-      return value;
-    });
-    if (!claimed) {
-      res.status(202);
-      return ServerResource.make((await loadServerContext(id)).server);
-    }
-    row = claimed;
-    broadcast({ type: 'server:status', payload: { id, status: row.status, pid: row.pid, agentId: row.agentId } });
-  } else {
-    row = await persistStatus(id, optimistic);
-  }
+  const { row, previous } = db.transaction((tx) => {
+    const current = tx.select().from(servers).where(eq(servers.id, id)).get();
+    if (!current) throw new NotFoundError('Server not found');
+    if (!canClaim(current)) return { row: current };
+    if (firstStep && maintenance.size >= 64) throw new ServiceUnavailableError('Server maintenance is busy; retry shortly');
+    // The stop payload includes the PID; don't dispatch it for a different process.
+    if (operation === 'stop') payload.pid = current.pid;
+    const row = tx.update(servers).set(optimistic).where(eq(servers.id, id)).returning().get()!;
+    if (operation === 'start') ensureReadinessDeadline(row, game, tx);
+    return { row, previous: current };
+  });
+  if (!previous) return row;
+
+  let request: MaintenanceRequest | undefined;
+  if (firstStep) {
+    request = {
+      action: firstStep, commandId: crypto.randomUUID(), agentId: agent.id, gameId: row.gameId, advancing: false,
+      timer: setTimeout(() => {
+        clearMaintenance(id, request!);
+        logger.warn('Server maintenance confirmation timed out', { serverId: id, action: firstStep });
+      }, 15 * 60_000),
+    };
+    request.timer.unref();
+    maintenance.set(id, request);
+  } else if (followUp) clearMaintenance(id, followUp);
+
   forgetReadiness(id);
+  const failureGuard = lifecycleFailureGuard(row);
+  broadcast({ type: 'server:status', payload: {
+    id, status: row.status, pid: row.pid, agentId: row.agentId,
+    installStatus: row.installStatus, isInstalled: row.isInstalled,
+  } });
   if (operation === 'start') beginReadiness({ server: row, game, agent });
-  void triggerAgentAction(
+  const delivery = await triggerAgentAction(
     agent,
     `/game-servers/${id}/${operation}`,
     payload,
     {
       serverId: id,
       operation,
-      previousStatus: server.status,
-      previousIsInstalled: server.isInstalled,
-      ...(operation === 'start' ? { failureGuard: startupFailureGuard(row) } : {}),
+      previousStatus: previous.status,
+      previousIsInstalled: previous.isInstalled,
+      previousInstallStatus: previous.installStatus,
+      failureGuard,
+      completionCommandId: request?.commandId,
     },
-  ).catch(() => {});
+  );
+  if (request && (delivery.status === 'rejected' || delivery.status === 'unavailable')) clearMaintenance(id, request);
+  if (delivery.status === 'unavailable') {
+    switch (delivery.reason) {
+      case 'MISSING_IDENTITY':
+        throw new ServiceUnavailableError('The assigned agent has no registered identity');
+      case 'NO_OPEN_AUTHENTICATED_SOCKET':
+        throw new ServiceUnavailableError('The assigned agent has no authenticated WebSocket connection. Wait for it to reconnect and retry.');
+      case 'MISSING_LIFECYCLE_CAPABILITY':
+        throw new ServiceUnavailableError('The assigned agent is connected but does not accept lifecycle commands');
+      case 'MISSING_COMPLETION_CAPABILITY':
+        throw new ServiceUnavailableError('Update the assigned agent before using Restart or Reinstall');
+      case 'PENDING_CAPACITY':
+        throw new ServiceUnavailableError('Lifecycle command delivery is busy. Retry shortly.');
+      default:
+        throw new ServiceUnavailableError('The assigned agent is unavailable for lifecycle commands');
+    }
+  }
+  if (delivery.status === 'rejected') {
+    throw new ConflictError(delivery.code === 'NOT_INSTALLED'
+      ? 'The assigned agent has no installed copy of this server.'
+      : `The assigned agent rejected the ${operation} command. Check the agent logs for details.`);
+  }
 
-  res.status(202);
-  return ServerResource.make(row);
+  const current = db.select().from(servers).where(eq(servers.id, id)).get();
+  if (!current) throw new NotFoundError('Server not found');
+  return current;
 }
 
-export async function installServer(req: Request, res: Response) {
-  const { server, game } = await loadServerContext(parseServerId(String(req.params.id)));
-  if (!server.archive && !game?.archive) {
-    throw new BadRequestError('This server has no archive to install');
-  }
+async function triggerLifecycle(req: Request, res: Response, operation: LifecycleOperation, action?: MaintenanceAction) {
+  const id = parseServerId(String(req.params.id));
+  const row = await performLifecycle(id, operation, action);
+  res.status(202);
+  return ServerResource.forViewer(row, req.user?.role);
+}
+
+export function installServer(req: Request, res: Response) {
   return triggerLifecycle(req, res, 'install');
 }
 
@@ -289,6 +424,14 @@ export function stopServer(req: Request, res: Response) {
   return triggerLifecycle(req, res, 'stop');
 }
 
+export function restartServer(req: Request, res: Response) {
+  return triggerLifecycle(req, res, 'stop', 'restart');
+}
+
+export function reinstallServer(req: Request, res: Response) {
+  return triggerLifecycle(req, res, 'uninstall', 'reinstall');
+}
+
 // ── Agent-facing status reporting (agent bearer token required) ────────────
 
 export async function updateInstallStatus(req: Request) {
@@ -298,11 +441,14 @@ export async function updateInstallStatus(req: Request) {
   const [existing] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
   if (!existing) throw new NotFoundError('Server not found');
   assertAgentOwnsServer(existing, req.agent);
+  if (isRepeatedMaintenanceReport(id, req.agent?.id, input.completedCommandId ?? input.failedCommandId)) return ServerResource.make(existing);
 
   let row = await persistStatus(id, {
     isInstalled: input.isInstalled,
     installStatus: input.installStatus ?? (input.isInstalled ? 'idle' : 'failed'),
   }, { agentId: req.agent?.id });
+  onMaintenanceReport(row, req.agent?.id, input, 'reinstall',
+    !row.isInstalled && row.installStatus === 'idle');
 
   if (req.agent) {
     noteAgentContact(req.agent.id);
@@ -311,11 +457,12 @@ export async function updateInstallStatus(req: Request) {
 
   // Atomically consume the one-shot request so a retried success report cannot
   // start the same server twice. Persist before scheduling the command.
-  if (input.isInstalled && row.installStatus === 'idle') {
+  if (input.isInstalled && row.installStatus === 'idle' && !maintenance.has(id)) {
     const context = await loadServerContext(id);
     if (context.agent) {
       const payload = await buildAgentPayload(context.server, context.game, 'start');
       const claimed = db.transaction((tx) => {
+        if (maintenance.has(id)) return;
         const value = tx.update(servers).set({ autoStart: false, status: 'starting' })
           .where(and(eq(servers.id, id), eq(servers.autoStart, true), eq(servers.status, 'stopped'), eq(servers.agentId, context.agent!.id),
             eq(servers.installStatus, 'idle'), eq(servers.isInstalled, true), isNull(servers.pid)))
@@ -330,7 +477,7 @@ export async function updateInstallStatus(req: Request) {
         beginReadiness({ ...context, server: row });
         void triggerAgentAction(context.agent, `/game-servers/${id}/start`, payload, {
           serverId: id, operation: 'start', previousStatus: 'stopped', previousIsInstalled: true,
-          failureGuard: startupFailureGuard(row),
+          failureGuard: lifecycleFailureGuard(row),
         }).catch(() => {});
       }
     }
@@ -348,6 +495,9 @@ export async function updateRunStatus(req: Request) {
   assertAgentOwnsServer(existing, req.agent);
 
   const context = await loadServerContext(id);
+  if (isRepeatedMaintenanceReport(id, req.agent?.id, input.completedCommandId ?? input.failedCommandId)) {
+    return ServerResource.make(context.server);
+  }
   const configured = !!resolveGamedigType(existing, context.game);
   const row = await persistStatus(id, {
     status: input.status,
@@ -370,6 +520,7 @@ export async function updateRunStatus(req: Request) {
     void checkReadiness(id).catch((error) => logger.error('Readiness check failed', { serverId: id, error: String(error) }));
   } else if (row.status !== 'running') forgetReadiness(id);
   if (row.status === 'running' && !configured) logger.debug('Process running without GameDig verification; endpoint health is unverified', { serverId: id });
+  onMaintenanceReport(row, req.agent?.id, input, 'restart', row.status === 'stopped');
   await broadcastServerReady(row);
 
   return ServerResource.make(row);
@@ -434,13 +585,13 @@ export async function getOrStart(req: Request, res: Response) {
     s.agentId != null && agentById.get(s.agentId)?.status === 'online';
 
   // 1. Already running on an online agent.
-  let running = gameServers.find((s) => s.status === 'running' && onlineAgent(s));
+  let running = gameServers.find((s) => s.status === 'running' && onlineAgent(s) && !maintenance.has(s.id));
   if (running?.agentId) {
     const current = await loadServerContext(running.id);
     running = current.server;
     let agent = current.agent;
     let port = running.serverPort ?? current.game?.queryPort ?? null;
-    if (running.status !== 'running' || agent?.status !== 'online') {
+    if (running.status !== 'running' || agent?.status !== 'online' || maintenance.has(running.id)) {
       res.status(202);
       return { message: 'Server execution changed; wait for readiness.', gameId, serverId: running.id };
     }
@@ -457,7 +608,7 @@ export async function getOrStart(req: Request, res: Response) {
         return { message: 'Server endpoint is not yet verified; wait for the ready event.', gameId, serverId: running.id };
       }
       const latest = await loadServerContext(running.id);
-      if (!isReadinessVerified(latest) || latest.agent?.status !== 'online') {
+      if (!isReadinessVerified(latest) || latest.agent?.status !== 'online' || maintenance.has(latest.server.id)) {
         res.status(202);
         return { message: 'Server verification changed; wait for readiness.', gameId, serverId: running.id };
       }
@@ -488,6 +639,11 @@ export async function getOrStart(req: Request, res: Response) {
   }
 
   // 2. Uncertain execution never authorizes a second launch or host failover.
+  const maintained = gameServers.find((server) => maintenance.has(server.id));
+  if (maintained) {
+    res.status(202);
+    return { message: 'Server maintenance is in progress.', gameId, serverId: maintained.id };
+  }
   const starting = gameServers.find((s) => s.status === 'starting' || s.status === 'stopping' || s.status === 'running' || s.pid != null);
   if (starting) {
     if (starting.status === 'starting' || starting.status === 'running') {
@@ -507,6 +663,7 @@ export async function getOrStart(req: Request, res: Response) {
     if (!agent) throw new BadRequestError('The assigned agent is no longer available');
     const payload = await buildAgentPayload(installedStopped, game, 'start');
     const row = db.transaction((tx) => {
+      if (maintenance.has(installedStopped.id)) return;
       const value = tx.update(servers).set({ status: 'starting' }).where(and(
         eq(servers.id, installedStopped.id), eq(servers.status, 'stopped'), eq(servers.agentId, agent.id),
         eq(servers.installStatus, 'idle'), eq(servers.isInstalled, true), isNull(servers.pid),
@@ -530,7 +687,7 @@ export async function getOrStart(req: Request, res: Response) {
         operation: 'start',
         previousStatus: installedStopped.status,
         previousIsInstalled: installedStopped.isInstalled,
-        failureGuard: startupFailureGuard(row),
+        failureGuard: lifecycleFailureGuard(row),
       },
     ).catch(() => {});
     res.status(202);
@@ -540,7 +697,7 @@ export async function getOrStart(req: Request, res: Response) {
   // 4. Installing: preserve uncertain execution even if the host disconnects.
   const installing = gameServers.find((s) => s.installStatus === 'installing');
   if (installing) {
-    if (!installing.autoStart) {
+    if (!installing.autoStart && !maintenance.has(installing.id)) {
       await persistStatus(installing.id, { autoStart: true });
     }
     res.status(202);
@@ -549,7 +706,11 @@ export async function getOrStart(req: Request, res: Response) {
 
   // 5. Auto-install on the least-loaded online agent. Consider every online
   // agent, not just those already linked to this game's servers.
-  if (!game.archive) throw new BadRequestError('This game has no archive to install');
+  const stoppedByAgent = new Map(gameServers.filter(s => s.status === 'stopped' && s.agentId !== null)
+    .map(s => [s.agentId, s]));
+  if (!game.archive && !gameServers.some(s => canInstall(s, game))) {
+    throw new BadRequestError('This game needs an archive or a server with an Install script');
+  }
 
   const allServers = await db
     .select({ agentId: servers.agentId, status: servers.status })
@@ -565,14 +726,12 @@ export async function getOrStart(req: Request, res: Response) {
     .from(agents)
     .where(eq(agents.status, 'online'));
   const agent = onlineAgents
-    .slice()
+    .filter(candidate => canInstall(stoppedByAgent.get(candidate.id), game))
     .sort((a, b) => (loadByAgent.get(a.id) ?? 0) - (loadByAgent.get(b.id) ?? 0))[0];
 
   if (agent) {
     // Never reuse a server that is already running or starting elsewhere.
-    let target = gameServers.find(
-      (s) => s.agentId === agent.id && s.status === 'stopped',
-    );
+    let target = stoppedByAgent.get(agent.id);
     if (!target) {
       try {
         const [created] = await db
@@ -604,13 +763,18 @@ export async function getOrStart(req: Request, res: Response) {
         return { message: 'Server lifecycle already claimed by another request.', gameId, serverId: target.id };
       }
     } else {
+      const archive = installArchive(target, game);
       const payload = await buildAgentPayload(target, game, 'install');
+      if (maintenance.has(target.id)) {
+        res.status(202);
+        return { message: 'Server maintenance is in progress.', gameId, serverId: target.id };
+      }
       const claimed = db
         .update(servers)
         .set({
           autoStart: true,
           installStatus: 'installing',
-          ...(target.archive ? {} : { archive: game.archive }),
+          ...(!target.archive && archive ? { archive } : {}),
         })
         .where(and(eq(servers.id, target.id), eq(servers.agentId, agent.id), eq(servers.status, 'stopped'),
           or(eq(servers.installStatus, 'idle'), eq(servers.installStatus, 'failed')), eq(servers.isInstalled, false), isNull(servers.pid)))
@@ -621,6 +785,7 @@ export async function getOrStart(req: Request, res: Response) {
       }
       void triggerAgentAction(agent, `/game-servers/${target.id}/install`, payload, {
         serverId: target.id, operation: 'install', previousStatus: target.status, previousIsInstalled: target.isInstalled,
+        failureGuard: lifecycleFailureGuard(claimed),
       }).catch(() => {});
       broadcast({ type: 'server:status', payload: { id: target.id, installStatus: 'installing', autoStart: true } });
       res.status(202);
@@ -642,6 +807,7 @@ export async function getOrStart(req: Request, res: Response) {
         operation: 'install',
         previousStatus,
         previousIsInstalled,
+        failureGuard: lifecycleFailureGuard(target),
       },
     ).catch(() => {});
     broadcast({

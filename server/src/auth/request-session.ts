@@ -1,4 +1,4 @@
-import { discordOAuthEnabled } from '@/config';
+import { isDiscordConfigured } from '@/modules/integrations/integrations.service';
 import { parseSessionCookie, validateSessionToken } from '@/auth/session';
 import { UnauthorizedError } from '@/shared/errors';
 
@@ -13,7 +13,7 @@ export async function resolveRequestSession(headers: { authorization?: string; c
   const { session, user } = result;
   if (!session || !user) throw new UnauthorizedError('Invalid or expired session');
   if ((bearer && session.kind === 'web') || (!bearer && session.kind !== 'web')
-    || (session.kind === 'desktop-basic' && (discordOAuthEnabled || user.role !== 'user' || user.email !== null))) {
+    || (session.kind === 'desktop-basic' && (isDiscordConfigured() || user.role !== 'user' || user.email !== null))) {
     throw new UnauthorizedError('Sign in again using the server authentication policy');
   }
   return { ...result, session, user, bearer, token };

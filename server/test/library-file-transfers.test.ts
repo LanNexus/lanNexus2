@@ -1,4 +1,5 @@
 import { afterAll, expect, it, spyOn } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -143,6 +144,7 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
     expect(row.id).not.toBe(attachment.id);
     expect(row.storedFilename).not.toBe(storedFilename);
     expect(row).toMatchObject({ name: item.name, description: item.description, os: item.os, originalFilename: item.originalFilename, size: bytes.length });
+    expect(row.sha1).toBe(createHash('sha1').update(bytes).digest('hex'));
     expect(Buffer.from(await Bun.file(path.join(LIBRARY_FILES_DIR, row.storedFilename)).arrayBuffer())).toEqual(bytes);
     return row;
   }

@@ -11,6 +11,8 @@ import { trackingMessageSchema, sessionsSubscriptionSchema } from '@/modules/pla
 import { querySessions, getSessionStats } from '@/modules/play-sessions/play-sessions.controller';
 import { expireGameRuns, trackGameRun } from '@/modules/play-sessions/play-sessions.tracking';
 import { TRACKING_GRACE_MS, TRACKING_HEARTBEAT_MS } from '@/modules/play-sessions/play-sessions.duration';
+import { hideServerScripts } from '@/modules/servers/servers.resource';
+import { ROLES } from '@/shared/permissions';
 
 let wss: WebSocketServer | null = null;
 
@@ -151,6 +153,18 @@ export function broadcast(event: WSEvent, options: { roles?: string[] } = {}): v
   if (!wss) return;
 
   const message = JSON.stringify(event);
+  let withoutScripts: string | undefined;
+  switch (event.type) {
+    case 'server:created':
+    case 'server:updated':
+      withoutScripts = JSON.stringify({ ...event, payload: hideServerScripts(event.payload) });
+      break;
+    case 'server:ready':
+      withoutScripts = JSON.stringify({
+        ...event, payload: { ...event.payload, server: hideServerScripts(event.payload.server) },
+      });
+      break;
+  }
 
   wss.clients.forEach((ws) => {
     const socket = ws as AuthenticatedSocket;
@@ -165,7 +179,7 @@ export function broadcast(event: WSEvent, options: { roles?: string[] } = {}): v
         }
         return;
       }
-      ws.send(message);
+      ws.send(socket.user.role !== ROLES.ADMIN && withoutScripts !== undefined ? withoutScripts : message);
       if (event.type === 'session:started' || event.type === 'session:updated' || event.type === 'session:ended') {
         void sendSessionsSnapshot(socket);
       }

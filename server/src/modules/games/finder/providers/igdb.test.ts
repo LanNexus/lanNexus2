@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
   BadRequestError,
   BadGatewayError,
@@ -6,31 +6,23 @@ import {
   NotFoundError,
 } from '../../../../shared/errors';
 
-// Stub the config module before importing the provider so the IGDB
-// credentials are present without touching the real environment. The
-// credentials object is read through getters so tests can toggle it
-// without mutating the mocked module exports.
-const credentials = {
-  clientId: 'test-client-id',
-  clientSecret: 'test-client-secret',
-};
+// Run against a separate in-memory database because these tests change the
+// installed integration credentials and stub outbound fetch calls.
+if (process.env.IGDB_PROVIDER_TEST_CHILD !== '1') {
+  it('runs the IGDB provider contracts against isolated integration settings', async () => {
+    const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+      env: { ...process.env, IGDB_PROVIDER_TEST_CHILD: '1', DATABASE_PATH: ':memory:' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect({ exitCode, output: exitCode === 0 ? '' : stdout + stderr }).toEqual({ exitCode: 0, output: '' });
+  });
+} else {
 
-const mockEnv = {
-  get IGDB_CLIENT_ID() {
-    return credentials.clientId;
-  },
-  get IGDB_CLIENT_SECRET() {
-    return credentials.clientSecret;
-  },
-  IGDB_HTTP_TIMEOUT_MS: 5000,
-  FINDER_HTTP_TIMEOUT_MS: 5000,
-};
-
-mock.module('../../../../config', () => ({
-  env: mockEnv,
-  APP_ROOT: '/tmp/lannexus-igdb-test',
-  discordOAuthEnabled: false,
-}));
+const { updateIntegrations } = await import('@/modules/integrations/integrations.service');
+const credentials = { igdbClientId: 'test-client-id', igdbClientSecret: 'test-client-secret' };
 
 const {
   igdbProvider,
@@ -210,6 +202,7 @@ describe('igdbProvider', () => {
   }
 
   beforeEach(() => {
+    updateIntegrations(credentials);
     fetchCalls = [];
     handler = () => gamesResponse([]);
 
@@ -236,24 +229,14 @@ describe('igdbProvider', () => {
   });
 
   it('is not configured when a credential is missing', () => {
-    const original = credentials.clientSecret;
-    credentials.clientSecret = '';
-    try {
-      expect(igdbProvider.configured).toBe(false);
-    } finally {
-      credentials.clientSecret = original;
-    }
+    updateIntegrations({ igdbClientSecret: null });
+    expect(igdbProvider.configured).toBe(false);
   });
 
   it('throws InternalError when searching without credentials', async () => {
-    const original = credentials.clientId;
-    credentials.clientId = '';
-    try {
-      const error = await catchError(igdbProvider.search('zelda'));
-      expect(error).toBeInstanceOf(InternalError);
-    } finally {
-      credentials.clientId = original;
-    }
+    updateIntegrations({ igdbClientId: null });
+    const error = await catchError(igdbProvider.search('zelda'));
+    expect(error).toBeInstanceOf(InternalError);
     expect(fetchCalls).toHaveLength(0);
   });
 
@@ -276,6 +259,22 @@ describe('igdbProvider', () => {
     const tokenCalls = fetchCalls.filter((call) => call.url.includes('id.twitch.tv'));
     expect(tokenCalls).toHaveLength(1);
     expect(fetchCalls).toHaveLength(3);
+  });
+
+  it('fetches a fresh token immediately after credentials rotate', async () => {
+    handler = url => url.includes('id.twitch.tv')
+      ? jsonResponse({ access_token: new URL(url).searchParams.get('client_secret'), expires_in: 7200 })
+      : gamesResponse([]);
+    await igdbProvider.search('first');
+    updateIntegrations({ igdbClientId: 'rotated-client', igdbClientSecret: 'rotated-secret' });
+    fetchCalls = [];
+    await igdbProvider.search('second');
+    expect(fetchCalls).toHaveLength(2);
+    expect(new URL(fetchCalls[0]!.url).searchParams.get('client_id')).toBe('rotated-client');
+    expect(fetchCalls[1]!.init?.headers).toMatchObject({
+      'Client-ID': 'rotated-client',
+      Authorization: 'Bearer rotated-secret',
+    });
   });
 
   it('sends the search query with Client-ID and Bearer authorization headers', async () => {
@@ -428,3 +427,4 @@ describe('igdbProvider', () => {
     expect(fetchCalls).toHaveLength(0);
   });
 });
+}

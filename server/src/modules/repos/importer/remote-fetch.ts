@@ -123,16 +123,20 @@ export function isPrivateAddress(ip: string): boolean {
   return ip.includes(':') ? isPrivateIpv6(ip) : isPrivateIpv4(ip);
 }
 
-async function assertPublicHost(hostname: string, signal: AbortSignal): Promise<void> {
+export async function lookupRemoteAddresses(hostname: string, signal: AbortSignal) {
   signal.throwIfAborted();
   let abort: () => void = () => {};
   const cancelled = new Promise<never>((_resolve, reject) => {
     abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
   });
-  const addresses = await Promise.race([
+  return Promise.race([
     lookup(hostname.replace(/^\[|\]$/g, ''), { all: true, verbatim: true }), cancelled,
   ]).finally(() => signal.removeEventListener('abort', abort));
+}
+
+async function assertPublicHost(hostname: string, signal: AbortSignal): Promise<void> {
+  const addresses = await lookupRemoteAddresses(hostname, signal);
   for (const address of addresses) {
     if (isPrivateAddress(address.address)) {
       throw new BadRequestError('Repository host resolves to a private or reserved address');
@@ -283,22 +287,24 @@ export async function streamResponseToFile(
     onProgress: (progress: RepoDownloadProgress) => void;
     listedBytes?: number;
   },
+  options?: { signal?: AbortSignal; sourceLabel?: string },
 ): Promise<void> {
+  const label = options?.sourceLabel ?? 'Repository';
   if (!response.body) {
-    throw new BadRequestError('Repository returned an empty response');
+    throw new BadRequestError(`${label} returned an empty response`);
   }
 
   const contentLength = Number(response.headers.get('content-length') ?? '0');
   if (contentLength > maxBytes) {
     await response.body?.cancel().catch(() => {});
-    throw new BadRequestError('Repository response exceeds the maximum allowed size');
+    throw new BadRequestError(`${label} response exceeds the maximum allowed size`);
   }
 
   let written = 0;
   const disk = await statfs(path.dirname(destination));
   if (contentLength > disk.bavail * disk.bsize) {
     await response.body.cancel().catch(() => {});
-    throw new ServiceUnavailableError('Insufficient free disk space to download the repository archive');
+    throw new ServiceUnavailableError(`Insufficient free disk space to download the ${label.toLowerCase()} archive`);
   }
   const encoding = response.headers.get('content-encoding');
   // The repository's archive size describes the ZIP itself, including when
@@ -327,7 +333,7 @@ export async function streamResponseToFile(
   const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     written += chunk.length;
     if (written > maxBytes) {
-      callback(new BadRequestError('Repository response exceeds the maximum allowed size'));
+      callback(new BadRequestError(`${label} response exceeds the maximum allowed size`));
       return;
     }
     if (progress) {
@@ -336,7 +342,8 @@ export async function streamResponseToFile(
     }
     callback(null, chunk);
   } });
-  await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), counter, createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+  await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), counter,
+    createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal: options?.signal });
 }
 
 export interface RepoHealth {

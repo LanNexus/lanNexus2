@@ -11,6 +11,7 @@
 import { env } from '../../../../config';
 import { InternalError, BadGatewayError } from '../../../../shared/errors';
 import type { FinderGame, FinderGameDetails, FinderAssets, FinderAsset } from '../types';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
 
 const BASE_URL = 'https://www.steamgriddb.com/api/v2';
 
@@ -36,7 +37,8 @@ interface SteamGridDbGame {
 }
 
 async function request<T>(path: string): Promise<T> {
-  if (!env.STEAMGRIDDB_API_KEY) {
+  const { steamGridDbApiKey } = getIntegrationSettings();
+  if (!steamGridDbApiKey) {
     throw new InternalError('SteamGridDB API key is not configured');
   }
 
@@ -44,7 +46,7 @@ async function request<T>(path: string): Promise<T> {
   try {
     res = await fetch(`${BASE_URL}${path}`, {
       headers: {
-        Authorization: `Bearer ${env.STEAMGRIDDB_API_KEY}`,
+        Authorization: `Bearer ${steamGridDbApiKey}`,
       },
       signal: AbortSignal.timeout(env.FINDER_HTTP_TIMEOUT_MS),
     });
@@ -101,7 +103,7 @@ async function getTopIcon(gameId: number): Promise<string | null> {
 export const steamgridDbProvider = {
   name: 'steamgriddb',
   get configured() {
-    return !!env.STEAMGRIDDB_API_KEY;
+    return Boolean(getIntegrationSettings().steamGridDbApiKey);
   },
 
   async search(query: string): Promise<FinderGame[]> {

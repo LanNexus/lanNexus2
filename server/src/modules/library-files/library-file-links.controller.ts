@@ -1,8 +1,9 @@
 import type { Request, Response } from 'express';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, type SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { gameLibraryFiles, games, libraryFiles, serverLibraryFiles, servers } from '@/db/schema';
 import { assertGameVisible } from '@/modules/games/games.access';
+import { libraryFileVisibilityCondition } from '@/modules/library-files/library-files.access';
 import { LibraryFileResource } from '@/modules/library-files/library-files.resource';
 import type {
   GameLibraryFilesParams,
@@ -11,6 +12,7 @@ import type {
   ServerLibraryFileLinkParams,
 } from '@/modules/library-files/library-file-links.validation';
 import { NotFoundError } from '@/shared/errors';
+import { ROLES } from '@/shared/permissions';
 
 async function requireGame(id: string) {
   const [game] = await db.select({ status: games.status }).from(games).where(eq(games.id, id)).limit(1);
@@ -35,7 +37,7 @@ export async function listGameLibraryFiles(req: Request) {
   assertGameVisible(req, game);
   const rows = await db.select({ file: libraryFiles }).from(gameLibraryFiles)
     .innerJoin(libraryFiles, eq(gameLibraryFiles.libraryFileId, libraryFiles.id))
-    .where(eq(gameLibraryFiles.gameId, id))
+    .where(and(eq(gameLibraryFiles.gameId, id), libraryFileVisibilityCondition(req)))
     .orderBy(asc(libraryFiles.name), asc(libraryFiles.id));
   return { items: LibraryFileResource.collection(rows.map(row => row.file)) };
 }
@@ -58,11 +60,27 @@ export async function detachGameLibraryFile(req: Request, res: Response) {
 export async function listServerLibraryFiles(req: Request) {
   const { id } = req.params as unknown as ServerLibraryFilesParams;
   await requireServer(id);
-  const rows = await db.select({ file: libraryFiles }).from(serverLibraryFiles)
+  if (req.user?.role === ROLES.MODERATOR) {
+    // Moderators can inspect what the server uses without exposing download links.
+    return { items: getServerLibraryFiles(id).map(file => ({
+      id: file.id,
+      name: file.name,
+      description: file.description,
+      os: file.os,
+      originalFilename: file.originalFilename,
+      size: file.size,
+      notForDistribution: file.notForDistribution,
+    })) };
+  }
+  return { items: LibraryFileResource.collection(getServerLibraryFiles(id, libraryFileVisibilityCondition(req))) };
+}
+
+export function getServerLibraryFiles(id: number, visibility?: SQL) {
+  return db.select({ file: libraryFiles }).from(serverLibraryFiles)
     .innerJoin(libraryFiles, eq(serverLibraryFiles.libraryFileId, libraryFiles.id))
-    .where(eq(serverLibraryFiles.serverId, id))
-    .orderBy(asc(libraryFiles.name), asc(libraryFiles.id));
-  return { items: LibraryFileResource.collection(rows.map(row => row.file)) };
+    .where(and(eq(serverLibraryFiles.serverId, id), visibility))
+    .orderBy(asc(libraryFiles.name), asc(libraryFiles.id))
+    .all().map(row => row.file);
 }
 
 export async function attachServerLibraryFile(req: Request) {

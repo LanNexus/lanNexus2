@@ -5,6 +5,8 @@ import { hostSchema, queryTuning } from '../query/query.validation';
 
 export const SERVER_STATUSES = ['stopped', 'starting', 'running', 'stopping'] as const;
 export const SERVER_INSTALL_STATUSES = ['idle', 'installing', 'failed'] as const;
+export const serverDescriptionSchema = z.string().trim().max(2000).nullable()
+  .transform((description) => description || null).optional();
 
 export const updateConfigContentSchema = z.object({
   content: z.string().max(CONFIG_CONTENT_MAX_BYTES)
@@ -36,12 +38,13 @@ const scriptFields = {
 export const createServerSchema = z.object({
   // Optional: a blank name is derived from the linked game ("<Game> Server").
   name: z.string().max(255).optional(),
+  description: serverDescriptionSchema,
   gameId: z.string().min(1).max(64),
   agentId: z.coerce.number().int().positive().nullable().optional(),
   archive: archiveUrlSchema.optional(),
   archiveChecksum: z.string().max(128).optional(),
   executable: z.string().min(1).max(255).optional(),
-  gamedigType: z.string().min(1).max(64).optional(),
+  gamedigType: z.string().min(1).max(64).nullable().optional(),
   queryPort: z.coerce.number().int().min(1).max(65535).optional(),
   serverPort: z.coerce.number().int().min(1).max(65535).optional(),
   maxPlayers: z.coerce.number().int().positive().optional(),
@@ -62,6 +65,9 @@ export const updateServerSchema = createServerSchema
     message: 'At least one field must be provided',
   });
 
+export const updateServerConfigSchema = z.object({ serverConfig: serverConfigSchema }).strict();
+export type UpdateServerConfigInput = z.infer<typeof updateServerConfigSchema>;
+
 export const listServersSchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   perPage: z.coerce.number().int().positive().max(100).optional(),
@@ -76,10 +82,14 @@ export const listServersSchema = z.object({
 export const installStatusSchema = z.object({
   isInstalled: z.boolean(),
   installStatus: z.enum(SERVER_INSTALL_STATUSES).optional(),
+  completedCommandId: z.string().uuid().optional(),
+  failedCommandId: z.string().uuid().optional(),
 });
 
 export const runStatusSchema = z.object({
   status: z.enum(SERVER_STATUSES),
+  completedCommandId: z.string().uuid().optional(),
+  failedCommandId: z.string().uuid().optional(),
   currentPlayers: z.coerce.number().int().min(0).optional(),
   maxPlayers: z.coerce.number().int().positive().optional(),
   pid: z.coerce.number().int().positive().nullable().optional(),

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -118,6 +119,26 @@ function fixtureZip(entries: ZipFixture[]): Buffer {
   end.writeUInt32LE(central.length, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, central, end]);
 }
+
+test('ZIP extracts multiple non-empty entries without accumulating FileHandle warnings', async () => {
+  const root = await temporary();
+  const archive = join(root, 'archive.zip');
+  const output = join(root, 'output');
+  const entries = Array.from({ length: 16 }, (_, i) => ({ name: `file-${i}`, data: `entry ${i}`, deflate: i % 2 === 0 }));
+  await Bun.write(archive, fixtureZip(entries));
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => {
+    if (warning.name === 'MaxListenersExceededWarning' && warning.message.includes('FileHandle')) warnings.push(warning);
+  };
+  process.on('warning', onWarning);
+  try {
+    await extractZip(root, archive, output);
+    for (const entry of entries) expect(await Bun.file(join(output, entry.name)).text()).toBe(entry.data);
+    expect(warnings).toEqual([]);
+  } finally {
+    process.off('warning', onWarning);
+  }
+});
 
 test('ZIP sibling aliases before and after targets are regular copies with target executable mode', async () => {
   const root = await temporary(), zip = join(root, 'archive.zip');
@@ -368,6 +389,10 @@ test('authenticated queue deduplicates before acknowledgment and manages spawned
     input: { game_server_id: 42, play_script: 'if (process.env.AGENT_TOKEN) throw new Error("credential leaked"); await runCommand("sleep 30", installPath, {newWindow:true, detached:true});' } };
   try {
     expect((await runner.accept({ ...command, agentId: 8 })).accepted).toBe(false);
+    const namespace = new Bun.CryptoHasher('sha256').update(config.server).digest('hex');
+    await mkdir(join(root, 'instances', namespace, '7', '42'), { recursive: true });
+    using journal = new Database(join(root, 'authenticated-lifecycle.sqlite'));
+    journal.query('INSERT INTO installed VALUES (?,?,?)').run(namespace, 7, 42);
     expect((await runner.accept(command)).accepted).toBe(true);
     expect((await runner.accept(command)).code).toBe('DUPLICATE');
     for (let i = 0; !reports.some(report => report.status === 'running') && i < 100; i++) await Bun.sleep(25);

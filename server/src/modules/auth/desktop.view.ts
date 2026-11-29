@@ -7,9 +7,25 @@ const brandLogoFile = await packagedBrandLogo.exists()
   : Bun.file(new URL('../../../../client/src/assets/logo.svg', import.meta.url));
 const brandLogo = await brandLogoFile.text();
 
+const failureMessages = {
+  invalid_state: 'This sign-in request is no longer valid. Start a new sign-in from LAN Nexus.',
+  invalid_callback: 'Discord did not return a valid sign-in code. Start a new sign-in from LAN Nexus.',
+  discord_denied: 'Discord authorization was not granted. Retry from LAN Nexus and select Authorize in Discord.',
+  no_email: 'Discord did not provide an email address. Add and verify an email in Discord, then retry from LAN Nexus.',
+  email_not_verified: 'Your Discord email address is not verified. Verify it in Discord, then retry from LAN Nexus.',
+  discord_client_rejected: 'Discord rejected this server’s application credentials. Contact the server administrator.',
+  discord_verifier_rejected: 'Discord rejected the security verification for this sign-in (code_verifier). Start a new sign-in from LAN Nexus.',
+  discord_redirect_rejected: 'Discord rejected the callback URL used for this sign-in (redirect_uri). Contact the server administrator.',
+  discord_grant_rejected: 'Discord rejected the one-time sign-in code (invalid_grant). Start a new sign-in from LAN Nexus.',
+  oauth_error: 'Discord rejected the sign-in code. Start a new sign-in from LAN Nexus. If it keeps failing, contact the server administrator.',
+};
+
+export type DesktopSignInFailure = keyof typeof failureMessages;
+
 type DesktopSignInPage = { logoUrl?: string | null } & (
   | { status: 'pending'; serverName: string; displayName: string; authorizationUrl: string }
-  | { status: 'approved' | 'denied'; serverName: string });
+  | { status: 'approved'; serverName: string }
+  | { status: 'denied'; serverName: string; reason: DesktopSignInFailure });
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -26,7 +42,7 @@ export function renderDesktopSignInPage(page: DesktopSignInPage): string {
 <p class="notice">Only continue if you started this sign-in from your own LAN Nexus desktop. Your Discord password is never shared with LAN Nexus.</p>`
     : page.status === 'approved'
       ? '<div class="status approved">Connected</div><p>Your desktop sign-in has been approved. You can close this tab and return to LAN Nexus.</p>'
-      : '<div class="status denied">Not connected</div><p>We could not complete your Discord sign-in. Return to LAN Nexus and retry sign-in.</p>';
+      : `<div class="status denied">Not connected</div><p>${failureMessages[page.reason]}</p>`;
 
   return `<!doctype html>
 <html lang="en">

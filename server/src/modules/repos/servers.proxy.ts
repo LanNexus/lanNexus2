@@ -6,7 +6,8 @@ import { prepareLibraryFiles, type PreparedLibraryFiles } from '@/modules/librar
 import { zipPlanBytes } from '@/shared/utils/zip-export';
 import { authHeaders, rejectToken, requireToken } from './proxy.service';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
-import { uploadZip } from './multipart-upload';
+import { uploadZip, type UploadProgressOptions } from './multipart-upload';
+import { assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
 
 const UPLOAD_RESPONSE_MAX_BYTES = 10_000_000;
 
@@ -21,18 +22,27 @@ export async function uploadLocalServerToRepo(
   configs: ServerConfig[],
   signal?: AbortSignal,
   libraryFiles?: PreparedLibraryFiles,
+  options: UploadProgressOptions & { lease?: TransferLease } = {},
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
 
-  const plan = exportServer(server, game, configs, libraryFiles ?? await prepareLibraryFiles('server', server.id));
-  zipPlanBytes(plan);
-  const response = await uploadZip(`${baseUrl}/servers`, plan, authHeaders(token), signal).catch((err) => {
-    // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
-    // the real reason; only network failures are "unreachable".
-    if (err instanceof AppError) throw err;
-    throw new BadGatewayError('Repository is unreachable');
-  });
+  const ownedLibraryFiles = libraryFiles ? undefined : await prepareLibraryFiles('server', server.id);
+  let response: Response;
+  try {
+    const plan = exportServer(server, game, configs, libraryFiles ?? ownedLibraryFiles);
+    zipPlanBytes(plan);
+    if (options.lease) assertTransferLease(options.lease);
+    response = await uploadZip(`${baseUrl}/servers`, plan, authHeaders(token), signal, !!options.lease, options).catch((err) => {
+      // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
+      // the real reason; only network failures are "unreachable".
+      if (err instanceof AppError) throw err;
+      throw new BadGatewayError('Repository is unreachable');
+    });
+  } finally {
+    await ownedLibraryFiles?.release();
+  }
+  options.onPhase?.('finalizing');
 
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});

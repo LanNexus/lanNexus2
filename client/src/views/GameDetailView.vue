@@ -8,6 +8,7 @@ import { storeToRefs } from 'pinia';
 import PageLayout from '../components/PageLayout.vue';
 import GameKeys from '../components/GameKeys.vue';
 import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
+import RunScriptPreviews from '../components/RunScriptPreviews.vue';
 import type { PlaySession } from '../api/play-sessions';
 import { getAvatarUrl } from '../api/avatars';
 import type { Game } from '../api/games';
@@ -28,14 +29,6 @@ const gameSessions = computed(() => game.value
 
 const isAdmin = computed(() => user.value?.role === 'admin');
 const isAuthenticated = computed(() => !!user.value);
-
-const SCRIPT_TABS = [
-  { key: 'install', label: 'Install' },
-  { key: 'uninstall', label: 'Uninstall' },
-  { key: 'play', label: 'Play' },
-  { key: 'stop', label: 'Stop' },
-  { key: 'query', label: 'Query' },
-] as const;
 
 let generation = 0;
 const showDeleteModal = ref(false);
@@ -344,26 +337,7 @@ onUnmounted(() => {
         class="mb-6"
       />
 
-      <!-- Run Scripts -->
-      <div
-        v-if="game.install || game.uninstall || game.play || game.stop || game.query"
-        class="mb-6"
-      >
-        <div class="bg-base-100 rounded-xl p-6 shadow">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Run Scripts</h3>
-          <div class="space-y-3">
-            <div v-for="tab in SCRIPT_TABS" :key="tab.key">
-              <div v-if="game[tab.key]" class="border border-base-300 rounded-lg overflow-hidden">
-                <div class="flex items-center justify-between px-4 py-2 bg-base-200 border-b border-base-300">
-                  <span class="text-sm font-medium">{{ tab.label }}</span>
-                  <span class="text-xs opacity-50">{{ tab.key }}.js</span>
-                </div>
-                <pre class="p-4 text-sm font-mono overflow-x-auto bg-base-100 max-h-64"><code>{{ game[tab.key] }}</code></pre>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <RunScriptPreviews :key="game.id" :record="game" />
 
       <!-- Currently Playing -->
       <div v-if="activeSessions.length > 0" class="mb-6">

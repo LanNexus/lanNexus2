@@ -23,6 +23,16 @@ are rejected. Duplicate IDs with identical content are acknowledged without
 running again. Acceptance means queued, not completed; a lost acknowledgment
 does not prove rejection.
 
+Agents advertising `lifecycle:completion:v1` also report the command ID with
+explicit stop and uninstall results. The controller uses a matching successful
+result to advance Restart or Reinstall. Recovery reports and heartbeats do not
+confirm completion of those steps.
+
+Start and stop require a completed installation for the current controller,
+agent, and server, plus an existing install directory. Install, uninstall, and
+run commands cannot overlap for the same server, except that a stop can queue
+behind a start. A stop can still terminate an owned process if its files disappear.
+
 The journal admits at most 1,024 command records, reserving cleanup capacity and
 retaining deduplication through the validity window plus 30 seconds. Completed
 script payloads are compacted; the latest recovery record per controller/agent/
@@ -190,9 +200,10 @@ relevant dedicated-server script/workspace in the server record, not blindly cop
 client scripts. Already accepted commands keep their original payload snapshots;
 later record changes do not rewrite queued work.
 
-- **Install:** requires an archive and SHA-256 checksum. Downloads to
-  `packageFile`; without an install script, extracts the ZIP into `installPath`.
-  With a script, the script controls extraction and setup. Success records the
+- **Install:** requires an archive or a saved Install script. A supplied archive
+  is verified with SHA-256 and downloaded to `packageFile`; without an install
+  script, the agent extracts the ZIP into `installPath`. With a script, the
+  script controls extraction and setup. Success records the
   installation and reports `isInstalled: true`, `installStatus: idle`.
 - **Start:** runs `play_script`, or launches `executable` without arguments when
   no script exists. Exactly one managed foreground process must be launched.
@@ -260,6 +271,12 @@ expected origins), invalid upload paths, and forbidden URL components without
 printing credentials, query strings, or fragments. Saved Download Config block
 URLs must also match the controller origin; changing `AGENT_ACCESS_URL` does not
 rewrite saved scripts.
+
+**Download File** resolves a library ZIP from the server's attachments at command
+dispatch, downloads it from the controller, and writes it using its original ZIP
+filename. Use **Extract Archive** to unpack it. Library downloads use the same
+streaming and size limits as other controller downloads. A file-based Install
+script skips the game archive unless a dedicated server archive is configured.
 
 Install commands have a 60-minute deadline, including download, extraction, and
 saved scripts. Other lifecycle scripts retain their ten-minute deadline.

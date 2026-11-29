@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import express from 'express';
 import { and, eq } from 'drizzle-orm';
-import { OAuth2Tokens } from 'arctic';
+import { Discord, OAuth2RequestError, OAuth2Tokens } from 'arctic';
 import { db } from '@/db/client';
 import { basicCredentials, desktopLogins, eventMembers, events, gameKeys, games, oauthAccounts, playSessions, sessions, users } from '@/db/schema';
 import { authRouter } from '@/modules/auth/auth.routes';
@@ -11,13 +11,17 @@ import { adminRouter } from '@/modules/admin/admin.routes';
 import { errorHandler } from '@/middleware/error';
 import { createSession } from '@/auth/session';
 import { hashToken } from '@/auth/crypto';
-import { discord } from '@/modules/oauth/discord-client';
 import { parseOAuthStateCookie } from '@/auth/oauth-state';
 import { basicLogin } from '@/modules/auth/desktop.service';
 
 const app = express();
+let onDuplicateCallback: (() => void) | undefined;
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use('/api/v1/auth/discord/callback', (req, _res, next) => {
+  if (req.headers['x-test-duplicate-callback']) onDuplicateCallback?.();
+  next();
+});
 app.use('/api/v1', authRouter, desktopAuthRouter, oauthRouter);
 app.use('/api/v1/admin', adminRouter);
 app.use(errorHandler);
@@ -252,18 +256,41 @@ try {
     assert.equal(oauthState.oauthState, state);
     assert(oauthState.oauthCodeVerifier);
     let discordAccount = { id: 'verified-discord-id', username: 'Discord Name', email: 'admin@example.test', verified: true, global_name: null, avatar: null };
-    discord.validateAuthorizationCode = async () => new OAuth2Tokens({ access_token: 'test-discord-token', expires_in: 3600, token_type: 'Bearer' });
+    const testTokens = new OAuth2Tokens({ access_token: 'test-discord-token', expires_in: 3600, token_type: 'Bearer' });
+    const exchangeStarted = Promise.withResolvers<void>();
+    const releaseExchange = Promise.withResolvers<void>();
+    const duplicateArrived = Promise.withResolvers<void>();
+    onDuplicateCallback = duplicateArrived.resolve;
+    let exchangeCount = 0;
+    Discord.prototype.validateAuthorizationCode = async (_code, verifier) => {
+      assert.equal(verifier, oauthState.oauthCodeVerifier);
+      if (++exchangeCount > 1) throw new OAuth2RequestError('invalid_grant', null, null, null);
+      exchangeStarted.resolve();
+      await releaseExchange.promise;
+      return testTokens;
+    };
     globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
       if (String(input) === 'https://discord.com/api/users/@me') {
         return Response.json(discordAccount);
       }
       return realFetch(input, init);
     }, { preconnect: realFetch.preconnect });
-    const callback = await realFetch(`${origin}/api/v1/auth/discord/callback?code=test-code&state=${state}`, {
+    const callbackUrl = `${origin}/api/v1/auth/discord/callback?code=test-code&state=${state}`;
+    const firstCallback = realFetch(callbackUrl, {
       headers: { Host: 'localhost' }, redirect: 'manual',
     });
-    assert.equal(callback.status, 200);
-    assert((await callback.text()).includes('approved'));
+    await exchangeStarted.promise;
+    const duplicateCallback = realFetch(callbackUrl, {
+      headers: { 'X-Test-Duplicate-Callback': '1' }, redirect: 'manual',
+    });
+    await duplicateArrived.promise;
+    releaseExchange.resolve();
+    for (const callback of await Promise.all([firstCallback, duplicateCallback])) {
+      assert.equal(callback.status, 200);
+      assert.match(await callback.text(), /Desktop sign-in approved/);
+    }
+    assert.equal(exchangeCount, 1);
+    Discord.prototype.validateAuthorizationCode = async () => testTokens;
     const completedLogin = db.select().from(desktopLogins).where(eq(desktopLogins.id, start.requestId)).get()!;
     assert.equal(completedLogin.oauthState, null);
     assert.equal(completedLogin.oauthCodeVerifier, null);
@@ -292,7 +319,30 @@ try {
       redirect: 'manual',
     });
     assert.equal(denial.status, 200);
+    assert.match(await denial.text(), /Discord authorization was not granted/);
     assert.equal((await (await request('/auth/desktop/poll', { requestId: denied.requestId, pollSecret: denied.pollSecret })).json()).status, 'denied');
+
+    const unverified = await (await request('/auth/desktop/start', profile)).json();
+    const unverifiedApproval = await approve(unverified);
+    discordAccount = { ...discordAccount, verified: false };
+    const unverifiedCallback = await request(`/auth/discord/callback?code=test-code&state=${unverifiedApproval.state}`);
+    assert.equal(unverifiedCallback.status, 200);
+    assert.match(await unverifiedCallback.text(), /Your Discord email address is not verified/);
+    assert.equal((await (await request('/auth/desktop/poll', { requestId: unverified.requestId, pollSecret: unverified.pollSecret })).json()).status, 'denied');
+    discordAccount = { ...discordAccount, verified: true };
+
+    const rejected = await (await request('/auth/desktop/start', profile)).json();
+    const rejectedApproval = await approve(rejected);
+    const validateAuthorizationCode = Discord.prototype.validateAuthorizationCode;
+    Discord.prototype.validateAuthorizationCode = async () => {
+      throw new OAuth2RequestError('invalid_grant', 'private-provider-details', null, null);
+    };
+    const rejectedCallback = await request(`/auth/discord/callback?code=test-code&state=${rejectedApproval.state}`);
+    Discord.prototype.validateAuthorizationCode = validateAuthorizationCode;
+    assert.equal(rejectedCallback.status, 200);
+    const rejectionPage = await rejectedCallback.text();
+    assert.match(rejectionPage, /Discord rejected the one-time sign-in code \(invalid_grant\)/);
+    assert(!rejectionPage.includes('private-provider-details'));
 
     const newPlayer = await (await request('/auth/desktop/start', profile)).json();
     const newApproval = await approve(newPlayer);

@@ -28,7 +28,7 @@ if (process.env.REPO_UPLOAD_JOBS_TEST_CHILD !== '1') {
 } else {
   const { createApp } = await import('../src/app');
   const { db } = await import('../src/db/client');
-  const { games, repos, users } = await import('../src/db/schema');
+  const { games, repos, servers, users } = await import('../src/db/schema');
   const { createSession } = await import('../src/auth/session');
   const { initWebSocketServer } = await import('../src/ws');
   const { acquireTransfer } = await import('../src/shared/utils/transfer-admission');
@@ -47,13 +47,16 @@ if (process.env.REPO_UPLOAD_JOBS_TEST_CHILD !== '1') {
       await Bun.sleep(5);
     }
   }
-  const incoming: { authorization: string | null; respond: (response: Response) => void }[] = [];
+  const incoming: { pathname: string; bytes: number; authorization: string | null; respond: (response: Response) => void }[] = [];
   const remote = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(req) {
-      await req.arrayBuffer();
+      const body = await req.arrayBuffer();
       const response = deferred<Response>();
-      incoming.push({ authorization: req.headers.get('authorization'), respond: response.resolve });
+      incoming.push({
+        pathname: new URL(req.url).pathname, bytes: body.byteLength,
+        authorization: req.headers.get('authorization'), respond: response.resolve,
+      });
       return response.promise;
     },
   });
@@ -132,13 +135,24 @@ if (process.env.REPO_UPLOAD_JOBS_TEST_CHILD !== '1') {
     incoming[before]!.respond(Response.json({ id: game.id, name: game.name }));
     const done = await terminal(accepted.body.job.id);
     expect(done).toMatchObject({ status: 'succeeded', phase: 'finalizing', error: null });
+    expect(done.progress).toEqual({
+      sentBytes: incoming[before]!.bytes, totalBytes: incoming[before]!.bytes, estimatedSeconds: 0,
+    });
     expect(done.finishedAt).not.toBeNull();
     await until(() => adminEvents.some(event => event.payload?.job?.id === done.id && event.payload.job.status === 'succeeded'), 'terminal notification');
     const events = adminEvents.filter(event => event.type === 'repo:upload:updated' && event.payload.job.id === done.id);
     expect(events.map(event => [event.payload.job.phase, event.payload.job.status])).toEqual([
-      ['preparing', 'running'], ['uploading', 'running'], ['finalizing', 'running'], ['finalizing', 'succeeded'],
+      ['preparing', 'running'], ['preparing', 'running'], ['preparing', 'running'],
+      ['uploading', 'running'], ['finalizing', 'running'], ['finalizing', 'succeeded'],
     ]);
-    expect(events.map(event => event.payload.job.revision)).toEqual([1, 2, 3, 4]);
+    expect(events.map(event => event.payload.job.revision)).toEqual([1, 2, 3, 4, 5, 6]);
+    const plannedSize = events[1]!.payload.job.preparation!.totalBytes;
+    expect(events[1]!.payload.job.preparation).toEqual({
+      writtenBytes: 0, totalBytes: plannedSize, estimatedSeconds: null,
+    });
+    expect(events[2]!.payload.job.preparation).toEqual({
+      writtenBytes: plannedSize, totalBytes: plannedSize, estimatedSeconds: 0,
+    });
     expect(events.every(event => event.payload.instanceId === accepted.body.instanceId)).toBe(true);
     expect(userEvents.filter(event => event.type === 'repo:upload:updated')).toEqual([]);
     expect(JSON.stringify(events)).not.toContain(repo.authToken!);
@@ -255,4 +269,46 @@ if (process.env.REPO_UPLOAD_JOBS_TEST_CHILD !== '1') {
     incoming[before]!.respond(Response.json({ id: activeGame.id, name: activeGame.name }));
     expect((await terminal(active.job.id)).status).toBe('succeeded');
   }, 30_000);
+
+  it('runs server uploads in the background and exposes progress through the shared snapshot', async () => {
+    const server = db.insert(servers).values({ name: 'Dedicated server', gameId: newGame().id }).returning().get()!;
+    const prefix = `${origin}/api/v1/repos/${repo.id}`;
+    const upload = (suffix: string, cookie = adminCookie) => fetch(`${prefix}/servers/${suffix}`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverId: String(server.id) }),
+    });
+    const snapshot = () => fetch(`${prefix}/upload-jobs`, { headers: { Cookie: adminCookie } });
+    expect((await upload('upload-jobs', userCookie)).status).toBe(403);
+    const events = await connect(adminCookie);
+    const before = incoming.length;
+    const accepted = await upload('upload-jobs');
+    expect(accepted.status).toBe(202);
+    const { job, instanceId } = await accepted.json();
+    expect(job).toMatchObject({ kind: 'server', serverId: String(server.id), phase: 'preparing', progress: null });
+    await until(() => incoming.length === before + 1, 'server upload');
+    const remote = incoming[before]!;
+    try {
+      expect(remote.pathname).toBe('/servers');
+      const duplicate = await upload('upload-jobs');
+      expect((await duplicate.json()).job.id).toBe(job.id);
+      expect((await upload('upload')).status).toBe(409);
+      const gameSnapshot = await request('GET');
+      expect(gameSnapshot.status).toBe(200);
+      expect((await gameSnapshot.json()).items.some((item: RepoUploadJob) => item.id === job.id)).toBe(false);
+      await until(() => current(job.id).phase === 'finalizing', 'repository confirmation');
+      const saved = await (await snapshot()).json();
+      expect(saved.instanceId).toBe(instanceId);
+      expect(saved.items.find((item: RepoUploadJob) => item.id === job.id)).toMatchObject({
+        status: 'running', phase: 'finalizing',
+        preparation: { writtenBytes: expect.any(Number), totalBytes: expect.any(Number), estimatedSeconds: 0 },
+        progress: { sentBytes: remote.bytes, totalBytes: remote.bytes },
+      });
+    } finally {
+      remote.respond(Response.json({ id: String(server.id), name: server.name }));
+    }
+    expect(await terminal(job.id)).toMatchObject({ status: 'succeeded' });
+    await until(() => events.some(event => event.type === 'repo:server-upload:updated' &&
+      event.payload.job.id === job.id && event.payload.job.status === 'succeeded'), 'server upload completed');
+  });
 }

@@ -9,6 +9,7 @@ import { parseServerId } from '../servers/parse-id';
 import { removeRemoteServer, uploadLocalServerToRepo } from './servers.proxy';
 import { importServerFromRepo } from './importer/servers.importer';
 import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
+import { reserveRepoUpload } from '@/modules/repos/upload-reservations';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
 import type { ListRemoteServersQuery, UploadRepoServerInput } from './repos.servers.validation';
 
@@ -101,8 +102,18 @@ export async function uploadRepoServer(req: Request, res: Response) {
   const { serverId } = req.body as UploadRepoServerInput;
   const repo = await findRepoOrFail(Number(id));
 
-  const { server, game, configs, libraryFiles } = await loadServerForExport(parseServerId(serverId));
-  return withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles));
+  const localId = parseServerId(serverId);
+  const releaseReservation = reserveRepoUpload(repo.id, String(localId), 'server');
+  try {
+    const { server, game, configs, libraryFiles } = await loadServerForExport(localId);
+    try {
+      return await withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles));
+    } finally {
+      await libraryFiles.release();
+    }
+  } finally {
+    releaseReservation();
+  }
 }
 
 /** Remove a server from a registered repository. */

@@ -76,13 +76,18 @@ export const BLOCK_TYPES = {
     TEXT_PAD_END: 'text_pad_end',
     TEXT_LENGTH: 'text_length_value',
     TEXT_IF_EQUAL: 'text_if_equal',
+    TEXT_REPLACE_PATTERN: 'text_replace_pattern',
     TEXT_CHAR_CODE: 'text_char_code',
     ASSERT_TEXT_LENGTH: 'assert_text_length',
     FOR_INDEX: 'for_index',
     ASSIGN_VARIABLE: 'assign_variable',
     FIND_REPLACE_IN_FILE: 'find_replace_in_file',
+    SET_INI_VALUE: 'set_ini_value',
+    SET_GVAS_NAME: 'set_gvas_name',
+    FIND_SUBFOLDER: 'find_subfolder',
     APPEND_FILE: 'append_file',
     DOWNLOAD_SERVER_CONFIG: 'download_server_config',
+    DOWNLOAD_LIBRARY_FILE: 'download_library_file',
     PACKAGE_FILE: 'package_file_variable',
     PACKAGE_LOCATION: 'package_location_variable',
     EXTRACT_ARCHIVE: 'extract_archive',
@@ -1494,6 +1499,21 @@ export const registerBlocks = (blockly: typeof Blockly) => {
         };
     }
 
+    if (!blockly.Blocks[BLOCK_TYPES.TEXT_REPLACE_PATTERN]) {
+        blockly.Blocks[BLOCK_TYPES.TEXT_REPLACE_PATTERN] = {
+            init() {
+                this.appendDummyInput().appendField('Replace Text by Pattern');
+                this.appendValueInput('TEXT').setCheck('String').appendField('Text');
+                this.appendValueInput('PATTERN').setCheck('String').appendField('Pattern');
+                this.appendValueInput('REPLACEMENT').setCheck('String').appendField('Replace With');
+                this.setInputsInline(false);
+                this.setOutput(true, 'String');
+                this.setColour('#d7c768');
+                this.setTooltip('Replace every match of a regular expression with literal text.');
+            },
+        };
+    }
+
     const valueBlocks: Array<{ type: string; label: string; inputs: Array<[string, string, string | string[]]>; output: string; colour: string }> = [
         { type: BLOCK_TYPES.TO_BIGINT, label: 'BigInt', inputs: [['VALUE', 'value', ['String', 'Number', 'BigInt']]], output: 'BigInt', colour: '#4772ad' },
         { type: BLOCK_TYPES.BIGINT_AS_UINT_N, label: 'BigInt.asUintN', inputs: [['BITS', 'bits', 'Number'], ['VALUE', 'value', 'BigInt']], output: 'BigInt', colour: '#4772ad' },
@@ -1720,6 +1740,65 @@ export const registerBlocks = (blockly: typeof Blockly) => {
         };
     }
 
+    if (!blockly.Blocks[BLOCK_TYPES.SET_INI_VALUE]) {
+        blockly.Blocks[BLOCK_TYPES.SET_INI_VALUE] = {
+            init() {
+                this.appendDummyInput().appendField('Update INI File');
+                this.appendValueInput('PATH').setCheck('String').appendField('Folder');
+                this.appendValueInput('NAME').setCheck('String').appendField('File Name');
+                this.appendDummyInput()
+                    .appendField('Section').appendField(new blockly.FieldTextInput(''), 'SECTION');
+                this.appendDummyInput()
+                    .appendField('Setting Key').appendField(new blockly.FieldTextInput(''), 'KEY');
+                this.appendValueInput('VALUE').setCheck('String').appendField('New Value');
+                this.setInputsInline(false);
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#5b93d4');
+                this.setTooltip('Replace the value of an existing setting in a desktop game’s INI file. Enter the section without brackets and the key without the equals sign. An empty new value keeps the current setting.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.SET_GVAS_NAME]) {
+        blockly.Blocks[BLOCK_TYPES.SET_GVAS_NAME] = {
+            init() {
+                this.appendDummyInput().appendField('Set Unreal Save Name');
+                this.appendValueInput('FILE').setCheck('String').appendField('Local AppData File');
+                for (const [id, label] of [
+                    ['SAVE_CLASS', 'Save Class'],
+                    ['PROPERTY', 'Struct Property'],
+                    ['STRUCT_TYPE', 'Struct Type'],
+                    ['FIELD', 'Name Field'],
+                ]) {
+                    this.appendDummyInput().appendField(label).appendField(new blockly.FieldTextInput(''), id);
+                }
+                this.appendValueInput('TEMPLATE').setCheck('String').appendField('Empty Save (Base64)');
+                this.appendValueInput('VALUE').setCheck('String').appendField('New Name');
+                this.setInputsInline(false);
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#5b93d4');
+                this.setTooltip('Update a name property in a UE4 SaveGame. Use the empty save template only when the file is absent. An empty name leaves the file unchanged.');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.FIND_SUBFOLDER]) {
+        blockly.Blocks[BLOCK_TYPES.FIND_SUBFOLDER] = {
+            init() {
+                this.appendDummyInput().appendField('Find Matching Subfolder');
+                this.appendValueInput('DIRECTORY').setCheck('String').appendField('Parent Folder');
+                this.appendValueInput('PATTERN').setCheck('String').appendField('Folder Name Pattern');
+                this.appendStatementInput('FILES').setCheck(BLOCK_TYPES.LINE).appendField('Required File Names');
+                this.setInputsInline(false);
+                this.setOutput(true, 'String');
+                this.setColour('#5b93d4');
+                this.setTooltip('Return the name of the only matching subfolder. The parent is relative to the game installation. The folder name pattern is a regular expression. In file names, * stands for the subfolder name.');
+            },
+        };
+    }
+
     if (!blockly.Blocks[BLOCK_TYPES.APPEND_FILE]) {
         blockly.Blocks[BLOCK_TYPES.APPEND_FILE] = {
             init() {
@@ -1826,6 +1905,21 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                     b.initSvg?.(); b.render?.();
                     if (b.outputConnection) conn.connect(b.outputConnection);
                 });
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.DOWNLOAD_LIBRARY_FILE]) {
+        blockly.Blocks[BLOCK_TYPES.DOWNLOAD_LIBRARY_FILE] = {
+            init() {
+                this.appendDummyInput()
+                    .appendField('Download File')
+                    .appendField(new ServerContextDropdown(() => serverContextOptions(this, 'LIBRARY_FILE_ID')), 'LIBRARY_FILE_ID');
+                this.appendValueInput('DEST_PATH').setCheck('String').appendField('To Folder');
+                this.setPreviousStatement(true, 'COMMAND');
+                this.setNextStatement(true, 'COMMAND');
+                this.setColour('#5b93d4');
+                this.setTooltip('Download an attached library ZIP using its original filename. Leave the folder blank to download to the server install folder.');
             },
         };
     }
@@ -2665,6 +2759,53 @@ export const registerGenerators = (Blockly: any) => {
 `;
     });
 
+    register(BLOCK_TYPES.SET_INI_VALUE, (block: any) => {
+        const path = expressionInput(block, 'PATH', '""');
+        const name = expressionInput(block, 'NAME', '""');
+        const section = JSON.stringify(block.getFieldValue('SECTION'));
+        const key = JSON.stringify(block.getFieldValue('KEY'));
+        const value = expressionInput(block, 'VALUE', '""');
+        // Desktop builds without this helper can still run the rest of the script.
+        return `if (typeof setIniValue === "function") {
+  await setIniValue(
+    ${path},
+    ${name},
+    ${section},
+    ${key},
+    ${value}
+  );
+}
+`;
+    });
+
+    register(BLOCK_TYPES.SET_GVAS_NAME, (block: any) => {
+        const file = expressionInput(block, 'FILE', '""');
+        const template = expressionInput(block, 'TEMPLATE', '""');
+        const fields = ['SAVE_CLASS', 'PROPERTY', 'STRUCT_TYPE', 'FIELD']
+            .map((field) => JSON.stringify(block.getFieldValue(field)));
+        const value = expressionInput(block, 'VALUE', '""');
+        return `if (typeof setGvasName === "function") {
+  try {
+    await setGvasName(${file}, ${template}, ${fields.join(', ')}, ${value});
+  } catch (error) {
+    console.warn(String(error));
+  }
+}
+`;
+    });
+
+    register(BLOCK_TYPES.FIND_SUBFOLDER, (block: any) => {
+        const directory = expressionInput(block, 'DIRECTORY', '""');
+        const pattern = expressionInput(block, 'PATTERN', '""');
+        const files: string[] = [];
+        let line = block.getInputTargetBlock('FILES');
+        while (line?.type === BLOCK_TYPES.LINE) {
+            files.push(expressionInput(line, 'VALUE_INPUT', '""'));
+            line = line.getNextBlock();
+        }
+        return [`(await findSubfolder(installPath, ${directory}, ${pattern}, [${files.join(', ')}]))`, jsGenerator.ORDER_ATOMIC];
+    });
+
     register(BLOCK_TYPES.APPEND_FILE, (block: any) => {
         const path =
             jsGenerator.valueToCode(block, 'PATH', jsGenerator.ORDER_ATOMIC) ||
@@ -2699,6 +2840,12 @@ export const registerGenerators = (Blockly: any) => {
         const configUrl = configs.find((c) => c.name === configName)?.url ?? '';
 
         return `await downloadServerConfig(${JSON.stringify(configName)}, ${destPath}, ${JSON.stringify(configName)}, ${JSON.stringify(configUrl)});\n`;
+    });
+
+    register(BLOCK_TYPES.DOWNLOAD_LIBRARY_FILE, (block: any) => {
+        const id = block.getFieldValue('LIBRARY_FILE_ID') ?? '__none__';
+        const destination = jsGenerator.valueToCode(block, 'DEST_PATH', jsGenerator.ORDER_ATOMIC) || '""';
+        return `await downloadLibraryFile(${JSON.stringify(id)}, ${destination});\n`;
     });
 
     register(BLOCK_TYPES.GET_CONFIG_VALUE, (block: any) => {
@@ -2751,6 +2898,12 @@ export const registerGenerators = (Blockly: any) => {
     register(BLOCK_TYPES.TEXT_LENGTH, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).length`, jsGenerator.ORDER_MEMBER]);
     register(BLOCK_TYPES.TEXT_CHAR_CODE, (block: any) => [`(${expressionInput(block, 'TEXT', '""')}).charCodeAt(${expressionInput(block, 'INDEX', '0')})`, jsGenerator.ORDER_FUNCTION_CALL]);
     register(BLOCK_TYPES.TEXT_IF_EQUAL, (block: any) => [`(${expressionInput(block, 'LEFT', '""')} === ${expressionInput(block, 'RIGHT', '""')} ? ${expressionInput(block, 'THEN', '""')} : ${expressionInput(block, 'ELSE', '""')})`, jsGenerator.ORDER_ATOMIC]);
+    register(BLOCK_TYPES.TEXT_REPLACE_PATTERN, (block: any) => {
+        const text = expressionInput(block, 'TEXT', '""');
+        const pattern = expressionInput(block, 'PATTERN', '""');
+        const replacement = expressionInput(block, 'REPLACEMENT', '""');
+        return [`(${text}).replace(new RegExp(${pattern}, "gu"), () => ${replacement})`, jsGenerator.ORDER_FUNCTION_CALL];
+    });
     register(BLOCK_TYPES.ASSERT_TEXT_LENGTH, (block: any) => {
         const text = expressionInput(block, 'TEXT', '""');
         const min = Number(block.getFieldValue('MIN'));

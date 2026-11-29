@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { mkdirSync, chmodSync } from 'node:fs';
+import { mkdirSync, chmodSync, lstatSync } from 'node:fs';
 import { mkdir, rm, readdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -77,7 +77,7 @@ export class JobRunner {
   async accept(value: unknown): Promise<CommandAcceptance> {
     if (!backendReady()) return { accepted: false, code: 'BACKEND_UNAVAILABLE' };
     if (this.closed) return { accepted: false, code: 'SHUTTING_DOWN' };
-    if (new URL(this.config.server).protocol !== 'https:' && !(this.config as AgentConfig & {allowInsecureExecution?: boolean}).allowInsecureExecution) return { accepted: false, code: 'INSECURE_TRANSPORT' };
+    if (new URL(this.config.server).protocol !== 'https:' && !this.config.allowInsecureExecution) return { accepted: false, code: 'INSECURE_TRANSPORT' };
     const parsed = executionCommandSchema.safeParse(value);
     if (!parsed.success) return { accepted: false, code: 'INVALID_COMMAND' };
     const command = parsed.data;
@@ -99,6 +99,21 @@ export class JobRunner {
     const cleanup = command.operation === 'stop' || command.operation === 'uninstall';
     if (this.pending.length + this.active >= (cleanup ? 64 + CLEANUP_RESERVE : 64)) return { accepted: false, code: 'QUEUE_FULL' };
     try {
+      const changesInstallation = command.operation === 'install' || command.operation === 'uninstall';
+      const inFlight = this.db.query<{ operation: string }, [string, number, number]>(`SELECT json_extract(command,'$.operation') AS operation
+        FROM commands WHERE controller=? AND agent=? AND server=? AND status IN ('queued','running')`)
+        .all(this.namespace, command.agentId, command.serverId);
+      if (inFlight.some(({ operation }) => changesInstallation || operation !== 'start' || command.operation !== 'stop')) {
+        return { accepted: false, code: 'BUSY' };
+      }
+      // A stop must still be able to clean up a worker we own if its files vanished.
+      if (!changesInstallation && !(command.operation === 'stop' && this.managed.has(command.serverId))) {
+        const installed = this.db.query('SELECT 1 FROM installed WHERE controller=? AND agent=? AND server=?')
+          .get(this.namespace, command.agentId, command.serverId);
+        if (!installed || !lstatSync(this.installRoot(command), { throwIfNoEntry: false })?.isDirectory()) {
+          return { accepted: false, code: 'NOT_INSTALLED' };
+        }
+      }
       this.retireOldIdentities();
       this.maintainHistory();
       const history = this.db.query<{count: number}, []>('SELECT count(*) AS count FROM commands').get()!.count;
@@ -120,6 +135,7 @@ export class JobRunner {
         if (replaceable) this.db.query('DELETE FROM commands WHERE controller=? AND id=?').run(this.namespace, replaceable.id);
         this.db.query('INSERT INTO commands(controller,id,agent,server,command,status,digest) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(this.namespace, command.commandId, command.agentId, command.serverId, serialized, 'queued', digest);
+        if (changesInstallation) this.clearInstalled(command);
       })();
     } catch (error) {
       this.logger.error('Lifecycle admission persistence failed; command not accepted', error);
@@ -160,6 +176,7 @@ export class JobRunner {
         if (row.status === 'interrupted') {
           this.logger.warn(`[server=${row.server} job=${row.id}] interrupted by agent restart; script will not be replayed`);
           if (command.operation === 'install' || command.operation === 'uninstall') {
+            this.clearInstalled(command);
             this.enqueueReport(command, 'install', { isInstalled: false, installStatus: 'failed' });
           } else this.enqueueReport(command, 'run', { status: 'stopped', pid: null });
           this.status(command, 'failed');
@@ -360,15 +377,29 @@ export class JobRunner {
   private finishInstall(command: ExecutionCommand, installed: boolean, status: 'completed' | 'failed'): void {
     this.db.transaction(() => {
       if (installed) this.db.query('INSERT OR IGNORE INTO installed VALUES (?,?,?)').run(this.namespace, command.agentId, command.serverId);
-      else this.db.query('DELETE FROM installed WHERE controller=? AND agent=? AND server=?').run(this.namespace, command.agentId, command.serverId);
+      else this.clearInstalled(command);
       this.status(command, status);
-      this.enqueueReport(command, 'install', { isInstalled: installed, installStatus: status === 'failed' ? 'failed' : 'idle' });
+      this.enqueueReport(command, 'install', {
+        isInstalled: installed,
+        installStatus: status === 'failed' ? 'failed' : 'idle',
+        ...(command.operation === 'uninstall'
+          ? { [status === 'completed' ? 'completedCommandId' : 'failedCommandId']: command.commandId }
+          : {}),
+      });
     })();
     this.flushReports();
   }
 
+  private clearInstalled(command: ExecutionCommand): void {
+    this.db.query('DELETE FROM installed WHERE controller=? AND agent=? AND server=?').run(this.namespace, command.agentId, command.serverId);
+  }
+
+  private installRoot(command: ExecutionCommand): string {
+    return resolve(this.config.dataDir, 'instances', this.namespace, String(command.agentId), String(command.serverId));
+  }
+
   private async execute(command: ExecutionCommand): Promise<void> {
-    const root = resolve(this.config.dataDir, 'instances', this.namespace, String(command.agentId), String(command.serverId));
+    const root = this.installRoot(command);
     const prefix = `[server=${command.serverId} job=${command.commandId} op=${command.operation}]`;
     let worker: ChildProcess | undefined;
     if (command.agentId !== this.client.agentId) {
@@ -379,7 +410,9 @@ export class JobRunner {
     try {
       if (['install', 'uninstall', 'start'].includes(command.operation) && this.managed.has(command.serverId)) throw new Error('Server already has a managed process; stop it first');
       this.status(command, 'running');
-      await mkdir(root, { recursive: true, mode: 0o700 });
+      if (command.operation === 'install' || command.operation === 'uninstall') {
+        await mkdir(root, { recursive: true, mode: 0o700 });
+      }
       const env = workerEnvironment(root);
       worker = fork(resolve(import.meta.dir, 'script-worker.ts'), [], {
         cwd: root, detached: process.platform !== 'win32', env,
@@ -454,9 +487,13 @@ export class JobRunner {
           if (!await this.terminate(managed)) throw new Error('Server process termination not confirmed');
           this.releaseManaged(command.serverId, managed);
         }
-        await this.report(command, 'run', { status: 'stopped', pid: null });
+        this.db.transaction(() => {
+          this.status(command, 'completed');
+          this.enqueueReport(command, 'run', { status: 'stopped', pid: null, completedCommandId: command.commandId });
+        })();
+        this.flushReports();
       }
-      this.status(command, 'completed');
+      if (command.operation === 'start') this.status(command, 'completed');
       this.logger.info(`${prefix} completed`);
     } catch (error) {
       if (worker) {
@@ -473,7 +510,10 @@ export class JobRunner {
       if (command.operation === 'install' || command.operation === 'uninstall') {
         this.finishInstall(command, false, 'failed');
       }
-      else if (!this.managed.has(command.serverId)) await this.report(command, 'run', { status: 'stopped', pid: null });
+      else if (!this.managed.has(command.serverId)) await this.report(command, 'run', {
+        status: 'stopped', pid: null,
+        ...(command.operation === 'stop' ? { failedCommandId: command.commandId } : {}),
+      });
     }
   }
 

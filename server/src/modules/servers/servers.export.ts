@@ -8,6 +8,7 @@ import { acquireTransferLease, assertTransferLease, type TransferLease } from '@
 import { z } from 'zod';
 import { prepareLibraryFiles, emptyLibraryFilesBundle, libraryFilesBundleSchema, extractLibraryFile, validateExtractedLibraryFiles, assertLibraryFilesMatch, insertLibraryFiles, type PreparedLibraryFiles, type ExtractedLibraryFile, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
+import { serverDescriptionSchema } from '@/modules/servers/servers.validation';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { agents, games, serverConfigs, servers, type Game, type Server, type ServerConfig } from '../../db/schema';
@@ -82,6 +83,7 @@ export function exportServer(
 export const serverManifestSchema = z
   .object({
     name: z.string().min(1).max(255),
+    description: serverDescriptionSchema,
     libraryFiles: libraryFilesBundleSchema.optional(),
     nameAuto: z.boolean().optional(),
     // Optional so a manifest that only carries game_name can still be imported.
@@ -193,7 +195,7 @@ export async function importServerFromPath(
     }
     const data = parsed.data;
     if (opts.expectedLibraryFiles !== undefined) assertLibraryFilesMatch(data.libraryFiles, opts.expectedLibraryFiles);
-    await validateExtractedLibraryFiles(data.libraryFiles, libraryFiles, signal);
+    const validatedLibraryFiles = await validateExtractedLibraryFiles(data.libraryFiles, libraryFiles, signal);
 
     // Resolve the game by id, then by name.
     let game: Game | undefined;
@@ -250,6 +252,7 @@ export async function importServerFromPath(
         .insert(servers)
         .values({
           name: data.name,
+          description: data.description ?? null,
           nameAuto: data.nameAuto ?? false,
           gameId: game.id,
           agentId,
@@ -279,7 +282,7 @@ export async function importServerFromPath(
         .returning().all();
 
       // Commit config metadata with the server, only after every stream closed.
-      insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, libraryFiles);
+      insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, validatedLibraryFiles);
       for (const entry of extracted) {
         if (!entry.name.startsWith('configs/')) continue;
         const original = path.basename(entry.name);
@@ -331,7 +334,7 @@ export async function loadServerForExport(id: number): Promise<{
   server: Server;
   game?: { id: string; name: string };
   configs: ServerConfig[];
-  libraryFiles: PreparedLibraryFiles;
+  libraryFiles: Awaited<ReturnType<typeof prepareLibraryFiles>>;
 }> {
   const [server] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
   if (!server) throw new NotFoundError('Server not found');

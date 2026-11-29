@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import BlocklyEditor from './BlocklyEditor.vue';
-import type { EditorType, ServerConfig } from '../blocky';
+import type { EditorType, ServerConfig, ServerLibraryFile } from '../blocky';
 
 const props = defineProps<{
   /** Install script source */
@@ -28,6 +28,7 @@ const props = defineProps<{
   serverConfigs?: ServerConfig[];
   /** Current server field definitions; never runtime values. */
   serverConfigFields?: { key: string }[];
+  serverLibraryFiles?: ServerLibraryFile[];
   /** Show the Custom Vars category */
   customVars?: boolean;
 }>();
@@ -202,6 +203,7 @@ defineExpose({ flush: flushActiveTab });
               :editor-type="editorType"
               :include-game-key="includeGameKey"
               :server-configs="serverConfigs"
+              :server-library-files="serverLibraryFiles"
               :server-config-fields="serverConfigFields"
               :custom-vars="customVars"
               :fullscreen="isFullscreen"
