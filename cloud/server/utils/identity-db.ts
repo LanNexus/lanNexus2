@@ -54,6 +54,16 @@ export function openIdentityDb(path: string) {
       codeHash TEXT, accountId TEXT REFERENCES accounts(id) ON DELETE CASCADE, verifierVersion INTEGER
     );
     CREATE INDEX IF NOT EXISTS identity_lan_session_replica ON lan_session_requests(replicaId);
+    CREATE TABLE IF NOT EXISTS discord_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1), clientId TEXT, clientSecret TEXT, redirectUri TEXT, revision INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS discord_links (
+      discordId TEXT PRIMARY KEY, accountId TEXT NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS discord_oauth_requests (
+      stateHash TEXT PRIMARY KEY, verifier TEXT NOT NULL, expiresAt INTEGER NOT NULL, revision INTEGER NOT NULL,
+      lanSignIn TEXT, linkAccountId TEXT REFERENCES accounts(id) ON DELETE CASCADE, linkSessionHash TEXT
+    );
   `);
   db.transaction(() => {
     if (!db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version) {

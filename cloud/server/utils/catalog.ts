@@ -152,14 +152,14 @@ export function browseCatalogPath(event: H3Event) {
     : null;
 }
 
-export function requireCatalogAccess(event: H3Event) {
+export function requireCatalogAccess(event: H3Event, authorizationHeader = 'authorization') {
   setResponseHeader(event, 'Cache-Control', 'no-store');
   const { catalogToken, catalogPath } = useRuntimeConfig(event);
   if (!/^[A-Za-z0-9_-]{32,512}$/.test(catalogToken)) {
     throw createError({ statusCode: 503, statusMessage: 'Cloud catalog is not configured' });
   }
 
-  const token = /^Bearer ([A-Za-z0-9_-]{32,512})$/i.exec(getHeader(event, 'authorization') ?? '')?.[1];
+  const token = /^Bearer ([A-Za-z0-9_-]{32,512})$/i.exec(getHeader(event, authorizationHeader) ?? '')?.[1];
   if (!token || !timingSafeEqual(
     createHash('sha256').update(token).digest(),
     createHash('sha256').update(catalogToken).digest(),

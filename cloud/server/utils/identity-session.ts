@@ -24,7 +24,8 @@ export function publicCloudAccount(db: Database, { id, username, displayName, em
     SELECT r.id, r.name FROM replicas r JOIN enrollments e ON r.id = e.replicaId
     WHERE e.accountId = ? ORDER BY r.name
   `).all(id);
-  return { username, displayName, email, avatarOptions: avatar ? JSON.parse(avatar) as Record<string, unknown> : null, themeMode, replicas };
+  const discordLinked = Boolean(db.query('SELECT 1 FROM discord_links WHERE accountId = ?').get(id));
+  return { username, displayName, email, avatarOptions: avatar ? JSON.parse(avatar) as Record<string, unknown> : null, themeMode, replicas, discordLinked };
 }
 
 export function setCloudSession(event: H3Event, db: Database, id: string) {

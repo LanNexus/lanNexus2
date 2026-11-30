@@ -27,6 +27,13 @@ To remove access to one LAN, run `bun scripts/identity.ts unenroll "My LAN" alic
 
 The LAN holds Argon2id password verifiers for its enrolled accounts and can submit their profile and password changes. Pair only trusted LANs, protect both databases and the per-LAN token, and back up the Cloud database. `bun scripts/identity.ts rotate "My LAN"` replaces the token while preserving enrollment; update the LAN environment and restart it. One Cloud origin and pairing are pinned to each LAN database. Use `bun run build` then `bun test test/identity.test.ts` from `cloud/` to test reconnect, conflicts, and revocation against temporary Cloud and LAN databases (install both services' dependencies first).
 
+### Cloud Discord sign-in
+
+1. After updating both apps, pair the LAN for shared sign-in and configure **Admin > Cloud** for the same Cloud origin.
+2. In **Admin > Integrations > Cloud Discord**, enter a Discord application's ID and secret. Add the displayed Cloud callback (`https://<cloud-host>/api/identity/discord/callback`) to the application's **OAuth2 > Redirects** in the Discord Developer Portal, then save.
+3. Under **Admin > Cloud**, select **Push to Cloud**. The push publishes Discord credentials separately from the catalog using both the catalog and LAN pairing tokens. Clearing both fields and pushing again disables Discord sign-in while retaining existing links.
+4. On Cloud, sign in with your Cloud username and password, then select **Link Discord** under **Cloud account > Discord**. You can then select **Sign in with Discord** on Cloud or when a paired LAN sends you to Cloud. Discord sign-in does not create accounts or grant LAN access. Your Cloud password still works for offline LAN sign-in.
+
 ## Pair a LAN Nexus server
 
 Generate a dedicated token:

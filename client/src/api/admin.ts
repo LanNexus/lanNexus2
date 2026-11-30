@@ -107,6 +107,9 @@ export interface IntegrationSettings {
   defaultDiscordRedirectUri: string;
   discordConfigured: boolean;
   hasDiscordClientSecret: boolean;
+  cloudDiscordClientId: string | null;
+  hasCloudDiscordClientSecret: boolean;
+  cloudDiscordConfigured: boolean;
   hasSteamGridDbApiKey: boolean;
   hasRawgApiKey: boolean;
   igdbClientId: string | null;
@@ -114,7 +117,7 @@ export interface IntegrationSettings {
 }
 
 export type UpdateIntegrationSettings = Partial<Record<
-  'discordClientId' | 'discordClientSecret' | 'discordRedirectUri' | 'steamGridDbApiKey' |
+  'discordClientId' | 'discordClientSecret' | 'discordRedirectUri' | 'cloudDiscordClientId' | 'cloudDiscordClientSecret' | 'steamGridDbApiKey' |
   'rawgApiKey' | 'igdbClientId' | 'igdbClientSecret', string | null
 >>;
 
@@ -148,6 +151,6 @@ export async function saveCloudSettings(settings: { url: string | null; token?: 
 }
 
 export async function pushCloudCatalog() {
-  const { data } = await api.post<{ counts: CloudCounts; unavailableArtwork?: number }>('/admin/cloud/push', {});
+  const { data } = await api.post<{ counts: CloudCounts; unavailableArtwork?: number; cloudDiscordPublished?: boolean }>('/admin/cloud/push', {});
   return data;
 }

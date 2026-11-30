@@ -87,6 +87,15 @@ export default defineEventHandler(async (event) => {
     deleteCookie(event, SESSION_COOKIE, { path: '/' });
     return { user: null };
   }
+  if (action === 'discord-unlink') {
+    await identityBody(event, z.object({}).strict());
+    const account = requireCloudSession(event, db);
+    db.transaction(() => {
+      db.run('DELETE FROM discord_links WHERE accountId = ?', [account.id]);
+      db.run('DELETE FROM discord_oauth_requests WHERE linkAccountId = ?', [account.id]);
+    }).immediate();
+    return { unlinked: true };
+  }
   if (action === 'profile') {
     const input = await identityBody(event, profileSchema, 12 * 1024);
     return db.transaction(() => {

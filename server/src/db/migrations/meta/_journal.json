@@ -211,6 +211,13 @@
       "when": 1795995200518,
       "tag": "0028_server_steam_app_id",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1796064884481,
+      "tag": "0029_cloud_discord",
+      "breakpoints": true
     }
   ]
 }

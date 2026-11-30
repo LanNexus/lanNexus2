@@ -68,6 +68,9 @@ function serialize(settings: Settings) {
     defaultDiscordRedirectUri: callbackUrl(),
     discordConfigured: discordConfigured(settings),
     hasDiscordClientSecret: Boolean(settings.discordClientSecret),
+    cloudDiscordClientId: settings.cloudDiscordClientId,
+    hasCloudDiscordClientSecret: Boolean(settings.cloudDiscordClientSecret),
+    cloudDiscordConfigured: Boolean(settings.cloudDiscordClientId && settings.cloudDiscordClientSecret),
     hasSteamGridDbApiKey: Boolean(settings.steamGridDbApiKey),
     hasRawgApiKey: Boolean(settings.rawgApiKey),
     igdbClientId: settings.igdbClientId,
@@ -90,7 +93,9 @@ export function updateIntegrations(input: UpdateIntegrationsInput) {
         .where(and(eq(users.role, ROLES.ADMIN), isNotNull(users.email), isNotNull(users.passwordHash))).get();
       if (!passwordAdmin) throw new BadRequestError('Set an administrator password under Account before changing Discord settings.');
     }
-    const saved = tx.update(integrationSettings).set({ ...input, setupCompleted: true })
+    const cloudDiscordManaged = previous.cloudDiscordManaged || input.cloudDiscordClientId !== undefined ||
+      input.cloudDiscordClientSecret !== undefined;
+    const saved = tx.update(integrationSettings).set({ ...input, setupCompleted: true, cloudDiscordManaged })
       .where(settingsRow).returning().get()!;
     return serialize(saved);
   });

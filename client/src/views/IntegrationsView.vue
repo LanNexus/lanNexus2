@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router';
 import PageLayout from '../components/PageLayout.vue';
 import { useAuthStore } from '../stores/auth';
 import {
-  getIntegrationSettings, updateIntegrationSettings,
+  getCloudSettings, getIntegrationSettings, updateIntegrationSettings,
   type IntegrationSettings, type UpdateIntegrationSettings,
 } from '../api/admin';
 
@@ -16,11 +16,13 @@ const loading = ref(false);
 const saving = ref(false);
 const error = ref('');
 const savedMessage = ref('');
+const cloudCallback = ref('');
 const gettingStarted = computed(() => settings.value?.setupCompleted === false);
 
-const publicFields = ['discordClientId', 'discordRedirectUri', 'igdbClientId'] as const;
+const publicFields = ['discordClientId', 'discordRedirectUri', 'cloudDiscordClientId', 'igdbClientId'] as const;
 const secretFlags = {
   discordClientSecret: 'hasDiscordClientSecret',
+  cloudDiscordClientSecret: 'hasCloudDiscordClientSecret',
   steamGridDbApiKey: 'hasSteamGridDbApiKey',
   rawgApiKey: 'hasRawgApiKey',
   igdbClientSecret: 'hasIgdbClientSecret',
@@ -29,10 +31,11 @@ type SecretKey = keyof typeof secretFlags;
 const secretKeys = Object.keys(secretFlags) as SecretKey[];
 const draft = reactive({
   discordClientId: '', discordClientSecret: '', discordRedirectUri: '',
+  cloudDiscordClientId: '', cloudDiscordClientSecret: '',
   steamGridDbApiKey: '', rawgApiKey: '', igdbClientId: '', igdbClientSecret: '',
 });
 const remove = reactive<Record<SecretKey, boolean>>({
-  discordClientSecret: false, steamGridDbApiKey: false, rawgApiKey: false, igdbClientSecret: false,
+  discordClientSecret: false, cloudDiscordClientSecret: false, steamGridDbApiKey: false, rawgApiKey: false, igdbClientSecret: false,
 });
 
 const providers = [
@@ -48,6 +51,19 @@ const providers = [
     fields: [{ key: 'discordClientId', label: 'Application ID' }, { key: 'discordRedirectUri', label: 'Callback URL' }],
     secret: 'discordClientSecret', secretLabel: 'Client Secret',
     configured: (value: IntegrationSettings) => value.discordConfigured,
+  },
+  {
+    name: 'Cloud Discord',
+    description: 'Lets players sign in to a linked Cloud account with Discord.',
+    link: 'https://discord.com/developers/applications',
+    linkText: 'Discord Developer Portal',
+    steps: [
+      'Enter the Application ID and Client Secret. Add the Cloud callback below under OAuth2 Redirects.',
+      'Save changes, then select Push to Cloud under Admin > Cloud. To disable Cloud Discord, clear both credentials and push again.',
+    ],
+    fields: [{ key: 'cloudDiscordClientId', label: 'Application ID' }],
+    secret: 'cloudDiscordClientSecret', secretLabel: 'Client Secret',
+    configured: (value: IntegrationSettings) => value.cloudDiscordConfigured,
   },
   {
     name: 'SteamGridDB',
@@ -138,7 +154,12 @@ async function save(skip = false) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void getCloudSettings().then(({ url }) => {
+    if (url) cloudCallback.value = new URL('/api/identity/discord/callback', url).href;
+  }).catch(() => undefined);
+});
 </script>
 
 <template>
@@ -171,6 +192,10 @@ onMounted(load);
           <ol class="list-decimal pl-5 text-sm opacity-80">
             <li v-for="step in provider.steps" :key="step">{{ step }}</li>
           </ol>
+          <p v-if="provider.name === 'Cloud Discord'" class="text-sm opacity-70">
+            Callback: <code v-if="cloudCallback" class="break-all">{{ cloudCallback }}</code>
+            <RouterLink v-else :to="{ name: 'admin-cloud' }" class="link">Set the Cloud URL first</RouterLink>
+          </p>
           <div v-for="field in provider.fields" :key="field.key" class="flex max-w-2xl flex-col gap-1">
             <label :for="field.key">{{ field.label }}</label>
             <input :id="field.key" v-model="draft[field.key]"

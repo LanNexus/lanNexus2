@@ -9,6 +9,7 @@ import { prepareCloudArtwork } from '@/modules/cloud/cloud.artwork';
 import { eventPricing } from '@/modules/events/events.pricing';
 import { getBranding } from '@/modules/admin/branding';
 import { identitySyncStatus } from '@/modules/cloud/cloud-identity.service';
+import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
 
 const MAX_METADATA_BYTES = 4 * 1024 * 1024;
 const MAX_CATALOG_BYTES = 48 * 1024 * 1024;
@@ -62,6 +63,37 @@ export async function saveCloudSettings(req: Request, res: Response) {
       .onConflictDoUpdate({ target: cloudSettings.id, set: saved }).run();
     return publicSettings(saved);
   }, { behavior: 'immediate' });
+}
+
+async function publishDiscord(url: string, catalogToken: string) {
+  const { cloudDiscordManaged, cloudDiscordClientId: clientId, cloudDiscordClientSecret: clientSecret } = getIntegrationSettings();
+  if (!cloudDiscordManaged) return false;
+  const identityToken = env.CLOUD_IDENTITY_TOKEN;
+  if (!identityToken || env.CLOUD_IDENTITY_URL !== url) {
+    throw new BadGatewayError('Catalog published, but Cloud Discord requires an account pairing to the same Cloud URL.');
+  }
+  if (Boolean(clientId) !== Boolean(clientSecret)) {
+    throw new BadGatewayError('Catalog published. Save both Cloud Discord credentials, or clear both to disable sign-in.');
+  }
+  const discord = clientId && clientSecret ? {
+    clientId, clientSecret, redirectUri: new URL('/api/identity/discord/callback', url).href,
+  } : null;
+  const response = await fetch(new URL('/api/v1/integrations/discord', url), {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${identityToken}`,
+      'X-Cloud-Catalog-Authorization': `Bearer ${catalogToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ discord }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+  await response?.body?.cancel().catch(() => undefined);
+  if (response?.status !== 204) {
+    throw new BadGatewayError('Catalog published, but Cloud did not confirm the Discord settings. Check the Cloud version and pairing, then push again.');
+  }
+  return true;
 }
 
 export async function pushCloudCatalog(req: Request, res: Response) {
@@ -190,8 +222,9 @@ export async function pushCloudCatalog(req: Request, res: Response) {
       throw new BadGatewayError(`Cloud did not accept the catalog (HTTP ${response.status})`);
     }
 
+    const cloudDiscordPublished = await publishDiscord(url, token);
     res.status(200);
-    return { counts, unavailableArtwork: unavailable };
+    return { counts, unavailableArtwork: unavailable, cloudDiscordPublished };
   } finally {
     pushing = false;
   }

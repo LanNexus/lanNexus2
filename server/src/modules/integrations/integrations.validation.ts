@@ -14,6 +14,8 @@ export const updateIntegrationsSchema = z.object({
   discordClientId: credential,
   discordClientSecret: credential,
   discordRedirectUri: discordRedirectUriSchema.nullable().optional(),
+  cloudDiscordClientId: z.string().trim().regex(/^\d{17,20}$/, 'Enter the Discord Application ID').nullable().optional(),
+  cloudDiscordClientSecret: credential,
   steamGridDbApiKey: credential,
   rawgApiKey: credential,
   igdbClientId: credential,

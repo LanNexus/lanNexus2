@@ -7,7 +7,11 @@ const route = useRoute();
 const registering = ref(route.query.register === '1');
 const lanSignIn = computed(() => typeof route.query.lan_sign_in === 'string' ? route.query.lan_sign_in : null);
 const lanShare = computed(() => typeof route.query.lan_share === 'string' ? route.query.lan_share : null);
-const checkingSession = ref(Boolean(lanSignIn.value || lanShare.value));
+const discordReturned = route.query.discord === '1';
+const discordSignInUrl = computed(() => lanSignIn.value
+  ? `/api/identity/discord/start?${new URLSearchParams({ lan_sign_in: lanSignIn.value })}`
+  : '/api/identity/discord/start');
+const checkingSession = ref(Boolean(lanSignIn.value || lanShare.value || discordReturned));
 const handoffFailed = ref(false);
 const username = ref(account.value?.user?.username ?? '');
 const displayName = ref(account.value?.user?.displayName ?? '');
@@ -20,7 +24,17 @@ const newPassword = ref('');
 const linkPassword = ref('');
 const replicaId = ref('');
 const code = ref('');
-const error = ref('');
+const discordErrors: Record<string, string> = {
+  unavailable: 'Discord sign-in is unavailable.',
+  sign_in_first: 'Sign in to your Cloud account before linking Discord.',
+  expired: 'This Discord request expired. Please try again.',
+  cancelled: 'Discord authorization was cancelled.',
+  failed: 'Could not verify your Discord account. Please try again.',
+  already_linked: 'This Discord account or Cloud account already has a different link.',
+  not_linked: 'Sign in with your Cloud password first, then link Discord from your account.',
+};
+const error = ref(typeof route.query.discord_error === 'string' && Object.hasOwn(discordErrors, route.query.discord_error)
+  ? discordErrors[route.query.discord_error] : '');
 const message = ref('');
 const busy = ref(false);
 
@@ -40,13 +54,14 @@ onMounted(async () => {
   // Completing the request from the Cloud page uses the browser's Cloud session.
   const requestId = lanSignIn.value;
   try {
+    if (discordReturned) await refresh();
     if (lanShare.value) {
       const code = typeof route.query.lan_proof === 'string' ? route.query.lan_proof : undefined;
       const { redirect } = await $fetch('/api/identity/share', { method: 'POST', body: {
         action: code ? 'finish' : 'begin', requestId: lanShare.value, ...(code ? { code } : {}),
       } });
       window.location.replace(redirect);
-    } else if (requestId) {
+    } else if (requestId && !error.value) {
       await finishLanSignIn(requestId);
     }
   } catch (cause) {
@@ -57,6 +72,7 @@ onMounted(async () => {
       handoffFailed.value = true;
       error.value = failure.data?.statusMessage ?? 'Could not sign in to this LAN';
     }
+  } finally {
     checkingSession.value = false;
   }
 });
@@ -149,6 +165,9 @@ function saveProfile() {
             :minlength="registering ? 8 : undefined" maxlength="128" required>
         </label>
         <button class="btn btn-primary" :disabled="busy">{{ registering ? 'Create account' : 'Sign in' }}</button>
+        <a v-if="account.discordEnabled && !registering" :href="discordSignInUrl" class="btn btn-outline">
+          Sign in with Discord
+        </a>
         <button class="link" type="button" :disabled="busy" @click="registering = !registering; password = ''; error = ''">
           {{ registering ? 'Already have a Cloud account? Sign in' : 'Create a Cloud account' }}
         </button>
@@ -198,6 +217,21 @@ function saveProfile() {
           </label>
           <button class="btn btn-primary" :disabled="busy">Change password</button>
         </form>
+      </div>
+      <div v-if="account.discordEnabled || account.user.discordLinked" class="card border border-base-300">
+        <div class="card-body gap-4">
+          <h2 class="card-title">Discord</h2>
+          <template v-if="account.user.discordLinked">
+            <p>Discord is linked to this Cloud account.</p>
+            <button class="btn btn-outline" :disabled="busy" @click="submit('discord-unlink', {}, 'Discord disconnected')">
+              Disconnect Discord
+            </button>
+          </template>
+          <template v-else>
+            <p>Link Discord for online sign-in. Keep your Cloud password for offline LAN sign-in.</p>
+            <a href="/api/identity/discord/start?link=1" class="btn btn-outline">Link Discord</a>
+          </template>
+        </div>
       </div>
       <div v-if="account.user.replicas.length" class="card border border-base-300">
         <form class="card-body gap-4" @submit.prevent="submit('link-code', { replicaId, currentPassword: linkPassword })">

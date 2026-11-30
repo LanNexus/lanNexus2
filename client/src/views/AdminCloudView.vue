@@ -11,6 +11,7 @@ const token = ref('');
 const removeToken = ref(false);
 const counts = ref<CloudCounts>();
 const unavailableArtwork = ref(0);
+const cloudDiscordPublished = ref(false);
 const loading = ref(true);
 const saving = ref(false);
 const pushing = ref(false);
@@ -73,6 +74,7 @@ async function push() {
     const result = await pushCloudCatalog();
     counts.value = result.counts;
     unavailableArtwork.value = result.unavailableArtwork ?? 0;
+    cloudDiscordPublished.value = result.cloudDiscordPublished === true;
   } catch (cause) {
     error.value = errorMessage(cause, 'Could not confirm the Cloud push.');
   } finally {
@@ -172,6 +174,7 @@ async function push() {
           Push complete: {{ counts.games }} games, {{ counts.servers }} servers,
           {{ counts.events }} events, {{ counts.activities }} activities.
           <p v-if="unavailableArtwork">Artwork could not be loaded for {{ unavailableArtwork }} game(s).</p>
+          <p v-if="cloudDiscordPublished">Cloud Discord settings published.</p>
         </div>
       </div>
     </div>
