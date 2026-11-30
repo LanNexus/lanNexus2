@@ -39,6 +39,11 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
       NUXT_CATALOG_TOKEN: catalogToken,
       NITRO_HOST: '127.0.0.1',
     };
+    async function discordLanding(response: Response) {
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toStartWith('text/html');
+      return (await response.text()).match(/http-equiv="refresh" content="0;url=([^"]+)"/)?.[1]?.replaceAll('&amp;', '&');
+    }
     const cloud = await start(cloudDir, ['-e', `
       const fetchActual = fetch;
       globalThis.fetch = Object.assign(async (input, options) => {
@@ -130,7 +135,7 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const signupRequestId = new URL(signupHandoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
     const signup = await beginDiscord(`lan_sign_in=${signupRequestId}`, undefined, 'new');
     const created = await request(signup.url, 'GET', undefined, signup.headers);
-    expect(created.headers.get('location')).toContain(`lan_sign_in=${signupRequestId}`);
+    expect(await discordLanding(created)).toContain(`lan_sign_in=${signupRequestId}`);
     const createdSession = { Cookie: cookie(created, 'lan_cloud_session') };
     const accountUrl = `${cloud}/api/identity/account`;
     expect(await (await request(accountUrl, 'GET', undefined, createdSession)).json()).toMatchObject({
@@ -159,14 +164,14 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const linking = await beginDiscord('link=1', cloudSession);
     expect((await request(linking.url)).headers.get('location')).toContain('expired');
     const linked = await request(linking.url, 'GET', undefined, linking.headers);
-    expect(linked.headers.get('location')).toBe('/account?discord=1');
+    expect(await discordLanding(linked)).toBe('/account?discord=1');
     expect((await request(linking.url, 'GET', undefined, linking.headers)).headers.get('location')).toContain('expired');
 
     const handoff = await request(`${lan}/api/v1/auth/cloud/start`);
     const requestId = new URL(handoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
     const signIn = await beginDiscord(`lan_sign_in=${requestId}`);
     const signedIn = await request(signIn.url, 'GET', undefined, signIn.headers);
-    expect(signedIn.headers.get('location')).toContain(`lan_sign_in=${requestId}`);
+    expect(await discordLanding(signedIn)).toContain(`lan_sign_in=${requestId}`);
     const newSession = { Cookie: cookie(signedIn, 'lan_cloud_session') };
     expect(await (await request(`${cloud}/api/identity/account`, 'GET', undefined, newSession)).json())
       .toMatchObject({ user: { username: 'player', discordLinked: true } });

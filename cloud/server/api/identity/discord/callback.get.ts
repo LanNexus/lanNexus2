@@ -1,4 +1,4 @@
-import { defineEventHandler, deleteCookie, getCookie, getQuery, sendRedirect } from 'h3';
+import { defineEventHandler, deleteCookie, getCookie, getQuery, send, sendRedirect, setHeader } from 'h3';
 import { z } from 'zod';
 import { displayNameSchema, emailSchema, identitySecret, usernameSchema } from '@lannexus/cloud-identity';
 import { identityDb, withPasswordSlot } from '../../../utils/identity';
@@ -127,5 +127,19 @@ export default defineEventHandler(async event => {
     db.run('INSERT INTO discord_links VALUES (?, ?)', [discordId, accountId]);
     setCloudSession(event, db, accountId);
   }).immediate();
-  return back(error);
+  if (error) return back(error);
+
+  // Commit a Cloud document before loading /account. An HTTP redirect would
+  // continue Discord's cross-site navigation and withhold the Strict session.
+  const accountUrl = cloudAccountUrl(request.lanSignIn, undefined, true).replaceAll('&', '&amp;');
+  setHeader(event, 'Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  return send(event, `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0;url=${accountUrl}">
+  <title>Returning to LanNexus Cloud</title>
+</head>
+<body><a href="${accountUrl}">Continue to LanNexus Cloud</a></body>
+</html>`, 'text/html; charset=utf-8');
 });
