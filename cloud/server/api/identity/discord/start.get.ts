@@ -14,6 +14,7 @@ export default defineEventHandler(event => {
   const query = getQuery(event);
   const lanSignIn = z.string().uuid().safeParse(query.lan_sign_in).data ?? null;
   const linking = query.link === '1';
+  const allowSeparateAccount = !linking && query.separate === '1';
   const db = identityDb(event);
   const settings = cloudDiscord(db);
   if (!settings) return sendRedirect(event, cloudAccountUrl(lanSignIn, 'unavailable'));
@@ -22,7 +23,7 @@ export default defineEventHandler(event => {
   const token = getCookie(event, SESSION_COOKIE);
   if (linking && (!account || !token)) return sendRedirect(event, cloudAccountUrl(null, 'sign_in_first'));
   if (linking && db.query('SELECT 1 FROM discord_links WHERE accountId = ?').get(account!.id)) {
-    return sendRedirect(event, cloudAccountUrl());
+    return sendRedirect(event, cloudAccountUrl(lanSignIn));
   }
   if (!linking && account) return sendRedirect(event, cloudAccountUrl(lanSignIn));
 
@@ -55,9 +56,10 @@ export default defineEventHandler(event => {
     if (db.query<{ total: number }, []>('SELECT count(*) AS total FROM discord_oauth_requests').get()!.total >= 512) {
       throw createError({ statusCode: 429, statusMessage: 'Too many pending Discord sign-ins' });
     }
-    db.run('INSERT INTO discord_oauth_requests VALUES (?, ?, ?, ?, ?, ?, ?)', [
-      digest(state), verifier, now + 10 * 60_000, settings.revision, linking ? null : lanSignIn,
-      linking ? account!.id : null, linking ? digest(token!) : null,
+    db.run(`INSERT INTO discord_oauth_requests (stateHash, verifier, expiresAt, revision, lanSignIn,
+      linkAccountId, linkSessionHash, allowSeparateAccount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+      digest(state), verifier, now + 10 * 60_000, settings.revision, lanSignIn,
+      linking ? account!.id : null, linking ? digest(token!) : null, Number(allowSeparateAccount),
     ]);
   }).immediate();
   setCookie(event, discordStateCookie, state, { ...discordCookieOptions, maxAge: 600 });

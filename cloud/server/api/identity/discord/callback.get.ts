@@ -12,6 +12,7 @@ interface DiscordRequest {
   lanSignIn: string | null;
   linkAccountId: string | null;
   linkSessionHash: string | null;
+  allowSeparateAccount: number;
 }
 
 const profileSchema = z.object({
@@ -108,11 +109,14 @@ export default defineEventHandler(async event => {
       return;
     }
     if (!email) return 'email_required';
+    const baseName = usernameSchema.safeParse(profile.username).data ?? `discord-${discordId}`;
+    if (!request.allowSeparateAccount && db.query(`
+      SELECT 1 FROM accounts WHERE username = ? OR email = ? COLLATE NOCASE LIMIT 1
+    `).get(baseName, email)) return 'account_exists';
     if (!initialVerifier) return 'failed';
     const count = db.query<{ total: number }, []>('SELECT count(*) AS total FROM accounts').get()!.total;
     if (count >= MAX_CLOUD_ACCOUNTS) return 'account_limit';
 
-    const baseName = usernameSchema.safeParse(profile.username).data ?? `discord-${discordId}`;
     const usernameTaken = db.query('SELECT 1 FROM accounts WHERE username = ?');
     let username = baseName;
     for (let number = 2; usernameTaken.get(username); number++) {

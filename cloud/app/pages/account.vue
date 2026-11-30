@@ -4,14 +4,17 @@ useResponseHeader('Referrer-Policy').value = 'no-referrer';
 
 const { data: account, refresh } = await useFetch('/api/identity/account');
 const route = useRoute();
-const registering = ref(route.query.register === '1');
+const discordCollision = computed(() => route.query.discord_error === 'account_exists');
+const registering = ref(route.query.register === '1' && !discordCollision.value);
 const lanSignIn = computed(() => typeof route.query.lan_sign_in === 'string' ? route.query.lan_sign_in : null);
 const lanShare = computed(() => typeof route.query.lan_share === 'string' ? route.query.lan_share : null);
 const discordReturned = route.query.discord === '1';
-const discordSignInUrl = computed(() => lanSignIn.value
-  ? `/api/identity/discord/start?${new URLSearchParams({ lan_sign_in: lanSignIn.value })}`
-  : '/api/identity/discord/start');
-const checkingSession = ref(Boolean(lanSignIn.value || lanShare.value || discordReturned));
+function discordStartUrl(options: Record<string, string> = {}) {
+  const params = new URLSearchParams(options);
+  if (lanSignIn.value) params.set('lan_sign_in', lanSignIn.value);
+  return params.size ? `/api/identity/discord/start?${params}` : '/api/identity/discord/start';
+}
+const checkingSession = ref(!discordCollision.value && Boolean(lanSignIn.value || lanShare.value || discordReturned));
 const handoffFailed = ref(false);
 const username = ref(account.value?.user?.username ?? '');
 const displayName = ref(account.value?.user?.displayName ?? '');
@@ -62,7 +65,7 @@ onMounted(async () => {
         action: code ? 'finish' : 'begin', requestId: lanShare.value, ...(code ? { code } : {}),
       } });
       window.location.replace(redirect);
-    } else if (requestId && !error.value) {
+    } else if (requestId && !error.value && !discordCollision.value) {
       await finishLanSignIn(requestId);
     }
   } catch (cause) {
@@ -96,7 +99,7 @@ async function submit(action: string, body: object, success = '') {
     } else {
       code.value = '';
       await refresh();
-      if (lanSignIn.value && action === 'login') await finishLanSignIn(lanSignIn.value);
+      if (lanSignIn.value && action === 'login' && !discordCollision.value) await finishLanSignIn(lanSignIn.value);
     }
     password.value = '';
     currentPassword.value = '';
@@ -110,6 +113,20 @@ async function submit(action: string, body: object, success = '') {
       await refresh();
     }
     error.value = failure.data?.statusMessage ?? 'Could not save the Cloud account';
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function useExistingAccount() {
+  if (!lanSignIn.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    await finishLanSignIn(lanSignIn.value);
+  } catch (cause) {
+    const failure = cause as { data?: { statusMessage?: string } };
+    error.value = failure.data?.statusMessage ?? 'Could not sign in to this LAN';
   } finally {
     busy.value = false;
   }
@@ -142,12 +159,28 @@ function saveProfile() {
     <p v-if="error" role="alert" class="alert alert-error">{{ error }}</p>
     <p v-if="message" role="status" class="alert alert-success">{{ message }}</p>
     <p v-if="!account?.enabled">Cloud accounts are unavailable.</p>
-    <p v-else-if="checkingSession || (lanSignIn && account.user && !error)" role="status">Returning to LAN Nexus…</p>
+    <p v-else-if="checkingSession || (lanSignIn && account.user && !error && !discordCollision)" role="status">Returning to LAN Nexus…</p>
+    <div v-else-if="discordCollision && account.user" class="card border border-base-300">
+      <div class="card-body gap-4">
+        <h2 class="card-title">Use your existing Cloud account</h2>
+        <p>Signed in as <strong>{{ account.user.username }}</strong>. Linking Discord keeps your existing LAN access.</p>
+        <a v-if="account.discordEnabled && !account.user.discordLinked" :href="discordStartUrl({ link: '1' })" class="btn btn-primary">
+          Link Discord
+        </a>
+        <button v-if="lanSignIn" class="btn btn-outline" :disabled="busy" @click="useExistingAccount">
+          Continue to LAN without linking Discord
+        </button>
+        <a href="/account" class="link">Back to your Cloud account</a>
+      </div>
+    </div>
     <a v-else-if="handoffFailed || (lanSignIn && account.user)" href="/account" class="link">Back to your Cloud account</a>
     <div v-else-if="!account.user" class="card border border-base-300">
       <form class="card-body gap-4" @submit.prevent="submit(registering ? 'register' : 'login', registering
         ? { username, displayName, email, password } : { username, password })">
-        <h2 class="card-title">{{ registering ? 'Create account' : 'Sign in' }}</h2>
+        <h2 class="card-title">{{ discordCollision ? 'Sign in to your existing Cloud account' : registering ? 'Create account' : 'Sign in' }}</h2>
+        <p v-if="discordCollision">
+          A Cloud account already uses your Discord username or email. Sign in to that account to link Discord and keep your LAN access.
+        </p>
         <label class="flex flex-col gap-1">
           Username
           <input v-model="username" class="input w-full" autocomplete="username" minlength="3" maxlength="32" required>
@@ -166,10 +199,10 @@ function saveProfile() {
             :minlength="registering ? 8 : undefined" maxlength="128" required>
         </label>
         <button class="btn btn-primary" :disabled="busy">{{ registering ? 'Create account' : 'Sign in' }}</button>
-        <a v-if="account.discordEnabled" :href="discordSignInUrl" class="btn btn-outline">
-          Continue with Discord
+        <a v-if="account.discordEnabled" :href="discordStartUrl(discordCollision ? { separate: '1' } : {})" class="btn btn-outline">
+          {{ discordCollision ? 'Create a separate account with Discord' : 'Continue with Discord' }}
         </a>
-        <button class="link" type="button" :disabled="busy" @click="registering = !registering; password = ''; error = ''">
+        <button v-if="!discordCollision" class="link" type="button" :disabled="busy" @click="registering = !registering; password = ''; error = ''">
           {{ registering ? 'Already have a Cloud account? Sign in' : 'Create a Cloud account' }}
         </button>
       </form>

@@ -85,6 +85,12 @@ export function openIdentityDb(path: string) {
         PRAGMA user_version = 2;
       `);
     }
+    if (version < 3) {
+      db.exec(`
+        ALTER TABLE discord_oauth_requests ADD COLUMN allowSeparateAccount INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 3;
+      `);
+    }
   }).immediate();
   return db;
 }

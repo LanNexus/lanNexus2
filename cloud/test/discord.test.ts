@@ -55,7 +55,15 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
         }
         if (url === 'https://discord.com/api/users/@me') {
           const token = new Headers(options.headers).get('Authorization');
-          if (token === 'Bearer existing') return Response.json({ id: '123456789012345678' });
+          if (token === 'Bearer existing') return Response.json({
+            id: '123456789012345678', username: 'player', email: 'different@example.test', verified: true,
+          });
+          if (token === 'Bearer email-match') return Response.json({
+            id: '123456789012345680', username: 'another-player', email: 'PLAYER@example.test', verified: true,
+          });
+          if (token === 'Bearer no-match') return Response.json({
+            id: '123456789012345681', username: 'another-player', email: 'different@example.test', verified: true,
+          });
           return Response.json({
             id: '123456789012345679', username: 'player', global_name: 'Discord Player',
             email: 'player@example.test', verified: token === 'Bearer new',
@@ -121,7 +129,7 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
       const authorize = new URL(response.headers.get('location')!);
       expect(authorize.origin).toBe('https://discord.com');
       expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
-      expect(authorize.searchParams.get('scope')).toBe(query === 'link=1' ? 'identify' : 'identify email');
+      expect(authorize.searchParams.get('scope')).toBe(new URLSearchParams(query).has('link') ? 'identify' : 'identify email');
       const state = authorize.searchParams.get('state')!;
       return {
         url: `${cloud}/api/identity/discord/callback?${new URLSearchParams({ state, code })}`,
@@ -131,9 +139,20 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const unverified = await beginDiscord('', undefined, 'unverified');
     expect((await request(unverified.url, 'GET', undefined, unverified.headers)).headers.get('location')).toContain('email_required');
 
+    const emailMatch = await beginDiscord('', undefined, 'email-match');
+    const emailCollision = await request(emailMatch.url, 'GET', undefined, emailMatch.headers);
+    expect(emailCollision.headers.get('location')).toContain('discord_error=account_exists');
+    expect(emailCollision.headers.getSetCookie().some(value => value.startsWith('lan_cloud_session='))).toBe(false);
+    const noMatch = await beginDiscord('', undefined, 'no-match');
+    const autoCreated = await request(noMatch.url, 'GET', undefined, noMatch.headers);
+    expect(await discordLanding(autoCreated)).toBe('/account?discord=1');
+    const autoCreatedSession = { Cookie: cookie(autoCreated, 'lan_cloud_session') };
+    expect(await (await request(`${cloud}/api/identity/account`, 'GET', undefined, autoCreatedSession)).json())
+      .toMatchObject({ user: { username: 'another-player', discordLinked: true } });
+
     const signupHandoff = await request(`${lan}/api/v1/auth/cloud/start`);
     const signupRequestId = new URL(signupHandoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
-    const signup = await beginDiscord(`lan_sign_in=${signupRequestId}`, undefined, 'new');
+    const signup = await beginDiscord(`separate=1&lan_sign_in=${signupRequestId}`, undefined, 'new');
     const created = await request(signup.url, 'GET', undefined, signup.headers);
     expect(await discordLanding(created)).toContain(`lan_sign_in=${signupRequestId}`);
     const createdSession = { Cookie: cookie(created, 'lan_cloud_session') };
@@ -161,11 +180,26 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     expect(firstLanSession.headers.get('location')).toBe(`${lan}/`);
     expect(cookie(firstLanSession, 'session')).toBeTruthy();
 
-    const linking = await beginDiscord('link=1', cloudSession);
+    const collisionHandoff = await request(`${lan}/api/v1/auth/cloud/start`);
+    const collisionRequestId = new URL(collisionHandoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
+    const usernameMatch = await beginDiscord(`lan_sign_in=${collisionRequestId}`);
+    const usernameCollision = await request(usernameMatch.url, 'GET', undefined, usernameMatch.headers);
+    const collisionUrl = new URL(usernameCollision.headers.get('location')!, cloud);
+    expect(collisionUrl.searchParams.get('discord_error')).toBe('account_exists');
+    expect(collisionUrl.searchParams.get('lan_sign_in')).toBe(collisionRequestId);
+    const collisionPage = await request(collisionUrl.href);
+    expect(await collisionPage.text()).toContain('Create a separate account with Discord');
+
+    const linking = await beginDiscord(`link=1&lan_sign_in=${collisionRequestId}`, cloudSession);
     expect((await request(linking.url)).headers.get('location')).toContain('expired');
     const linked = await request(linking.url, 'GET', undefined, linking.headers);
-    expect(await discordLanding(linked)).toBe('/account?discord=1');
+    expect(await discordLanding(linked)).toBe(`/account?lan_sign_in=${collisionRequestId}&discord=1`);
     expect((await request(linking.url, 'GET', undefined, linking.headers)).headers.get('location')).toContain('expired');
+    const collisionContinue = await request(`${cloud}/api/identity/continue`, 'POST', { requestId: collisionRequestId }, { Cookie: cloudSession });
+    const collisionRedirect = (await collisionContinue.json()).redirect;
+    const resolved = await request(collisionRedirect, 'GET', undefined, { Cookie: cookie(collisionHandoff, 'lan_cloud_sign_in') });
+    expect(resolved.headers.get('location')).toBe(`${lan}/`);
+    expect(cookie(resolved, 'session')).toBeTruthy();
 
     const handoff = await request(`${lan}/api/v1/auth/cloud/start`);
     const requestId = new URL(handoff.headers.get('location')!).searchParams.get('lan_sign_in')!;

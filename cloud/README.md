@@ -32,7 +32,7 @@ The LAN holds Argon2id password verifiers for its enrolled accounts and can subm
 1. After updating both apps, pair the LAN for shared sign-in and configure **Admin > Cloud** for the same Cloud origin.
 2. In **Admin > Integrations > Cloud Discord**, enter a Discord application's ID and secret. Add the displayed Cloud callback (`https://<cloud-host>/api/identity/discord/callback`) to the application's **OAuth2 > Redirects** in the Discord Developer Portal, then save.
 3. Under **Admin > Cloud**, select **Push to Cloud**. The push publishes Discord credentials separately from the catalog using both the catalog and LAN pairing tokens. Clearing both fields and pushing again disables Discord sign-in while retaining existing links.
-4. Select **Continue with Discord** on Cloud or when a paired LAN sends you to Cloud. On first sign-in, a Discord account with a verified email gets its own Cloud account. To use Discord with an existing Cloud account, sign in to that account first and choose **Link Discord**. Accounts are never matched by name or email. New Discord users can set a Cloud password for offline LAN sign-in from their Cloud account page. LAN access still requires administrator approval.
+4. Select **Continue with Discord** on Cloud or when a paired LAN sends you to Cloud. On first sign-in with a verified Discord email, Cloud creates an account unless the username or email is already in use. If it is, sign in to your existing Cloud account and choose **Link Discord** to keep your LAN access, or explicitly choose to create a separate account. A name or email match alone never links accounts. New Discord users can set a Cloud password for offline LAN sign-in. LAN access still requires administrator approval.
 
 ## Pair a LAN Nexus server
 
