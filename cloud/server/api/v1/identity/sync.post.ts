@@ -24,7 +24,10 @@ export default defineEventHandler(async (event) => {
       if (account[`${field}Version`] !== version) return false;
       if (field === 'username' && db.query('SELECT 1 FROM accounts WHERE username = ?').get(value)) return false;
       db.run(`UPDATE accounts SET ${field} = ?, ${field}Version = ${field}Version + 1 WHERE id = ?`, [value, id]);
-      if (field === 'verifier') clearCloudSessions(db, id);
+      if (field === 'verifier') {
+        db.run('UPDATE accounts SET discordPasswordPending = 0 WHERE id = ?', [id]);
+        clearCloudSessions(db, id);
+      }
       return true;
     });
     const accounts = db.query<ReplicaAccount, [string]>(`

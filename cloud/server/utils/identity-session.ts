@@ -19,13 +19,16 @@ export function requireCloudSession(event: H3Event, db: Database) {
   return account;
 }
 
-export function publicCloudAccount(db: Database, { id, username, displayName, email, avatar, themeMode }: CloudAccount) {
+export function publicCloudAccount(db: Database, { id, username, displayName, email, avatar, themeMode, discordPasswordPending }: CloudAccount) {
   const replicas = db.query<{ id: string; name: string }, [string]>(`
     SELECT r.id, r.name FROM replicas r JOIN enrollments e ON r.id = e.replicaId
     WHERE e.accountId = ? ORDER BY r.name
   `).all(id);
   const discordLinked = Boolean(db.query('SELECT 1 FROM discord_links WHERE accountId = ?').get(id));
-  return { username, displayName, email, avatarOptions: avatar ? JSON.parse(avatar) as Record<string, unknown> : null, themeMode, replicas, discordLinked };
+  return {
+    username, displayName, email, avatarOptions: avatar ? JSON.parse(avatar) as Record<string, unknown> : null,
+    themeMode, replicas, discordLinked, hasPassword: !discordPasswordPending,
+  };
 }
 
 export function setCloudSession(event: H3Event, db: Database, id: string) {

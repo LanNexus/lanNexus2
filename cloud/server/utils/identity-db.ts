@@ -8,7 +8,8 @@ import { identityPasswordOptions, type ReplicaAccount } from '@lannexus/cloud-id
 export const secret = () => randomBytes(32).toString('base64url');
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const hashPassword = (value: string) => Bun.password.hash(value, identityPasswordOptions);
-export type CloudAccount = ReplicaAccount & { disabled: number };
+export const MAX_CLOUD_ACCOUNTS = 10_000;
+export type CloudAccount = ReplicaAccount & { disabled: number; discordPasswordPending: number };
 
 export function openIdentityDb(path: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -66,7 +67,8 @@ export function openIdentityDb(path: string) {
     );
   `);
   db.transaction(() => {
-    if (!db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version) {
+    const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version;
+    if (version < 1) {
       db.exec(`
         ALTER TABLE accounts ADD COLUMN email TEXT NOT NULL DEFAULT '';
         ALTER TABLE accounts ADD COLUMN emailVersion INTEGER NOT NULL DEFAULT 0;
@@ -75,6 +77,12 @@ export function openIdentityDb(path: string) {
         ALTER TABLE accounts ADD COLUMN themeMode TEXT NOT NULL DEFAULT 'system';
         ALTER TABLE accounts ADD COLUMN themeModeVersion INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 1;
+      `);
+    }
+    if (version < 2) {
+      db.exec(`
+        ALTER TABLE accounts ADD COLUMN discordPasswordPending INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 2;
       `);
     }
   }).immediate();

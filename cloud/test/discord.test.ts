@@ -45,10 +45,17 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
         const url = String(input);
         if (url === 'https://discord.com/api/oauth2/token') {
           const form = options.body;
-          if (form.get('code') !== 'test-code' || !form.get('code_verifier')) return new Response(null, { status: 400 });
-          return Response.json({ access_token: 'test-access-token' });
+          if (!form.get('code_verifier')) return new Response(null, { status: 400 });
+          return Response.json({ access_token: form.get('code') });
         }
-        if (url === 'https://discord.com/api/users/@me') return Response.json({ id: '123456789012345678' });
+        if (url === 'https://discord.com/api/users/@me') {
+          const token = new Headers(options.headers).get('Authorization');
+          if (token === 'Bearer existing') return Response.json({ id: '123456789012345678' });
+          return Response.json({
+            id: '123456789012345679', username: 'player', global_name: 'Discord Player',
+            email: 'player@example.test', verified: token === 'Bearer new',
+          });
+        }
         return fetchActual(input, options);
       }, fetchActual);
       await import('./.output/server/index.mjs');
@@ -103,20 +110,51 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const registered = await request(`${cloud}/api/identity/register`, 'POST', account);
     const cloudSession = cookie(registered, 'lan_cloud_session');
     await identity('enroll', 'Discord test LAN', 'player');
-    async function beginDiscord(query: string, cookieHeader?: string) {
+    async function beginDiscord(query: string, cookieHeader?: string, code = 'existing') {
       const response = await request(`${cloud}/api/identity/discord/start?${query}`, 'GET', undefined,
         cookieHeader ? { Cookie: cookieHeader } : undefined);
       const authorize = new URL(response.headers.get('location')!);
       expect(authorize.origin).toBe('https://discord.com');
       expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
+      expect(authorize.searchParams.get('scope')).toBe(query === 'link=1' ? 'identify' : 'identify email');
       const state = authorize.searchParams.get('state')!;
       return {
-        url: `${cloud}/api/identity/discord/callback?${new URLSearchParams({ state, code: 'test-code' })}`,
+        url: `${cloud}/api/identity/discord/callback?${new URLSearchParams({ state, code })}`,
         headers: { Cookie: cookie(response, 'lan_cloud_discord_oauth') },
       };
     }
-    const unlinked = await beginDiscord('');
-    expect((await request(unlinked.url, 'GET', undefined, unlinked.headers)).headers.get('location')).toContain('not_linked');
+    const unverified = await beginDiscord('', undefined, 'unverified');
+    expect((await request(unverified.url, 'GET', undefined, unverified.headers)).headers.get('location')).toContain('email_required');
+
+    const signupHandoff = await request(`${lan}/api/v1/auth/cloud/start`);
+    const signupRequestId = new URL(signupHandoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
+    const signup = await beginDiscord(`lan_sign_in=${signupRequestId}`, undefined, 'new');
+    const created = await request(signup.url, 'GET', undefined, signup.headers);
+    expect(created.headers.get('location')).toContain(`lan_sign_in=${signupRequestId}`);
+    const createdSession = { Cookie: cookie(created, 'lan_cloud_session') };
+    const accountUrl = `${cloud}/api/identity/account`;
+    expect(await (await request(accountUrl, 'GET', undefined, createdSession)).json()).toMatchObject({
+      user: { username: 'player-2', displayName: 'Discord Player', email: account.email, discordLinked: true, hasPassword: false, replicas: [] },
+    });
+    expect((await request(`${cloud}/api/identity/continue`, 'POST', { requestId: signupRequestId }, createdSession)).status).toBe(403);
+    expect((await request(`${cloud}/api/identity/discord-unlink`, 'POST', {}, createdSession)).status).toBe(409);
+    const returning = await beginDiscord('', undefined, 'new');
+    const signedInAgain = await request(returning.url, 'GET', undefined, returning.headers);
+    const discordSession = { Cookie: cookie(signedInAgain, 'lan_cloud_session') };
+    expect(await (await request(accountUrl, 'GET', undefined, discordSession)).json())
+      .toMatchObject({ user: { username: 'player-2', hasPassword: false } });
+    const newPassword = 'offline-player-password';
+    expect((await request(`${cloud}/api/identity/set-password`, 'POST', { newPassword }, discordSession)).status).toBe(200);
+    const passwordLogin = await request(`${cloud}/api/identity/login`, 'POST', { username: 'player-2', password: newPassword });
+    expect(await passwordLogin.json()).toMatchObject({ username: 'player-2', hasPassword: true });
+    const passwordSession = { Cookie: cookie(passwordLogin, 'lan_cloud_session') };
+    expect((await request(`${cloud}/api/identity/set-password`, 'POST', { newPassword }, passwordSession)).status).toBe(409);
+    await identity('enroll', 'Discord test LAN', 'player-2');
+    const approvedSignup = await request(`${cloud}/api/identity/continue`, 'POST', { requestId: signupRequestId }, passwordSession);
+    const signupRedirect = (await approvedSignup.json()).redirect;
+    const firstLanSession = await request(signupRedirect, 'GET', undefined, { Cookie: cookie(signupHandoff, 'lan_cloud_sign_in') });
+    expect(firstLanSession.headers.get('location')).toBe(`${lan}/`);
+    expect(cookie(firstLanSession, 'session')).toBeTruthy();
 
     const linking = await beginDiscord('link=1', cloudSession);
     expect((await request(linking.url)).headers.get('location')).toContain('expired');
@@ -146,6 +184,13 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     expect((await request(stale.url, 'GET', undefined, stale.headers)).headers.get('location')).toContain('expired');
     expect(await (await request(`${cloud}/api/identity/account`, 'GET', undefined, newSession)).json())
       .toMatchObject({ discordEnabled: false, user: { discordLinked: true } });
+
+    const cloudProcess = processes.shift()!;
+    cloudProcess.kill();
+    await cloudProcess.exited;
+    const offlineLogin = await request(`${lan}/api/v1/auth/cloud/login`, 'POST', { username: 'player-2', password: newPassword });
+    expect(offlineLogin.status).toBe(200);
+    expect(cookie(offlineLogin, 'session')).toBeTruthy();
   } finally {
     for (const proc of processes.reverse()) {
       proc.kill();

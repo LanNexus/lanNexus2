@@ -1,8 +1,8 @@
 import { defineEventHandler, deleteCookie, getCookie, getQuery, sendRedirect } from 'h3';
 import { z } from 'zod';
-import { identitySecret } from '@lannexus/cloud-identity';
-import { identityDb } from '../../../utils/identity';
-import { digest } from '../../../utils/identity-db';
+import { displayNameSchema, emailSchema, identitySecret, usernameSchema } from '@lannexus/cloud-identity';
+import { identityDb, withPasswordSlot } from '../../../utils/identity';
+import { digest, hashPassword, MAX_CLOUD_ACCOUNTS, secret } from '../../../utils/identity-db';
 import { SESSION_COOKIE, setCloudSession } from '../../../utils/identity-session';
 import { cloudAccountUrl, cloudDiscord, discordCookieOptions, discordHeaders, discordStateCookie } from '../../../utils/discord';
 
@@ -13,6 +13,14 @@ interface DiscordRequest {
   linkAccountId: string | null;
   linkSessionHash: string | null;
 }
+
+const profileSchema = z.object({
+  id: z.string().regex(/^\d{17,20}$/),
+  username: z.unknown(),
+  global_name: z.unknown(),
+  email: z.unknown(),
+  verified: z.unknown(),
+});
 
 export default defineEventHandler(async event => {
   discordHeaders(event);
@@ -33,7 +41,7 @@ export default defineEventHandler(async event => {
   const settings = cloudDiscord(db);
   if (settings?.revision !== request.revision) return back('expired');
 
-  let discordId: string;
+  let profile: z.infer<typeof profileSchema>;
   try {
     const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
       method: 'POST',
@@ -57,15 +65,28 @@ export default defineEventHandler(async event => {
       await response.body?.cancel();
       return back('failed');
     }
-    discordId = z.object({ id: z.string().regex(/^\d{17,20}$/) }).parse(await response.json()).id;
+    profile = profileSchema.parse(await response.json());
   } catch {
     // Provider failures can contain secrets or codes; do not log or forward them.
     return back('failed');
   }
 
+  const discordId = profile.id;
+  const findLink = db.query<{ accountId: string }, [string]>('SELECT accountId FROM discord_links WHERE discordId = ?');
+  const email = profile.verified === true ? emailSchema.safeParse(profile.email).data : undefined;
+  let initialVerifier: string | undefined;
+  if (!request.linkAccountId && !findLink.get(discordId) && email) {
+    try {
+      // The random password is never exposed; a real verifier keeps the existing LAN sync contract.
+      initialVerifier = await withPasswordSlot(() => hashPassword(secret()));
+    } catch {
+      return back('failed');
+    }
+  }
+
   const error = db.transaction(() => {
     if (cloudDiscord(db)?.revision !== request.revision) return 'expired';
-    const linked = db.query<{ accountId: string }, [string]>('SELECT accountId FROM discord_links WHERE discordId = ?').get(discordId);
+    const linked = findLink.get(discordId);
     if (request.linkAccountId) {
       // The cross-site callback does not receive the Strict Cloud session cookie.
       // The one-use browser state binds this callback to the initiating session.
@@ -81,9 +102,30 @@ export default defineEventHandler(async event => {
       db.run('INSERT INTO discord_links VALUES (?, ?)', [discordId, request.linkAccountId]);
       return;
     }
-    if (!linked) return 'not_linked';
-    if (!db.query('SELECT 1 FROM accounts WHERE id = ? AND disabled = 0').get(linked.accountId)) return 'unavailable';
-    setCloudSession(event, db, linked.accountId);
+    if (linked) {
+      if (!db.query('SELECT 1 FROM accounts WHERE id = ? AND disabled = 0').get(linked.accountId)) return 'unavailable';
+      setCloudSession(event, db, linked.accountId);
+      return;
+    }
+    if (!email) return 'email_required';
+    if (!initialVerifier) return 'failed';
+    const count = db.query<{ total: number }, []>('SELECT count(*) AS total FROM accounts').get()!.total;
+    if (count >= MAX_CLOUD_ACCOUNTS) return 'account_limit';
+
+    const baseName = usernameSchema.safeParse(profile.username).data ?? `discord-${discordId}`;
+    const usernameTaken = db.query('SELECT 1 FROM accounts WHERE username = ?');
+    let username = baseName;
+    for (let number = 2; usernameTaken.get(username); number++) {
+      const suffix = `-${number}`;
+      username = baseName.slice(0, 32 - suffix.length) + suffix;
+    }
+    const displayName = displayNameSchema.safeParse(profile.global_name).data ??
+      displayNameSchema.safeParse(profile.username).data ?? username;
+    const accountId = crypto.randomUUID();
+    db.run(`INSERT INTO accounts (id, username, displayName, email, verifier, discordPasswordPending)
+      VALUES (?, ?, ?, ?, ?, 1)`, [accountId, username, displayName, email, initialVerifier]);
+    db.run('INSERT INTO discord_links VALUES (?, ?)', [discordId, accountId]);
+    setCloudSession(event, db, accountId);
   }).immediate();
   return back(error);
 });

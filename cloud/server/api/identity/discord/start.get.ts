@@ -45,7 +45,7 @@ export default defineEventHandler(event => {
     response_type: 'code',
     client_id: settings.clientId,
     redirect_uri: settings.redirectUri,
-    scope: 'identify',
+    scope: linking ? 'identify' : 'identify email',
     state,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',

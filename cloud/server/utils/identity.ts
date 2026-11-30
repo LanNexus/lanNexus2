@@ -5,6 +5,17 @@ import { identitySecret } from '@lannexus/cloud-identity';
 import { digest, openIdentityDb } from './identity-db';
 
 let storage: Database | undefined;
+let passwordOperations = 0;
+
+export async function withPasswordSlot<T>(operation: () => Promise<T>) {
+  if (passwordOperations >= 4) throw createError({ statusCode: 429, statusMessage: 'Too many account requests; try again' });
+  passwordOperations++;
+  try {
+    return await operation();
+  } finally {
+    passwordOperations--;
+  }
+}
 
 export function identityDb(event: H3Event) {
   const path = useRuntimeConfig(event).identityPath;

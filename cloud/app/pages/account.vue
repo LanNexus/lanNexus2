@@ -31,7 +31,8 @@ const discordErrors: Record<string, string> = {
   cancelled: 'Discord authorization was cancelled.',
   failed: 'Could not verify your Discord account. Please try again.',
   already_linked: 'This Discord account or Cloud account already has a different link.',
-  not_linked: 'Sign in with your Cloud password first, then link Discord from your account.',
+  email_required: 'Verify your email in Discord before using it to create a Cloud account.',
+  account_limit: 'Cloud has reached its account limit. Contact your Cloud administrator.',
 };
 const error = ref(typeof route.query.discord_error === 'string' && Object.hasOwn(discordErrors, route.query.discord_error)
   ? discordErrors[route.query.discord_error] : '');
@@ -165,8 +166,8 @@ function saveProfile() {
             :minlength="registering ? 8 : undefined" maxlength="128" required>
         </label>
         <button class="btn btn-primary" :disabled="busy">{{ registering ? 'Create account' : 'Sign in' }}</button>
-        <a v-if="account.discordEnabled && !registering" :href="discordSignInUrl" class="btn btn-outline">
-          Sign in with Discord
+        <a v-if="account.discordEnabled" :href="discordSignInUrl" class="btn btn-outline">
+          Continue with Discord
         </a>
         <button class="link" type="button" :disabled="busy" @click="registering = !registering; password = ''; error = ''">
           {{ registering ? 'Already have a Cloud account? Sign in' : 'Create a Cloud account' }}
@@ -205,9 +206,12 @@ function saveProfile() {
         </form>
       </div>
       <div class="card border border-base-300">
-        <form class="card-body gap-4" @submit.prevent="submit('password', { currentPassword, newPassword }, 'Password updated')">
-          <h2 class="card-title">Change password</h2>
-          <label class="flex flex-col gap-1">
+        <form class="card-body gap-4" @submit.prevent="account.user.hasPassword
+          ? submit('password', { currentPassword, newPassword }, 'Password updated')
+          : submit('set-password', { newPassword }, 'Password set')">
+          <h2 class="card-title">{{ account.user.hasPassword ? 'Change password' : 'Set a Cloud password' }}</h2>
+          <p v-if="!account.user.hasPassword">Set a password to sign in when your LAN is offline.</p>
+          <label v-if="account.user.hasPassword" class="flex flex-col gap-1">
             Current password
             <input v-model="currentPassword" class="input w-full" type="password" autocomplete="current-password" maxlength="128" required>
           </label>
@@ -215,7 +219,7 @@ function saveProfile() {
             New password
             <input v-model="newPassword" class="input w-full" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
           </label>
-          <button class="btn btn-primary" :disabled="busy">Change password</button>
+          <button class="btn btn-primary" :disabled="busy">{{ account.user.hasPassword ? 'Change password' : 'Set password' }}</button>
         </form>
       </div>
       <div v-if="account.discordEnabled || account.user.discordLinked" class="card border border-base-300">
@@ -223,7 +227,7 @@ function saveProfile() {
           <h2 class="card-title">Discord</h2>
           <template v-if="account.user.discordLinked">
             <p>Discord is linked to this Cloud account.</p>
-            <button class="btn btn-outline" :disabled="busy" @click="submit('discord-unlink', {}, 'Discord disconnected')">
+            <button v-if="account.user.hasPassword" class="btn btn-outline" :disabled="busy" @click="submit('discord-unlink', {}, 'Discord disconnected')">
               Disconnect Discord
             </button>
           </template>
@@ -233,7 +237,7 @@ function saveProfile() {
           </template>
         </div>
       </div>
-      <div v-if="account.user.replicas.length" class="card border border-base-300">
+      <div v-if="account.user.hasPassword && account.user.replicas.length" class="card border border-base-300">
         <form class="card-body gap-4" @submit.prevent="submit('link-code', { replicaId, currentPassword: linkPassword })">
           <h2 class="card-title">Link an existing LAN account</h2>
           <p class="text-sm">Copy the code to Account Settings on your LAN. The code works once and expires in five minutes.</p>

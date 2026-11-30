@@ -1,25 +1,13 @@
 import { createError, defineEventHandler, deleteCookie, getCookie, getHeader, getRequestIP, getRouterParam, setHeader } from 'h3';
 import { z } from 'zod';
 import { credentialsSchema, displayNameSchema, emailSchema, identityFields, passwordSchema, profileSchema } from '@lannexus/cloud-identity';
-import { clearCloudSessions, digest, hashPassword, secret, type CloudAccount } from '../../utils/identity-db';
-import { identityBody, identityDb } from '../../utils/identity';
+import { clearCloudSessions, digest, hashPassword, MAX_CLOUD_ACCOUNTS, secret, type CloudAccount } from '../../utils/identity-db';
+import { identityBody, identityDb, withPasswordSlot } from '../../utils/identity';
 import { publicCloudAccount, requireCloudSession, SESSION_COOKIE, setCloudSession } from '../../utils/identity-session';
 
 const attempts = new Map<string, number>();
 let resetAt = 0;
 let attemptsTotal = 0;
-let passwordOperations = 0;
-
-async function withPasswordSlot<T>(operation: () => Promise<T>) {
-  if (passwordOperations >= 4) throw createError({ statusCode: 429, statusMessage: 'Too many account requests; try again' });
-  passwordOperations++;
-  try {
-    return await operation();
-  } finally {
-    passwordOperations--;
-  }
-}
-
 function rateLimit(ip: string) {
   if (Date.now() >= resetAt) {
     attempts.clear();
@@ -56,7 +44,7 @@ export default defineEventHandler(async (event) => {
     const verifier = await withPasswordSlot(() => hashPassword(input.password));
     return db.transaction(() => {
       if (byUsername.get(input.username)) throw taken();
-      if (db.query<{ total: number }, []>('SELECT count(*) AS total FROM accounts').get()!.total >= 10_000) {
+      if (db.query<{ total: number }, []>('SELECT count(*) AS total FROM accounts').get()!.total >= MAX_CLOUD_ACCOUNTS) {
         throw createError({ statusCode: 409, statusMessage: 'Cloud account limit reached' });
       }
       db.run('INSERT INTO accounts (id, username, displayName, email, verifier) VALUES (?, ?, ?, ?, ?)',
@@ -70,7 +58,8 @@ export default defineEventHandler(async (event) => {
     rateLimit(getRequestIP(event) ?? 'unknown');
     const input = await identityBody(event, credentialsSchema.strict());
     const account = byUsername.get(input.username);
-    if (!account || account.disabled || !await withPasswordSlot(() => Bun.password.verify(input.password, account.verifier))) throw invalidCredentials();
+    if (!account || account.disabled || account.discordPasswordPending ||
+      !await withPasswordSlot(() => Bun.password.verify(input.password, account.verifier))) throw invalidCredentials();
     return db.transaction(() => {
       const current = byUsername.get(input.username);
       if (current?.id !== account.id || current.disabled || current.verifierVersion !== account.verifierVersion) {
@@ -91,6 +80,9 @@ export default defineEventHandler(async (event) => {
     await identityBody(event, z.object({}).strict());
     const account = requireCloudSession(event, db);
     db.transaction(() => {
+      if (account.discordPasswordPending) {
+        throw createError({ statusCode: 409, statusMessage: 'Set a Cloud password before disconnecting Discord' });
+      }
       db.run('DELETE FROM discord_links WHERE accountId = ?', [account.id]);
       db.run('DELETE FROM discord_oauth_requests WHERE linkAccountId = ?', [account.id]);
     }).immediate();
@@ -138,6 +130,25 @@ export default defineEventHandler(async (event) => {
       db.run('DELETE FROM link_codes WHERE accountId = ? OR expiresAt <= ?', [current.id, Date.now()]);
       db.run('INSERT INTO link_codes VALUES (?, ?, ?, ?)', [digest(code), current.id, input.replicaId, Date.now() + 5 * 60_000]);
       return { code };
+    }).immediate();
+  }
+  if (action === 'set-password') {
+    rateLimit(getRequestIP(event) ?? 'unknown');
+    const { newPassword } = await identityBody(event, z.object({ newPassword: passwordSchema }).strict());
+    const account = requireCloudSession(event, db);
+    const alreadySet = () => createError({ statusCode: 409, statusMessage: 'This account already has a password' });
+    if (!account.discordPasswordPending) throw alreadySet();
+    const verifier = await withPasswordSlot(() => hashPassword(newPassword));
+    return db.transaction(() => {
+      const current = requireCloudSession(event, db);
+      if (current.id !== account.id || current.verifierVersion !== account.verifierVersion || !current.discordPasswordPending) {
+        throw alreadySet();
+      }
+      db.run(`UPDATE accounts SET verifier = ?, verifierVersion = verifierVersion + 1, discordPasswordPending = 0 WHERE id = ?`,
+        [verifier, current.id]);
+      clearCloudSessions(db, current.id);
+      setCloudSession(event, db, current.id);
+      return { changed: true };
     }).immediate();
   }
   throw createError({ statusCode: 404, statusMessage: 'Unknown account action' });
