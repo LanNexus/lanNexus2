@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const MAX_ENROLLED = 1000;
 export const MAX_SYNC_EDITS = 100;
+export const MAX_SYNC_DELETIONS = 100;
 export const identityPasswordOptions = { algorithm: 'argon2id', memoryCost: 19456, timeCost: 2 };
 export const identitySecret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const usernameSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_.-]{2,31}$/);
@@ -67,7 +68,8 @@ const edit = z.discriminatedUnion('field', [
 export const syncRequest = z.object({
   pair: accountId.optional(),
   edits: z.array(edit).max(MAX_SYNC_EDITS),
-}).strict().refine(input => input.pair !== undefined || input.edits.length === 0);
+  deletions: z.array(accountId).min(1).max(MAX_SYNC_DELETIONS).optional(),
+}).strict().refine(input => input.pair !== undefined || (input.edits.length === 0 && !input.deletions));
 
 export const syncResponse = z.object({
   pair: accountId,

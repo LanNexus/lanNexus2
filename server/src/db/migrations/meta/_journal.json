@@ -218,6 +218,13 @@
       "when": 1796064884481,
       "tag": "0029_cloud_discord",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1796068587929,
+      "tag": "0030_cloud_user_deletion",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { and, count, eq, gt, isNotNull, ne } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNotNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db/client';
 import { cloudIdentities, cloudIdentityPair, sessions, users } from '@/db/schema';
@@ -7,7 +7,7 @@ import type { User } from '@/db/schema/users';
 import { env } from '@/config';
 import { BadGatewayError, ConflictError, ForbiddenError, UnauthorizedError } from '@/shared/errors';
 import {
-  avatarSchema, emailSchema, identityFields, MAX_SYNC_EDITS, syncResponse, themeSchema,
+  avatarSchema, emailSchema, identityFields, MAX_SYNC_DELETIONS, MAX_SYNC_EDITS, syncResponse, themeSchema,
   type IdentityEdit, type IdentityField, type ReplicaAccount,
 } from '@lannexus/cloud-identity';
 
@@ -215,12 +215,17 @@ async function sync() {
   if (!identityEnabled()) return;
   const pair = binding()?.pair;
   const edits = pair ? outgoingEdits() : [];
-  const parsed = syncResponse.safeParse(await cloudRequest('sync', { pair, edits }));
+  const deletions = pair
+    ? db.select({ id: cloudIdentities.id }).from(cloudIdentities).where(eq(cloudIdentities.pendingDeletion, true))
+      .limit(MAX_SYNC_DELETIONS).all().map(({ id }) => id)
+    : [];
+  const parsed = syncResponse.safeParse(await cloudRequest('sync', { pair, edits, ...(deletions.length ? { deletions } : {}) }));
   if (!parsed.success || parsed.data.accepted.length !== edits.length || (pair && pair !== parsed.data.pair)) {
     throw new BadGatewayError('Cloud account pairing does not match');
   }
   const { accounts, accepted } = parsed.data;
   const byId = new Map(accounts.map(account => [account.id, account]));
+  if (deletions.some(id => byId.has(id))) throw new BadGatewayError('Cloud did not confirm account removal from this LAN');
   const outcomes = new Map<string, Map<IdentityField, boolean>>();
   edits.forEach(({ id, field }, index) => {
     const fields = outcomes.get(id) ?? new Map<IdentityField, boolean>();
@@ -229,6 +234,10 @@ async function sync() {
   });
   db.transaction(tx => {
     if (!pair) tx.insert(cloudIdentityPair).values({ id: 1, origin: env.CLOUD_IDENTITY_URL!, pair: parsed.data.pair }).run();
+    // A deletion can be queued during the network request. Never re-cache that account from an older snapshot.
+    const pendingDeletions = tx.select({ id: cloudIdentities.id }).from(cloudIdentities)
+      .where(eq(cloudIdentities.pendingDeletion, true)).all();
+    for (const { id } of pendingDeletions) byId.delete(id);
     const existing = tx.select().from(cloudIdentities).where(isNotNull(cloudIdentities.account)).all();
     for (const row of existing) {
       const account = byId.get(row.id) ?? null;
@@ -261,10 +270,13 @@ async function sync() {
         .onConflictDoUpdate({ target: cloudIdentities.id, set: values }).run();
       const linked = tx.select({ userId: cloudIdentities.userId }).from(cloudIdentities).where(eq(cloudIdentities.id, account.id)).get();
       if (linked?.userId != null) {
-        tx.update(users).set(mirroredCloudProfile({ id: account.id, userId: linked.userId, ...values, conflicts: null, pending: null }))
+        tx.update(users).set(mirroredCloudProfile({
+          id: account.id, userId: linked.userId, ...values, conflicts: null, pending: null, pendingDeletion: false,
+        }))
           .where(eq(users.id, linked.userId)).run();
       }
     }
+    if (deletions.length) tx.delete(cloudIdentities).where(inArray(cloudIdentities.id, deletions)).run();
   }, { behavior: 'immediate' });
   lastSyncAt = Date.now();
   lastSyncSucceeded = true;

@@ -21,6 +21,7 @@ export const cloudIdentities = sqliteTable('cloud_identities', {
   username: text('username'),
   account: text('account', { mode: 'json' }).$type<ReplicaAccount>(),
   pending: text('pending', { mode: 'json' }).$type<PendingIdentityEdits>(),
+  pendingDeletion: integer('pending_deletion', { mode: 'boolean' }).notNull().default(false),
   conflicts: text('conflicts', { mode: 'json' }).$type<IdentityField[]>(),
 }, table => ({
   usernameIndex: index('cloud_identities_username_idx').on(table.username),

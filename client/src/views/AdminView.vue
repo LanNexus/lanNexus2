@@ -40,7 +40,10 @@ async function fetchUsers(page = store.meta.page) {
 
 async function handleDelete(id: number, email: string) {
   error.value = '';
-  if (!confirm(`Delete user "${email}"? This cannot be undone.`)) return;
+  const cloudWarning = store.users.find(user => user.id === id)?.cloudLinked
+    ? '\n\nThis also deletes the Cloud account on the next sync unless it belongs to another LAN. In that case, only this LAN’s access is removed.'
+    : '';
+  if (!confirm(`Delete user "${email}"? This cannot be undone.${cloudWarning}`)) return;
   try {
     await store.deleteUser(id);
   } catch (err: any) {

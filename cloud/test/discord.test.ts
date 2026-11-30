@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,11 +9,13 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
   const cloudDir = join(import.meta.dir, '..');
   const catalogToken = 'catalog-test-token'.repeat(3);
   const processes: ReturnType<typeof Bun.spawn>[] = [];
-  async function start(cwd: string, args: string[], settings: Record<string, string>, healthPath: string) {
-    const reservation = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
-    const port = String(reservation.port);
-    reservation.stop();
-    const origin = `http://127.0.0.1:${port}`;
+  async function start(cwd: string, args: string[], settings: Record<string, string>, healthPath: string, origin?: string) {
+    if (!origin) {
+      const reservation = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
+      origin = `http://127.0.0.1:${reservation.port}`;
+      reservation.stop();
+    }
+    const port = new URL(origin).port;
     processes.push(Bun.spawn(['bun', ...args], {
       cwd, env: { ...process.env, ...settings, PORT: port, NITRO_PORT: port, APP_URL: origin, FRONTEND_URL: origin },
       stdout: 'ignore', stderr: 'inherit',
@@ -82,6 +85,7 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
       return output.trim();
     }
     const pairToken = await identity('pair', 'Discord test LAN');
+    const otherToken = await identity('pair', 'Other LAN');
     const database = join(root, 'lan.sqlite');
     const lanSettings = { NODE_ENV: 'test', DATABASE_PATH: database, MDNS_ENABLED: 'false', UDP_DISCOVERY_ENABLED: 'false' };
     const serverDir = join(cloudDir, '..', 'server');
@@ -123,6 +127,7 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const registered = await request(`${cloud}/api/identity/register`, 'POST', account);
     const cloudSession = cookie(registered, 'lan_cloud_session');
     await identity('enroll', 'Discord test LAN', 'player');
+    await identity('enroll', 'Other LAN', 'player');
     async function beginDiscord(query: string, cookieHeader?: string, code = 'existing') {
       const response = await request(`${cloud}/api/identity/discord/start?${query}`, 'GET', undefined,
         cookieHeader ? { Cookie: cookieHeader } : undefined);
@@ -149,6 +154,16 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     const autoCreatedSession = { Cookie: cookie(autoCreated, 'lan_cloud_session') };
     expect(await (await request(`${cloud}/api/identity/account`, 'GET', undefined, autoCreatedSession)).json())
       .toMatchObject({ user: { username: 'another-player', discordLinked: true } });
+    await identity('enroll', 'Other LAN', 'another-player');
+    const sync = (token: string, body: object = { edits: [] }) =>
+      request(`${cloud}/api/v1/identity/sync`, 'POST', body, { Authorization: `Bearer ${token}` });
+    const otherSnapshot = await (await sync(otherToken)).json();
+    const otherOnlyId = otherSnapshot.accounts.find((account: { username: string }) => account.username === 'another-player').id;
+    const lanSnapshot = await (await sync(pairToken)).json();
+    expect((await sync(pairToken, { pair: lanSnapshot.pair, edits: [], deletions: [otherOnlyId] })).status).toBe(200);
+    expect((await (await sync(otherToken)).json()).accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: otherOnlyId }),
+    ]));
 
     const signupHandoff = await request(`${lan}/api/v1/auth/cloud/start`);
     const signupRequestId = new URL(signupHandoff.headers.get('location')!).searchParams.get('lan_sign_in')!;
@@ -224,12 +239,53 @@ test('LAN push enables Cloud Discord and linked accounts can sign in and return 
     expect(await (await request(`${cloud}/api/identity/account`, 'GET', undefined, newSession)).json())
       .toMatchObject({ discordEnabled: false, user: { discordLinked: true } });
 
+    const playerLanSession = { Cookie: cookie(completed, 'session') };
+    const sharedUser = await (await request(`${lan}/api/v1/auth/me`, 'GET', undefined, playerLanSession)).json();
+    const cached = await (await sync(pairToken)).json();
+    const exclusiveId = cached.accounts.find((account: { username: string }) => account.username === 'player-2').id;
     const cloudProcess = processes.shift()!;
     cloudProcess.kill();
     await cloudProcess.exited;
     const offlineLogin = await request(`${lan}/api/v1/auth/cloud/login`, 'POST', { username: 'player-2', password: newPassword });
     expect(offlineLogin.status).toBe(200);
-    expect(cookie(offlineLogin, 'session')).toBeTruthy();
+    const exclusiveLanSession = { Cookie: cookie(offlineLogin, 'session') };
+    const exclusiveUser = await offlineLogin.json();
+    const deleteUser = (id: number) => request(`${lan}/api/v1/admin/users/${id}`, 'DELETE', undefined, admin);
+    expect((await deleteUser(exclusiveUser.id)).status).toBe(204);
+    expect((await deleteUser(sharedUser.id)).status).toBe(204);
+    expect((await request(`${lan}/api/v1/auth/me`, 'GET', undefined, exclusiveLanSession)).status).toBe(401);
+    expect((await request(`${lan}/api/v1/auth/cloud/login`, 'POST', { username: 'player-2', password: newPassword })).status).toBe(401);
+
+    const lanProcess = processes.pop()!;
+    lanProcess.kill();
+    await lanProcess.exited;
+    await start(cloudDir, ['.output/server/index.mjs'], cloudSettings, '/api/identity/account', cloud);
+    expect((await (await request(accountUrl, 'GET', undefined, passwordSession)).json()).user.username).toBe('player-2');
+    await start(serverDir, ['src/server.ts'], {
+      ...lanSettings, CLOUD_IDENTITY_URL: cloud, CLOUD_IDENTITY_TOKEN: pairToken,
+    }, '/health', lan);
+
+    let remaining;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      remaining = (await (await sync(pairToken)).json()).accounts;
+      if (!remaining.length) break;
+      await Bun.sleep(50);
+    }
+    expect(remaining).toEqual([]);
+    expect((await (await request(accountUrl, 'GET', undefined, passwordSession)).json()).user).toBeNull();
+    expect((await request(`${cloud}/api/identity/login`, 'POST', { username: 'player-2', password: newPassword })).status).toBe(401);
+    expect((await (await request(accountUrl, 'GET', undefined, newSession)).json()).user)
+      .toMatchObject({ username: 'player', discordLinked: true, replicas: [expect.objectContaining({ name: 'Other LAN' })] });
+    const replay = await sync(pairToken, { pair: lanSnapshot.pair, edits: [], deletions: [exclusiveId] });
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).accounts).toEqual([]);
+    const databaseCheck = new Database(cloudSettings.NUXT_IDENTITY_PATH, { readonly: true });
+    try {
+      expect(databaseCheck.query('SELECT 1 FROM accounts WHERE id = ?').get(exclusiveId)).toBeNull();
+      expect(databaseCheck.query('SELECT 1 FROM discord_links WHERE accountId = ?').get(exclusiveId)).toBeNull();
+    } finally {
+      databaseCheck.close();
+    }
   } finally {
     for (const proc of processes.reverse()) {
       proc.kill();

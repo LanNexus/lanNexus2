@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 export const MAX_ENROLLED: number;
 export const MAX_SYNC_EDITS: number;
+export const MAX_SYNC_DELETIONS: number;
 export const identityPasswordOptions: { algorithm: 'argon2id'; memoryCost: number; timeCost: number };
 export const identitySecret: z.ZodString;
 export const usernameSchema: z.ZodString;
@@ -33,5 +34,5 @@ export const identityFields: readonly ['username', 'displayName', 'verifier', 'e
 export type IdentityField = typeof identityFields[number];
 export type IdentityEdit = { id: string; version: number; field: IdentityField; value: string };
 
-export const syncRequest: z.ZodType<{ pair?: string; edits: IdentityEdit[] }>;
+export const syncRequest: z.ZodType<{ pair?: string; edits: IdentityEdit[]; deletions?: string[] }>;
 export const syncResponse: z.ZodType<{ pair: string; accounts: ReplicaAccount[]; accepted: boolean[] }>;

@@ -12,6 +12,18 @@ export default defineEventHandler(async (event) => {
     if (!db.query('SELECT 1 FROM replicas WHERE id = ? AND tokenHash = ?').get(pair, tokenHash)) {
       throw createError({ statusCode: 401, statusMessage: 'Invalid LAN credentials' });
     }
+    for (const id of input.deletions ?? []) {
+      // Only this pairing's enrolled accounts may be removed. Replays and unenrolled IDs have no effect.
+      const removed = db.run('DELETE FROM enrollments WHERE replicaId = ? AND accountId = ?', [pair, id]);
+      if (!removed.changes) continue;
+      if (!db.query('SELECT 1 FROM enrollments WHERE accountId = ? LIMIT 1').get(id)) {
+        db.run('DELETE FROM accounts WHERE id = ?', [id]);
+      } else {
+        db.run('DELETE FROM link_codes WHERE replicaId = ? AND accountId = ?', [pair, id]);
+        db.run('DELETE FROM sign_in_requests WHERE replicaId = ? AND accountId = ?', [pair, id]);
+        db.run('DELETE FROM lan_session_requests WHERE replicaId = ? AND accountId = ?', [pair, id]);
+      }
+    }
     const enrolled = db.query<CloudAccount, [string, string]>(`
       SELECT a.* FROM accounts a JOIN enrollments e ON a.id = e.accountId
       WHERE e.replicaId = ? AND a.id = ? AND a.disabled = 0

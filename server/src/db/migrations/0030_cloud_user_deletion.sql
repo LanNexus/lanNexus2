@@ -1,0 +1,1 @@
+ALTER TABLE `cloud_identities` ADD `pending_deletion` integer DEFAULT false NOT NULL;

@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { db } from '../../db/client';
-import { users } from '../../db/schema';
+import { cloudIdentities, sessions, users } from '../../db/schema';
 import { eq, and, or, sql, ne } from 'drizzle-orm';
 import { like } from '../../shared/utils/like';
 import { ForbiddenError, NotFoundError, ConflictError } from '../../shared/errors';
@@ -9,7 +9,7 @@ import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { hashPassword } from '../../auth/crypto';
 import { AdminUserResource } from './admin.resource';
 import type { ListUsersInput, CreateUserInput, UpdateUserInput } from './admin.validation';
-import { identityForUser, requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
+import { identityForUser, requireLocalRegistration, syncCloudIdentity } from '@/modules/cloud/cloud-identity.service';
 
 export async function listUsers(req: Request) {
   const input = req.query as ListUsersInput;
@@ -30,15 +30,16 @@ export async function listUsers(req: Request) {
   const total = countRow?.total ?? 0;
 
   const rows = await db
-    .select()
+    .select({ user: users, cloudId: cloudIdentities.id })
     .from(users)
+    .leftJoin(cloudIdentities, eq(cloudIdentities.userId, users.id))
     .where(whereClause)
     .orderBy(users.id)
     .limit(perPage)
     .offset(offset);
 
   return {
-    items: AdminUserResource.collection(rows),
+    items: AdminUserResource.collection(rows.map(({ user, cloudId }) => ({ ...user, cloudLinked: cloudId !== null }))),
     meta: buildMeta(total, page, perPage),
   };
 }
@@ -122,17 +123,22 @@ export async function deleteUser(req: Request, res: Response) {
     throw new ForbiddenError('You cannot delete your own account');
   }
 
-  const [existing] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
-  if (!existing) {
-    throw new NotFoundError('User not found');
-  }
-
-  db.transaction(tx => {
-    if (identityForUser(targetId)?.account) {
-      throw new ConflictError('Remove the Cloud account from this LAN’s enrollment before deleting the local account');
+  const linked = db.transaction(tx => {
+    if (!tx.select({ id: users.id }).from(users).where(eq(users.id, targetId)).get()) {
+      throw new NotFoundError('User not found');
     }
+    const identity = tx.select({ id: cloudIdentities.id }).from(cloudIdentities).where(eq(cloudIdentities.userId, targetId)).get();
+    if (identity) {
+      if (req.sessionKind !== 'web') throw new ForbiddenError('A web administrator session is required to delete a Cloud-linked account');
+      tx.update(cloudIdentities).set({
+        pendingDeletion: true, account: null, username: null, pending: null, conflicts: null,
+      }).where(eq(cloudIdentities.id, identity.id)).run();
+    }
+    tx.delete(sessions).where(eq(sessions.userId, targetId)).run();
     tx.delete(users).where(eq(users.id, targetId)).run();
+    return Boolean(identity);
   }, { behavior: 'immediate' });
+  if (linked) void syncCloudIdentity().catch(() => undefined);
 
   res.status(204);
 }

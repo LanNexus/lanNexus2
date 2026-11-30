@@ -25,6 +25,8 @@ Username, display name, contact email, avatar settings, theme, and password chan
 
 To remove access to one LAN, run `bun scripts/identity.ts unenroll "My LAN" alice`. To disable a shared account everywhere, run `bun scripts/identity.ts disable alice`; use `enable alice` to restore it. Connected LANs apply those changes on their next sync. A disconnected LAN still accepts its last usable credentials until it receives the update. New enrollment and linking an existing account require Cloud connectivity. Offline sign-in is available in the LAN web app.
 
+Deleting a Cloud-linked user in the LAN's **Admin > Users** removes their local account immediately and queues the Cloud removal for the next successful sync. If they are enrolled only on that LAN, Cloud deletes the account, its sessions, and its Discord link. If they are enrolled on another LAN, Cloud revokes access to the deleting LAN and keeps the account for the other LAN. Install the Cloud update before the LAN update. Accounts already removed from LAN enrollment, and old direct database deletions, are not retroactively deleted from Cloud.
+
 The LAN holds Argon2id password verifiers for its enrolled accounts and can submit their profile and password changes. Pair only trusted LANs, protect both databases and the per-LAN token, and back up the Cloud database. `bun scripts/identity.ts rotate "My LAN"` replaces the token while preserving enrollment; update the LAN environment and restart it. One Cloud origin and pairing are pinned to each LAN database. Use `bun run build` then `bun test test/identity.test.ts` from `cloud/` to test reconnect, conflicts, and revocation against temporary Cloud and LAN databases (install both services' dependencies first).
 
 ### Cloud Discord sign-in
