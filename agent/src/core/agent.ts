@@ -23,7 +23,7 @@ export class Agent {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private infoTimer: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
-  private readonly runner: JobRunner;
+  private runner: JobRunner | null = null;
 
   constructor(config: AgentConfig, logger: AgentLogger) {
     this.config = config;
@@ -40,8 +40,6 @@ export class Agent {
       name: config.name,
     };
     this.client = new ServerClient(config, logger, state);
-    this.runner = new JobRunner(config, logger, this.client);
-    this.client.setLifecycleCommandHandler(command => this.runner.accept(command));
     this.wireLogSink();
   }
 
@@ -49,6 +47,18 @@ export class Agent {
     // Start the local API immediately so the agent is reachable even while the
     // central server is unreachable.
     this.httpServer = startHttpServer(this.config, this.logger);
+
+    // A failed bind must not reconcile another running agent's journal.
+    let runner: JobRunner;
+    try {
+      runner = new JobRunner(this.config, this.logger, this.client);
+    } catch (error) {
+      this.httpServer.stop();
+      this.httpServer = null;
+      throw error;
+    }
+    this.runner = runner;
+    this.client.setLifecycleCommandHandler(command => runner.accept(command));
 
     if (this.client.token === null) {
       this.logger.info('No agent token found; registering with the server');
@@ -61,7 +71,7 @@ export class Agent {
     }
 
     this.client.connect();
-    void this.runner.recover().catch(error => this.logger.error('Lifecycle restart reconciliation failed', error));
+    void runner.recover().catch(error => this.logger.error('Lifecycle restart reconciliation failed', error));
     this.startTimers();
 
     process.on('SIGINT', this.handleShutdownSignal);
@@ -92,7 +102,7 @@ export class Agent {
     }
 
     this.client.setLifecycleCommandHandler(null);
-    await this.runner.close();
+    await this.runner?.close();
     this.httpServer?.stop();
     this.httpServer = null;
     // Sink delivery is synchronous; close flushes local transports before the

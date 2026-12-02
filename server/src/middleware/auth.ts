@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { createSessionCookie, clearSessionCookie, parseSessionCookie } from '../auth/session';
 import { UnauthorizedError } from '../shared/errors';
 import { resolveRequestSession } from '@/auth/request-session';
-import type { SessionUser } from '@/auth/session';
+import type { Session, SessionUser } from '@/auth/session';
 
 export function optionalAuthenticate(req: Request, res: Response, next: NextFunction) {
   if (req.headers.authorization === undefined && !parseSessionCookie(req.headers.cookie)) {
@@ -33,7 +33,7 @@ declare global {
     interface Request {
       user?: SessionUser;
       sessionId?: string;
-      sessionKind?: 'web' | 'desktop-basic' | 'desktop-discord';
+      sessionKind?: Session['kind'];
     }
   }
 }

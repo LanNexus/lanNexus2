@@ -37,11 +37,16 @@ interface CommandSocket {
   tokenHash: string;
   capable: boolean;
   reportsCompletion: boolean;
+  resolvesJoinLinks: boolean;
 }
 const connections = new Map<WebSocket, CommandSocket>();
 const pending = new Map<string, {
   connection: CommandSocket;
   finish: (result: CommandDeliveryResult) => void;
+}>();
+const joinLookups = new Map<string, {
+  socket: WebSocket;
+  finish: (link: string | null) => void;
 }>();
 type UnavailableReason = 'MISSING_IDENTITY' | 'NO_OPEN_AUTHENTICATED_SOCKET' | 'MISSING_LIFECYCLE_CAPABILITY' | 'MISSING_COMPLETION_CAPABILITY' | 'PENDING_CAPACITY';
 export type CommandDeliveryResult =
@@ -51,7 +56,7 @@ export type CommandDeliveryResult =
   | { status: 'ambiguous' };
 
 export function registerCommandSocket(socket: WebSocket, agentId: number, tokenHash: string): void {
-  connections.set(socket, { socket, agentId, tokenHash, capable: false, reportsCompletion: false });
+  connections.set(socket, { socket, agentId, tokenHash, capable: false, reportsCompletion: false, resolvesJoinLinks: false });
 }
 
 export function setCommandCapabilities(socket: WebSocket, payload: unknown): void {
@@ -60,6 +65,7 @@ export function setCommandCapabilities(socket: WebSocket, payload: unknown): voi
   const capabilities = z.object({ capabilities: z.array(z.string().max(100)).max(20) }).safeParse(payload);
   connection.capable = capabilities.success && capabilities.data.capabilities.includes(CAPABILITY);
   connection.reportsCompletion = capabilities.success && capabilities.data.capabilities.includes(COMPLETION_CAPABILITY);
+  connection.resolvesJoinLinks = capabilities.success && capabilities.data.capabilities.includes('join-link:v1');
 }
 
 export function unregisterCommandSocket(socket: WebSocket): void {
@@ -67,6 +73,40 @@ export function unregisterCommandSocket(socket: WebSocket): void {
   for (const entry of pending.values()) {
     if (entry.connection.socket === socket) entry.finish({ status: 'ambiguous' });
   }
+  for (const entry of joinLookups.values()) {
+    if (entry.socket === socket) entry.finish(null);
+  }
+}
+
+export function handleJoinLinkResult(socket: WebSocket, payload: unknown): void {
+  const result = z.object({
+    requestId: z.string().uuid(),
+    link: z.string().max(2048).regex(/^[a-z][a-z\d+.-]*:\/\/[^\s\u0000-\u001f\u007f]+$/i).nullable(),
+  }).strict().safeParse(payload);
+  if (!result.success) return;
+  const entry = joinLookups.get(result.data.requestId);
+  if (entry?.socket === socket) entry.finish(result.data.link);
+}
+
+export async function requestAgentJoinLink(agentId: number, serverId: number, script: string): Promise<string | null> {
+  const agent = db.select({ token: agents.token }).from(agents).where(eq(agents.id, agentId)).get();
+  const connection = [...connections.values()].reverse().find(entry =>
+    entry.agentId === agentId && entry.tokenHash === agent?.token && entry.resolvesJoinLinks && entry.socket.readyState === WebSocket.OPEN);
+  if (!connection || script.length > 128 * 1024) return null;
+  const requestId = crypto.randomUUID();
+  const message = JSON.stringify({ type: 'agent:join-link:request', payload: { requestId, serverId, script } });
+  if (Buffer.byteLength(message) > MAX_COMMAND_BYTES) return null;
+  return new Promise(resolve => {
+    const finish = (link: string | null) => {
+      clearTimeout(timer);
+      joinLookups.delete(requestId);
+      resolve(link);
+    };
+    const timer = setTimeout(() => finish(null), 9500);
+    joinLookups.set(requestId, { socket: connection.socket, finish });
+    try { connection.socket.send(message, error => { if (error) finish(null); }); }
+    catch { finish(null); }
+  });
 }
 
 export function handleCommandAck(socket: WebSocket, payload: unknown): void {

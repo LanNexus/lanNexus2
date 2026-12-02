@@ -23,6 +23,11 @@ export interface EventTicketType {
   price: string | null;
 }
 
+export function ticketPriceLabel(ticket: EventTicketType) {
+  if (ticket.pricing === 'fixed') return ticket.price;
+  return ticket.price ? `Pay what you want · Suggested: ${ticket.price}` : 'Free · Pay what you want';
+}
+
 export interface CatalogEvent extends CatalogEntry {
   venue?: string | null;
   prices?: string | null;
@@ -34,7 +39,7 @@ export interface CatalogSite {
   slogan?: string;
   description?: string;
   featuredEvent?: { name: string; games: FeaturedGame[] };
-  events: Array<CatalogEvent & { gameIcons: GameIcon[] }>;
+  events: Array<CatalogEvent & { id: string; gameIcons: GameIcon[] }>;
 }
 
 export interface ScheduledActivity {
@@ -45,12 +50,21 @@ export interface ScheduledActivity {
   gameIcon?: GameIcon;
 }
 
-export interface ScheduledEvent extends CatalogEvent {
+export interface EventSummary extends CatalogEntry {
+  id: string;
+  venue?: string | null;
   startDate?: string;
   endDate?: string;
+  isPast: boolean;
+}
+
+export interface ScheduledEvent extends EventSummary {
+  prices?: string | null;
+  ticketTypes?: EventTicketType[];
   activities: ScheduledActivity[];
+  ticketOffer?: { eventId: string; revision: string };
 }
 
 export type CatalogBrowseResult =
   | { state: 'private' | 'unpublished' }
-  | { state: 'ready'; items: ScheduledEvent[]; unassignedActivities: ScheduledActivity[] };
+  | { state: 'ready'; items: EventSummary[]; unassignedActivities: ScheduledActivity[] };

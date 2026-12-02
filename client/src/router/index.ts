@@ -16,7 +16,7 @@ router.beforeEach(async (to, from) => {
   if (!auth.loaded) {
     await auth.loadUser();
   }
-  if (to.name === 'login' && to.query.local !== '1' && to.query.cloud_error !== '1' && to.query.cloud_checked !== '1') {
+  if (to.name === 'login' && !to.query.desktop && to.query.local !== '1' && to.query.cloud_error !== '1' && to.query.cloud_checked !== '1') {
     if (auth.user) return { name: 'home' };
     await auth.loadConfig().catch(() => undefined);
     if (auth.goToCloudSignIn()) return false;
@@ -35,7 +35,8 @@ router.beforeEach(async (to, from) => {
     if (auth.user.role !== 'admin') return { name: 'home' };
   }
   if (auth.user?.role === 'admin' && auth.user.integrationSetupRequired &&
-      to.name !== 'admin-integrations' && to.name !== 'accounts' && to.name !== 'login-local') {
+      to.name !== 'admin-integrations' && to.name !== 'accounts' && to.name !== 'login-local' &&
+      !(to.name === 'login' && to.query.desktop)) {
     return { name: 'admin-integrations' };
   }
 });

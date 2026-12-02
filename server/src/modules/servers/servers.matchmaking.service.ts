@@ -14,6 +14,7 @@ import { like } from '@/shared/utils/like';
 import { buildMeta, parsePagination } from '@/shared/utils/pagination';
 import { MatchmakingServerResource } from '@/modules/servers/servers.matchmaking.resource';
 import { matchmakingConnectionSchema, type MatchmakingListQuery } from '@/modules/servers/servers.matchmaking.validation';
+import { requestAgentJoinLink } from '@/ws/agent-commands';
 
 type Viewer = Pick<Request, 'user' | 'sessionKind'>;
 const probes = new Set<number>();
@@ -37,6 +38,19 @@ type Selection = ReturnType<typeof selectedServer>;
 
 function validPort(port: number | null): port is number {
   return port !== null && Number.isInteger(port) && port > 0 && port <= 65535;
+}
+
+function joinLinkScript(server: Selection['server']) {
+  return server.query && /^\s*return serverJoinLinkResult\(/m.test(server.query) ? server.query : null;
+}
+
+function serverAddress(selection: Selection) {
+  const ip = selection.agent?.ip;
+  const { serverPort } = selection.server;
+  if (!ip || !isIP(ip) || !validPort(serverPort)) {
+    throw new BadRequestError('Server connection is missing an address');
+  }
+  return { ip, serverPort };
 }
 
 function endpoint(selection: Selection) {
@@ -83,9 +97,11 @@ export function listGameServers(viewer: Viewer, gameId: string, query: Matchmaki
   return {
     items: rows.map(({ server, agent }) => {
       let canAttemptJoin = false;
+      const requiresJoinLink = Boolean(joinLinkScript(server));
       try {
         assertRunning({ server, agent, game });
-        endpoint({ server, agent, game });
+        if (requiresJoinLink) serverAddress({ server, agent, game });
+        else endpoint({ server, agent, game });
         canAttemptJoin = true;
       } catch (error) {
         if (!(error instanceof BadRequestError || error instanceof ConflictError)) throw error;
@@ -96,7 +112,7 @@ export function listGameServers(viewer: Viewer, gameId: string, query: Matchmaki
         agentStatus: agent?.status ?? null,
         ipAddress: agent && isIP(agent.ip) ? agent.ip : null,
         serverPort: agent && validPort(server.serverPort) ? server.serverPort : null,
-        currentPlayers: server.currentPlayers, maxPlayers: server.maxPlayers, canAttemptJoin,
+        currentPlayers: server.currentPlayers, maxPlayers: server.maxPlayers, canAttemptJoin, requiresJoinLink,
       });
     }),
     meta: buildMeta(Number(total), page, perPage),
@@ -106,13 +122,31 @@ export function listGameServers(viewer: Viewer, gameId: string, query: Matchmaki
 export async function verifyGameServerConnection(viewer: Viewer, gameId: string, serverId: number) {
   const selection = selectedServer(viewer, gameId, serverId);
   assertRunning(selection);
-  const target = endpoint(selection);
+  const script = joinLinkScript(selection.server);
   if (probes.has(serverId) || probes.size >= 4) {
     throw new ServiceUnavailableError('Server verification is busy; retry in one second');
   }
   const before = snapshot(selection);
   probes.add(serverId);
   try {
+    if (script) {
+      const target = serverAddress(selection);
+      const joinLink = await requestAgentJoinLink(selection.agent!.id, serverId, script);
+      const after = selectedServer(viewer, gameId, serverId);
+      if (before !== snapshot(after) || script !== joinLinkScript(after.server)) {
+        throw new ConflictError('Server changed during connection verification');
+      }
+      if (!joinLink) throw new BadGatewayError('The host agent could not resolve a join link');
+      const result = matchmakingConnectionSchema.safeParse({
+        gameId, serverId, ipAddress: target.ip, serverPort: target.serverPort,
+        connect: `${isIP(target.ip) === 6 ? `[${target.ip}]` : target.ip}:${target.serverPort}`,
+        joinLink, currentPlayers: after.server.currentPlayers ?? 0, maxPlayers: after.server.maxPlayers ?? 0,
+        queriedAt: new Date().toISOString(), verified: true,
+      });
+      if (!result.success) throw new BadGatewayError('Server connection response was invalid');
+      return result.data;
+    }
+    const target = endpoint(selection);
     let status: NormalizedStatus | undefined;
     let queryError: unknown;
     try {

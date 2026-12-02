@@ -5,9 +5,28 @@ import { createConfigValueGetter } from './script-config';
 import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import { terminateWindowsProcessTree } from './platform';
+import { joinLinkRuntime } from './join-link-runtime';
 
 interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string; userProfile?: string; steamcmdPath?: string }
-const input = JSON.parse(await Bun.stdin.text()) as WorkerInput;
+const input = JSON.parse(await Bun.stdin.text()) as WorkerInput | { joinScript: string; root: string };
+if ('joinScript' in input) {
+  process.on('disconnect', () => {
+    if (process.platform === 'win32') process.exit(1);
+    try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(1); }
+  });
+  try {
+    const runtime = joinLinkRuntime(input.root);
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const link = await new AsyncFunction(...Object.keys(runtime), input.joinScript)(...Object.values(runtime));
+    await new Promise<void>((resolve, reject) => {
+      if (!process.send) return reject(new Error('Worker requires IPC'));
+      process.send({ type: 'join-link', link }, error => error ? reject(error) : resolve());
+    });
+    process.exit(0);
+  } catch {
+    process.exit(1);
+  }
+}
 const { command, root, controller } = input;
 const send = (value: unknown) => process.send?.(value);
 const children = new Set<ChildProcess>();
@@ -92,8 +111,9 @@ try {
       await downloadLibraryZip(controller, file.downloadUrl, await path(directory, file.originalFilename));
     },
     getConfigValue: createConfigValueGetter(fields.server_config),
-    run: async (exe: string, params: string | Record<string, string> = {}, options?: { consoleWindow?: boolean }) => {
-      const args = typeof params === 'string' ? splitArgs(params) : Object.entries(params).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)]);
+    run: async (exe: string, params: string | string[] | Record<string, string> = {}, options?: { consoleWindow?: boolean }) => {
+      const args = typeof params === 'string' ? splitArgs(params) : Array.isArray(params) ? params
+        : Object.entries(params).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)]);
       const executablePath = await path(exe);
       if (process.platform === 'win32') {
         if (!/\.exe$/i.test(executablePath)) throw new Error('Windows run requires an .exe; use runCommand for shell scripts');

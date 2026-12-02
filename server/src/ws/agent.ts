@@ -10,7 +10,7 @@ import { extractAgentToken } from '../middleware/agent-auth';
 import { AgentResource, AgentLogResource } from '../modules/agents/agents.resource';
 import { broadcast } from './index';
 import type { SerializedAgent, SerializedAgentLog } from './events';
-import { registerCommandSocket, unregisterCommandSocket, setCommandCapabilities, handleCommandAck } from './agent-commands';
+import { registerCommandSocket, unregisterCommandSocket, setCommandCapabilities, handleCommandAck, handleJoinLinkResult } from './agent-commands';
 import { persistAgentLog, pruneAgentLogs, AGENT_LOG_MESSAGE_MAX, AGENT_LOG_CLEANUP_INTERVAL_MS } from '@/modules/agents/log-retention';
 
 /** Extended agent socket with its authenticated agent and heartbeat flag. */
@@ -292,6 +292,9 @@ async function handleMessage(socket: AgentSocket, data: WebSocket.RawData): Prom
       return;
     case 'agent:command:ack':
       handleCommandAck(socket, payload);
+      return;
+    case 'agent:join-link:result':
+      handleJoinLinkResult(socket, payload);
       return;
     case 'agent:log':
       await handleLogMessage(socket, agent, payload);

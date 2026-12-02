@@ -48,6 +48,28 @@ export async function getEvent(id: string) {
   return data;
 }
 
+export interface CloudEventTicketOrders {
+  configured: boolean;
+  syncedAt: string | null;
+  items: Array<{
+    id: string;
+    username: string;
+    displayName: string;
+    createdAt: string;
+    tickets: Array<EventTicketType & { quantity: number }>;
+  }>;
+  meta: PaginationMeta;
+}
+
+export async function listCloudEventTicketOrders(eventId: string, page: number) {
+  const { data } = await api.get<CloudEventTicketOrders>(`/events/${eventId}/ticket-orders`, { params: { page } });
+  return data;
+}
+
+export async function syncCloudEventTicketOrders(eventId: string) {
+  await api.post(`/events/${eventId}/ticket-orders/sync`, {});
+}
+
 export interface CreateEventPayload {
   name: string;
   description?: string | null;

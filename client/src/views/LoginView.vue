@@ -7,6 +7,7 @@ import FormField from '../components/FormField.vue';
 import PageLayout from '../components/PageLayout.vue';
 import AvatarPicker from '../components/AvatarPicker.vue';
 import { getDiscordLoginUrl } from '../api/auth';
+import { api } from '../api/axios';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -22,6 +23,13 @@ const error = ref('');
 const configError = ref('');
 const submitting = ref(false);
 const configLoaded = ref(false);
+const desktop = computed(() => {
+  const value = route.query.desktop;
+  return typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value) ? value : null;
+});
+const desktopApprovalUrl = computed(() => desktop.value
+  ? api.getUri({ url: `/auth/desktop/browser/${desktop.value}` })
+  : null);
 const localScreen = computed(() => route.name === 'login-local' || route.query.local === '1');
 const cloudConfigured = computed(() => Boolean(auth.cloudSignupUrl));
 const showCloudScreen = computed(() => configLoaded.value && cloudConfigured.value && !localScreen.value);
@@ -30,6 +38,12 @@ const cloudHandoffFailed = computed(() => route.query.cloud_error === '1');
 const showCloudPassword = computed(() => showCloudScreen.value && auth.cloudEnabled &&
   (!auth.cloudSignInUrl || cloudHandoffFailed.value || Boolean(username.value || password.value)));
 const discordLoginUrl = computed(() => getDiscordLoginUrl());
+const cloudSignInUrl = computed(() => {
+  if (!auth.cloudSignInUrl || !desktop.value) return auth.cloudSignInUrl;
+  const url = new URL(auth.cloudSignInUrl, window.location.origin);
+  url.searchParams.set('desktop', desktop.value);
+  return url.href;
+});
 let configTimer: ReturnType<typeof setInterval>;
 let loadingConfig = false;
 
@@ -77,11 +91,12 @@ async function submit(event: SubmitEvent) {
       // Password managers can fill the fields without firing an input event.
       const fields = new FormData(event.currentTarget as HTMLFormElement);
       await auth.loginWithCloud(String(fields.get('username') ?? ''), String(fields.get('password') ?? ''));
-      if (await auth.shareCloudSession()) return;
+      if (!desktopApprovalUrl.value && await auth.shareCloudSession()) return;
     } else {
       await auth.login(email.value, password.value);
     }
-    router.push('/');
+    if (desktopApprovalUrl.value) window.location.assign(desktopApprovalUrl.value);
+    else router.push('/');
   } catch (err: any) {
     error.value = usingCloudPassword && err?.response?.status === 401
       ? 'Could not sign in with your Cloud account. If this keeps happening, contact your LAN administrator.'
@@ -104,11 +119,13 @@ async function submit(event: SubmitEvent) {
           <div v-if="error" class="alert alert-error text-sm py-2">{{ error }}</div>
           <div v-else-if="configError && !localScreen" class="alert alert-error text-sm py-2">{{ configError }}</div>
 
+          <a v-if="desktopApprovalUrl && auth.user" :href="desktopApprovalUrl" class="btn btn-primary">Review desktop sign-in</a>
           <template v-if="showCloudScreen">
             <p v-if="cloudHandoffFailed && !error" class="alert alert-warning text-sm py-2">Online Cloud sign-in could not finish.</p>
-            <a v-if="auth.cloudSignInUrl" :href="auth.cloudSignInUrl" class="btn btn-primary">Continue with Cloud</a>
+            <a v-if="cloudSignInUrl" :href="cloudSignInUrl" class="btn btn-primary">Continue with Cloud</a>
             <div v-if="auth.cloudSignInUrl && showCloudPassword" class="divider my-2">Or use your Cloud password</div>
             <p v-if="!auth.cloudSignInUrl && !showCloudPassword" class="text-sm">Cloud sign-in is unavailable.</p>
+            <RouterLink v-if="desktop" :to="{ name: 'login-local', query: { desktop } }" class="link text-sm">Use an existing LAN account</RouterLink>
           </template>
 
           <form v-if="showLocalForm || showCloudPassword" :key="showCloudPassword ? 'cloud' : 'local'"
@@ -150,7 +167,7 @@ async function submit(event: SubmitEvent) {
             </button>
           </form>
 
-          <template v-if="showLocalForm && auth.discordEnabled">
+          <template v-if="showLocalForm && auth.discordEnabled && !desktop">
             <div class="divider my-2">OR</div>
 
             <a :href="discordLoginUrl" class="btn btn-outline w-full">

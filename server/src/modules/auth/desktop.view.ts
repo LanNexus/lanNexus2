@@ -24,6 +24,7 @@ export type DesktopSignInFailure = keyof typeof failureMessages;
 
 type DesktopSignInPage = { logoUrl?: string | null } & (
   | { status: 'pending'; serverName: string; displayName: string; authorizationUrl: string }
+  | { status: 'confirm'; serverName: string; displayName: string; accountName: string; proof: string }
   | { status: 'approved'; serverName: string }
   | { status: 'denied'; serverName: string; reason: DesktopSignInFailure });
 
@@ -32,7 +33,8 @@ function escapeHtml(value: string): string {
 }
 
 export function renderDesktopSignInPage(page: DesktopSignInPage): string {
-  const title = page.status === 'pending'
+  const waiting = page.status === 'pending' || page.status === 'confirm';
+  const title = waiting
     ? 'Connect your desktop'
     : page.status === 'approved' ? 'Desktop sign-in approved' : 'Sign-in unsuccessful';
   const content = page.status === 'pending'
@@ -40,6 +42,11 @@ export function renderDesktopSignInPage(page: DesktopSignInPage): string {
 <div class="profile"><span class="label">Desktop profile</span><strong>${escapeHtml(page.displayName)}</strong></div>
 <a class="button" href="${escapeHtml(page.authorizationUrl)}">Continue with Discord</a>
 <p class="notice">Only continue if you started this sign-in from your own LAN Nexus desktop. Your Discord password is never shared with LAN Nexus.</p>`
+    : page.status === 'confirm'
+      ? `<p>Connect the desktop app to <strong>${escapeHtml(page.serverName)}</strong> as <strong>${escapeHtml(page.accountName)}</strong>.</p>
+<div class="profile"><span class="label">Desktop profile</span><strong>${escapeHtml(page.displayName)}</strong></div>
+<form method="post"><input type="hidden" name="proof" value="${escapeHtml(page.proof)}"><button class="button" type="submit">Approve desktop sign-in</button></form>
+<p class="notice">Only approve if you started this sign-in from your own LAN Nexus desktop.</p>`
     : page.status === 'approved'
       ? '<div class="status approved">Connected</div><p>Your desktop sign-in has been approved. You can close this tab and return to LAN Nexus.</p>'
       : `<div class="status denied">Not connected</div><p>${failureMessages[page.reason]}</p>`;
@@ -70,6 +77,7 @@ strong{color:var(--text);overflow-wrap:anywhere}
 .label{color:var(--muted);font-size:12px}
 .button{display:block;text-align:center;background:var(--primary);color:var(--primary-text);font-weight:600;text-decoration:none;padding:13px 20px;border-radius:8px;min-height:48px}
 .button:hover{filter:brightness(.92)}
+button.button{border:0;width:100%;cursor:pointer;font:inherit;font-weight:600}
 .button:focus-visible{outline:3px solid var(--primary);outline-offset:4px}
 .notice{font-size:12px;margin:24px 0 0;padding-top:20px;border-top:1px solid var(--border)}
 .status{display:inline-block;border:1px solid currentColor;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600;margin:0 0 20px}
@@ -82,7 +90,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
 <body>
 <header><div class="brand" role="img" aria-label="LAN Nexus">${brandLogo}</div>${page.logoUrl ? `<img class="server-logo" src="${escapeHtml(page.logoUrl)}" alt="${escapeHtml(page.serverName)}">` : `<span class="server">${escapeHtml(page.serverName)}</span>`}</header>
 <main><section class="card" aria-labelledby="page-title"><p class="eyebrow">Desktop sign-in</p><h1 id="page-title">${title}</h1>${content}</section>
-<footer>${page.status === 'pending' ? 'To cancel, close this tab and cancel in the desktop app.' : 'You can safely close this tab.'}</footer></main>
+ <footer>${waiting ? 'To cancel, close this tab and cancel in the desktop app.' : 'You can safely close this tab.'}</footer></main>
 </body>
 </html>`;
 }

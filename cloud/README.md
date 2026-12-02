@@ -58,4 +58,18 @@ The LAN name and logo from **Admin > Branding** are included on each push. The w
 
 The snapshot is stored in `./data/cloud-catalog.json` relative to Cloud's working directory. For production, set `NUXT_CATALOG_PATH` to a persistent private location and terminate HTTPS before forwarding requests to Nitro. To run the built app on port 8080, use `NITRO_PORT=8080 bun .output/server/index.mjs` from `cloud/`.
 
-The Events page shows each event’s dates and a chronological timeline of its linked activities, with start and end times in UTC. Venue and ticket types entered in the LAN Nexus event form appear on the Events page and homepage cards. A ticket can have a fixed price or use pay-what-you-want pricing. A blank or zero suggested price displays as Free. Existing price text stays visible until you replace it with ticket types or remove it in the event form. Game icons appear on linked activities and in the homepage’s event previews when available. Activities without an event appear separately.
+The Events page lists upcoming and current events first, with ended events in a separate **Past events** section. Open an event to see its venue, ticket options, and chronological activity timeline. Dates and times are shown in UTC. Ticket types entered in the LAN Nexus event form also appear on homepage cards. A ticket can have a fixed price or use pay-what-you-want pricing. A blank or zero suggested price displays as Free. Existing price text stays visible until you replace it with ticket types or remove it in the event form. Game icons appear on linked activities and in the homepage’s event previews when available. Activities without an event are available under **Other activities**.
+
+## Ticket reservations
+
+Update Cloud and the LAN server, add ticket types in the LAN event form, then use **Admin > Cloud > Push to Cloud**. The new push supplies the event IDs needed for ordering. Reservations require Cloud accounts and a browsable catalog. Events with only legacy price text, and events that have ended, do not accept reservations.
+
+On Cloud, sign in, select an event from **Events**, and pick ticket quantities on its page. Each account can make one reservation of up to 20 tickets per event. **My ticket orders** shows the saved confirmation and ticket details even if the catalog changes. Reservations do not collect payments or track remaining inventory; there is no online cancellation or editing.
+
+Cloud operators can run `bun scripts/ticket-orders.ts [event-id]` from `cloud/` with the same `NUXT_IDENTITY_PATH` as the Cloud process to view orders and the reserving usernames. Omitting the event ID lists all orders. Orders are stored in the Cloud identity database; deleting an account also deletes its orders.
+
+### Sync reservations to a LAN
+
+Update Cloud and the LAN app, then restart the LAN server so it applies the ticket orders database migration. Configure **Admin > Cloud** on the LAN as for catalog publishing. On the local event page, a moderator or administrator can select **Sync Cloud tickets**. The LAN uses the configured catalog token to download reservations for that event ID, including usernames, display names, and ticket quantities. It does not need a shared-sign-in pairing.
+
+The local page lists the last successful sync and remains usable offline. Each successful sync replaces that event's local copy, including removing reservations no longer present in Cloud. If a sync fails, the previous copy stays available. Sync is manual, and it does not change event membership. A changed Cloud URL hides the copy from the previous URL. Each sync supports up to 10,000 reservations and 16 MiB per event.

@@ -5,6 +5,7 @@ import { useEventsStore } from '../stores/events';
 import { useAuthStore } from '../stores/auth';
 import { storeToRefs } from 'pinia';
 import PageLayout from '../components/PageLayout.vue';
+import CloudEventTicketOrders from '../components/CloudEventTicketOrders.vue';
 import type { EventMember, EventUser } from '../api/events';
 
 interface EventActivity {
@@ -195,6 +196,8 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+
+      <CloudEventTicketOrders v-if="canManage && current.id === route.params.id" :key="current.id" :event-id="current.id" />
 
       <!-- Members -->
       <div class="card bg-base-100 shadow-md">

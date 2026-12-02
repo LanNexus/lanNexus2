@@ -13,6 +13,7 @@ import {
 } from '../config';
 import type { AgentLogger, LogEntry } from '../logger';
 import { LogOutbox } from '../core/log-outbox';
+import { resolveJoinLink } from '../core/resolve-join-link';
 import { LIFECYCLE_CAPABILITY, LIFECYCLE_COMPLETION_CAPABILITY, MAX_COMMAND_BYTES, lifecycleCommandSchema, type LifecycleCommandHandler, type LifecycleAckResult } from './lifecycle-protocol';
 
 const MAX_OUTBOUND_QUEUE = 500;
@@ -44,6 +45,10 @@ const serverMessageSchema = z.object({
 
 const agentHelloPayloadSchema = z.object({
   agentId: z.number().int(),
+});
+const joinLinkRequestSchema = z.object({
+  requestId: z.string().uuid(), serverId: z.number().int().positive().safe(),
+  script: z.string().min(1).max(128 * 1024),
 });
 
 export interface RegisteredAgent {
@@ -95,6 +100,7 @@ export class ServerClient {
   private lifecycleHandler: LifecycleCommandHandler | null = null;
   private helloSocket: WebSocket | null = null;
   private activeCommands = 0;
+  private readonly activeJoinLookups = new Set<number>();
 
   constructor(config: AgentConfig, logger: AgentLogger, state: AgentState) {
     this.config = config;
@@ -339,7 +345,7 @@ export class ServerClient {
       version: VERSION,
       ip: this.config.ip,
       apiPort: this.config.port,
-      capabilities: this.lifecycleEnabled() ? [LIFECYCLE_CAPABILITY, LIFECYCLE_COMPLETION_CAPABILITY] : [],
+      capabilities: this.lifecycleEnabled() ? [LIFECYCLE_CAPABILITY, LIFECYCLE_COMPLETION_CAPABILITY, 'join-link:v1'] : [],
     };
   }
 
@@ -369,6 +375,10 @@ export class ServerClient {
       if (this.helloSocket === socket) void this.handleLifecycleCommand(socket, payload);
       return;
     }
+    if (type === 'agent:join-link:request') {
+      if (this.helloSocket === socket) void this.handleJoinLinkRequest(socket, payload);
+      return;
+    }
     if (type === 'agent:log:ack') {
       const ack = z.object({ eventId: z.string().uuid() }).safeParse(payload);
       if (ack.success && !this.closedByUser) {
@@ -393,6 +403,23 @@ export class ServerClient {
     }
 
     this.logger.debug(`Received WebSocket message: ${type}`);
+  }
+
+  private async handleJoinLinkRequest(socket: WebSocket, payload: unknown): Promise<void> {
+    const parsed = joinLinkRequestSchema.safeParse(payload);
+    const agentId = this.state.agentId;
+    if (!parsed.success || agentId === null || !this.lifecycleEnabled() || this.socket !== socket || this.closedByUser) return;
+    const { requestId, serverId, script } = parsed.data;
+    let link: string | null = null;
+    if (this.activeJoinLookups.size < 4 && !this.activeJoinLookups.has(serverId)) {
+      this.activeJoinLookups.add(serverId);
+      try { link = await resolveJoinLink(this.config, agentId, serverId, script); }
+      catch { /* Do not forward local credentials, response bodies or errors. */ }
+      finally { this.activeJoinLookups.delete(serverId); }
+    }
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN || this.closedByUser) return;
+    try { socket.send(JSON.stringify({ type: 'agent:join-link:result', payload: { requestId, link } })); }
+    catch { /* The controller expires disconnected requests. */ }
   }
 
   private async handleLifecycleCommand(socket: WebSocket, payload: unknown): Promise<void> {

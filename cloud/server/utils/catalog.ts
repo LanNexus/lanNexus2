@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { getHeader, setResponseHeader, createError, type H3Event } from 'h3';
 import { z } from 'zod';
-import type { CatalogEvent, GameIcon } from '#shared/catalog';
+import type { CatalogEvent, EventSummary, GameIcon } from '#shared/catalog';
 
 export const MAX_METADATA_BYTES = 4 * 1024 * 1024;
 export const MAX_CATALOG_BYTES = 48 * 1024 * 1024;
@@ -29,6 +29,7 @@ const ticketTypes = z.object({
   price: z.string().trim().max(100).nullable(),
 }).strict().refine(ticket => ticket.pricing !== 'fixed' || Boolean(ticket.price)).array().max(20);
 const eventEntries = illustratedEntry.extend({
+  id: z.string().uuid().optional(),
   venue: z.string().max(500).nullable().optional(),
   prices: z.string().max(1000).nullable().optional(),
   ticketTypes: ticketTypes.optional(),
@@ -36,7 +37,10 @@ const eventEntries = illustratedEntry.extend({
   endDate: z.string().datetime().optional(),
   featuredGame: gameIndex.optional(),
   featuredGames: gameIndex.array().max(10_000).optional(),
-}).array().max(10_000);
+}).array().max(10_000).refine(events => {
+  const ids = events.flatMap(event => event.id ? [event.id] : []);
+  return new Set(ids).size === ids.length;
+}, 'Duplicate event IDs');
 const activityEntries = entry.extend({
   eventIndex: z.number().int().nonnegative().max(9999).optional(),
   gameIndex: gameIndex.optional(),
@@ -61,6 +65,7 @@ export const catalogSchema = z.discriminatedUnion('version', [
 ]);
 
 type Catalog = z.infer<typeof catalogSchema>;
+export type PublishedEvent = z.infer<typeof eventEntries>[number];
 let cached: { key: string; catalog: Promise<Catalog> } | undefined;
 
 export function eventGameIndexes(event: z.infer<typeof eventEntries>[number]) {
@@ -111,7 +116,7 @@ export function browseGameIcon(game?: { name: string; icon?: string }): GameIcon
   return game?.icon ? { name: game.name, imageUrl: catalogArtworkUrl(game.icon) } : undefined;
 }
 
-export function browseEvent({ name, description, image, venue, prices, ticketTypes }: z.infer<typeof eventEntries>[number]): CatalogEvent {
+export function browseEvent({ name, description, image, venue, prices, ticketTypes }: PublishedEvent): CatalogEvent {
   return {
     name, description, venue,
     prices: prices === undefined ? undefined : prices?.replaceAll('$', '').trim() || null,
@@ -122,6 +127,25 @@ export function browseEvent({ name, description, image, venue, prices, ticketTyp
     }),
     ...(image ? { imageUrl: catalogArtworkUrl(image) } : {}),
   };
+}
+
+export function catalogEventId(event: PublishedEvent, index: number) {
+  return event.id ?? `legacy-${createHash('sha256')
+    .update(JSON.stringify([index, event.name, event.startDate]))
+    .digest('hex')}`;
+}
+
+export function summarizeEvent(entry: PublishedEvent, index: number, now: number): EventSummary {
+  const { name, description, venue, image, startDate, endDate } = entry;
+  return {
+    id: catalogEventId(entry, index), name, description, venue, startDate, endDate,
+    isPast: Boolean(endDate && Date.parse(endDate) <= now),
+    ...(image ? { imageUrl: catalogArtworkUrl(image) } : {}),
+  };
+}
+
+export function scheduleTime(value?: string) {
+  return value ? Date.parse(value) : Number.POSITIVE_INFINITY;
 }
 
 export async function readCatalog(filename: string) {

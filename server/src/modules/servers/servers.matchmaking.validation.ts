@@ -18,6 +18,7 @@ export const matchmakingConnectionSchema = z.object({
   ipAddress: z.string().ip(),
   serverPort: z.number().int().min(1).max(65535),
   connect: z.string(),
+  joinLink: z.string().max(2048).optional(),
   currentPlayers: z.number().int().nonnegative().safe(),
   maxPlayers: z.number().int().nonnegative().safe(),
   queriedAt: z.string().datetime(),

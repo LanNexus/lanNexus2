@@ -10,20 +10,11 @@ import { eventPricing } from '@/modules/events/events.pricing';
 import { getBranding } from '@/modules/admin/branding';
 import { identitySyncStatus } from '@/modules/cloud/cloud-identity.service';
 import { getIntegrationSettings } from '@/modules/integrations/integrations.service';
+import { CLOUD_SETTINGS_ID, readCloudSettings, type CloudSettings } from '@/modules/cloud/cloud.connection';
 
 const MAX_METADATA_BYTES = 4 * 1024 * 1024;
 const MAX_CATALOG_BYTES = 48 * 1024 * 1024;
 const MAX_SECTION_ITEMS = 10_000;
-const SETTINGS_ID = 1;
-const settingsRow = eq(cloudSettings.id, SETTINGS_ID);
-const settingsFields = { url: cloudSettings.url, token: cloudSettings.token };
-
-type Settings = Pick<typeof cloudSettings.$inferSelect, 'url' | 'token'>;
-
-const legacySettings: Settings = {
-  url: env.CLOUD_URL ?? null,
-  token: env.CLOUD_URL ? env.CLOUD_PUSH_TOKEN ?? null : null,
-};
 
 let pushing = false;
 
@@ -32,7 +23,7 @@ function requireWebAdmin(req: Request, res: Response) {
   if (req.sessionKind !== 'web') throw new ForbiddenError('A web administrator session is required');
 }
 
-function publicSettings({ url, token }: Settings) {
+function publicSettings({ url, token }: CloudSettings) {
   return {
     url,
     hasToken: Boolean(token),
@@ -41,25 +32,21 @@ function publicSettings({ url, token }: Settings) {
   };
 }
 
-function readSettings() {
-  return db.select(settingsFields).from(cloudSettings).where(settingsRow).get() ?? legacySettings;
-}
-
 export async function getCloudSettings(req: Request, res: Response) {
   requireWebAdmin(req, res);
-  return publicSettings(readSettings());
+  return publicSettings(readCloudSettings());
 }
 
 export async function saveCloudSettings(req: Request, res: Response) {
   requireWebAdmin(req, res);
   const input = req.body as SaveCloudSettingsInput;
   return db.transaction((tx) => {
-    const previous = tx.select(settingsFields).from(cloudSettings).where(settingsRow).get() ?? legacySettings;
+    const previous = readCloudSettings(tx);
     const { url } = input;
     // Only reuse an existing credential for the origin it was saved against.
     const token = input.token === undefined && url === previous.url ? previous.token : input.token ?? null;
     const saved = { url, token };
-    tx.insert(cloudSettings).values({ id: SETTINGS_ID, ...saved })
+    tx.insert(cloudSettings).values({ id: CLOUD_SETTINGS_ID, ...saved })
       .onConflictDoUpdate({ target: cloudSettings.id, set: saved }).run();
     return publicSettings(saved);
   }, { behavior: 'immediate' });
@@ -99,7 +86,7 @@ async function publishDiscord(url: string, catalogToken: string) {
 export async function pushCloudCatalog(req: Request, res: Response) {
   requireWebAdmin(req, res);
   if (!req.is('application/json')) throw new BadRequestError('Send a JSON request to push to Cloud');
-  const { url, token } = readSettings();
+  const { url, token } = readCloudSettings();
   if (!url || !token) throw new BadRequestError('Cloud is not configured');
   if (pushing) throw new ConflictError('A Cloud push is already in progress');
 
@@ -180,7 +167,7 @@ export async function pushCloudCatalog(req: Request, res: Response) {
       })),
       servers: sections.servers.map(({ gameId, name, description }) => ({ name, description, image: byGame.get(gameId) })),
       events: sections.events.map(({ id, name, description, venue, prices, ticketTypes, startDate, endDate }) => ({
-        name, description, venue, ...eventPricing(prices, ticketTypes),
+        id, name, description, venue, ...eventPricing(prices, ticketTypes),
         startDate: startDate.toISOString(), endDate: endDate.toISOString(),
         featuredGames: [...(featuredByEvent.get(id) ?? [])],
         image: byEvent.get(id),

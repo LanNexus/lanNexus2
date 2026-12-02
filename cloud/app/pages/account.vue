@@ -156,6 +156,10 @@ function saveProfile() {
       <h1 class="text-2xl font-bold">Cloud account</h1>
       <button v-if="account?.user" class="btn btn-ghost" :disabled="busy" @click="submit('logout', {})">Sign out</button>
     </div>
+    <div class="flex flex-wrap gap-4 text-sm">
+      <NuxtLink class="link" to="/events">Events</NuxtLink>
+      <NuxtLink v-if="account?.user" class="link" to="/orders">My ticket orders</NuxtLink>
+    </div>
     <p v-if="error" role="alert" class="alert alert-error">{{ error }}</p>
     <p v-if="message" role="status" class="alert alert-success">{{ message }}</p>
     <p v-if="!account?.enabled">Cloud accounts are unavailable.</p>

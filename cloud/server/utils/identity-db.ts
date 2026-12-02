@@ -91,6 +91,28 @@ export function openIdentityDb(path: string) {
         PRAGMA user_version = 3;
       `);
     }
+    if (version < 4) {
+      db.exec(`
+        CREATE TABLE ticket_orders (
+          id TEXT PRIMARY KEY,
+          accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          eventId TEXT NOT NULL,
+          eventName TEXT NOT NULL,
+          eventStartDate TEXT,
+          createdAt TEXT NOT NULL,
+          tickets TEXT NOT NULL,
+          UNIQUE (accountId, eventId)
+        );
+        CREATE INDEX ticket_orders_event ON ticket_orders(eventId, createdAt);
+        PRAGMA user_version = 4;
+      `);
+    }
+    if (version < 5) {
+      db.exec(`
+        CREATE INDEX ticket_orders_event_cursor ON ticket_orders(eventId, id);
+        PRAGMA user_version = 5;
+      `);
+    }
   }).immediate();
   return db;
 }

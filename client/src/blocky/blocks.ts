@@ -130,6 +130,40 @@ export const registerBlocks = (blockly: typeof Blockly) => {
         throw new Error('Blockly is not available.');
     }
 
+    const joinBlocks = [
+        { type: 'server_join_link', message0: 'Server Join Link', output: 'String', colour: '#7566c2' },
+        { type: 'launch_argument', message0: 'Argument %1',
+            args0: [{ type: 'input_value', name: 'VALUE', check: 'String' }],
+            previousStatement: 'key_value_pair', nextStatement: 'key_value_pair', colour: '#2ea85a' },
+        { type: 'read_server_text', message0: 'Read server text file %1',
+            args0: [{ type: 'input_value', name: 'FILE', check: 'String' }],
+            output: 'String', colour: '#5b93d4' },
+        { type: 'http_request_json', message0: '%1 JSON from local URL %2 bearer token %3 JSON body %4',
+            args0: [
+                { type: 'field_dropdown', name: 'METHOD', options: [['GET', 'GET'], ['POST', 'POST']] },
+                { type: 'input_value', name: 'URL', check: 'String' },
+                { type: 'input_value', name: 'TOKEN', check: 'String' },
+                { type: 'input_value', name: 'BODY', check: 'Object' },
+            ], inputsInline: false, output: 'Object', colour: '#7566c2' },
+        { type: 'json_text_body', message0: 'JSON field %1 with text %2',
+            args0: [
+                { type: 'field_input', name: 'KEY', text: 'key' },
+                { type: 'input_value', name: 'VALUE', check: 'String' },
+            ], output: 'Object', colour: '#7566c2' },
+        { type: 'json_text_at_path', message0: 'JSON %1 text at path %2',
+            args0: [
+                { type: 'input_value', name: 'OBJECT', check: 'Object' },
+                { type: 'field_input', name: 'PATH', text: 'key' },
+            ], output: 'String', colour: '#7566c2' },
+        { type: 'discard_json', message0: 'Ignore JSON result %1',
+            args0: [{ type: 'input_value', name: 'OBJECT', check: 'Object' }],
+            previousStatement: 'COMMAND', nextStatement: 'COMMAND', colour: '#7566c2' },
+        { type: 'return_join_link', message0: 'Return Join Link %1',
+            args0: [{ type: 'input_value', name: 'LINK', check: 'String' }],
+            previousStatement: 'COMMAND', colour: '#7566c2' },
+    ];
+    blockly.defineBlocksWithJsonArray(joinBlocks.filter(({ type }) => !blockly.Blocks[type]));
+
     if (!blockly.Blocks[BLOCK_TYPES.START]) {
         blockly.Blocks[BLOCK_TYPES.START] = {
             init() {
@@ -2296,6 +2330,24 @@ export const registerGenerators = (Blockly: any) => {
         jsGenerator[type] = handler;
     };
 
+    const input = (block: Blockly.Block, name: string, fallback = '""') =>
+        jsGenerator.valueToCode(block, name, jsGenerator.ORDER_NONE) || fallback;
+    const expression = (code: string) => [code, jsGenerator.ORDER_ATOMIC];
+    register('server_join_link', () => expression('(gameServerJoinLink || (() => { throw new Error("The selected server did not provide a join link"); })())'));
+    register('launch_argument', () => '');
+    register('read_server_text', (block: Blockly.Block) =>
+        expression(`(await readServerText(${input(block, 'FILE')}))`));
+    register('http_request_json', (block: Blockly.Block) =>
+        expression(`(await httpRequestJson(${JSON.stringify(block.getFieldValue('METHOD'))}, ${input(block, 'URL')}, ${input(block, 'TOKEN')}, ${input(block, 'BODY', 'undefined')}))`));
+    register('json_text_body', (block: Blockly.Block) =>
+        expression(`({[${JSON.stringify(block.getFieldValue('KEY'))}]: ${input(block, 'VALUE')}})`));
+    register('json_text_at_path', (block: Blockly.Block) =>
+        expression(`jsonTextAtPath(${input(block, 'OBJECT', 'undefined')}, ${JSON.stringify(block.getFieldValue('PATH'))})`));
+    register('discard_json', (block: Blockly.Block) =>
+        `void ${input(block, 'OBJECT', 'undefined')};\n`);
+    register('return_join_link', (block: Blockly.Block) =>
+        `return serverJoinLinkResult(${input(block, 'LINK')});\n`);
+
     const toTemplateLiteral = (value: string) => {
         const tokenPattern = /\{\{\s*([^{}]+?)\s*\}\}/g;
         let cursor = 0;
@@ -2386,13 +2438,15 @@ export const registerGenerators = (Blockly: any) => {
             jsGenerator.valueToCode(block, 'gameEXE', jsGenerator.ORDER_NONE) ||
             '""';
         const params: string[] = [];
+        const args: string[] = [];
         const rawParamParts: string[] = [];
         let hasEqualsPair = false;
+        let hasPositional = false;
         let pairBlock = block.getInputTargetBlock('launchParams');
 
         while (pairBlock) {
             if (pairBlock.type === BLOCK_TYPES.KEY_VALUE_PAIR) {
-                const key = pairBlock.getFieldValue('KEY') ?? '';
+                const key: string = pairBlock.getFieldValue('KEY') ?? '';
                 const escapedKey = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
                 const valueCode =
                     jsGenerator.valueToCode(
@@ -2401,6 +2455,8 @@ export const registerGenerators = (Blockly: any) => {
                         jsGenerator.ORDER_NONE,
                     ) || toTemplateLiteral('');
                 params.push(`"${escapedKey}": ${valueCode}`);
+                args.push(...key.trim().split(/\s+/).filter(Boolean).map(part => JSON.stringify(part)));
+                args.push(`...[${valueCode}].filter(value => value !== "")`);
 
                 if (rawParamParts.length) rawParamParts.push(toTemplateLiteral(' '));
                 rawParamParts.push(
@@ -2421,6 +2477,7 @@ export const registerGenerators = (Blockly: any) => {
                         'VALUE_INPUT',
                         jsGenerator.ORDER_NONE,
                     ) || toTemplateLiteral('');
+                args.push(`(${JSON.stringify(`${key}=`)} + ${valueCode})`);
 
                 if (rawParamParts.length) rawParamParts.push(toTemplateLiteral(' '));
                 rawParamParts.push(
@@ -2432,8 +2489,14 @@ export const registerGenerators = (Blockly: any) => {
                 );
             }
 
+            if (pairBlock.type === 'launch_argument') {
+                hasPositional = true;
+                args.push(input(pairBlock, 'VALUE'));
+            }
             pairBlock = pairBlock.getNextBlock?.() ?? null;
         }
+
+        if (hasPositional) return `await run(${gameExe}, [${args.join(', ')}], {literalArguments: true});\n`;
 
         // If the user needs key=value style args, generate a raw params string.
         // This keeps backward compatibility for existing scripts that only use

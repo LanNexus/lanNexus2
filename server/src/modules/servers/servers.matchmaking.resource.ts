@@ -13,6 +13,7 @@ export interface PlayerServer {
   currentPlayers: number | null;
   maxPlayers: number | null;
   canAttemptJoin: boolean;
+  requiresJoinLink?: boolean;
 }
 
 export class MatchmakingServerResource extends Resource<PlayerServer> {
@@ -29,6 +30,7 @@ export class MatchmakingServerResource extends Resource<PlayerServer> {
       currentPlayers: this.data.currentPlayers,
       maxPlayers: this.data.maxPlayers,
       canAttemptJoin: this.data.canAttemptJoin,
+      ...(this.data.requiresJoinLink ? { requiresJoinLink: true } : {}),
     };
   }
 }
@@ -41,6 +43,7 @@ export class MatchmakingConnectionResource extends Resource<MatchmakingConnectio
       ipAddress: this.data.ipAddress,
       serverPort: this.data.serverPort,
       connect: this.data.connect,
+      ...(this.data.joinLink ? { joinLink: this.data.joinLink } : {}),
       currentPlayers: this.data.currentPlayers,
       maxPlayers: this.data.maxPlayers,
       queriedAt: this.data.queriedAt,

@@ -8,7 +8,15 @@ assert.equal(process.env.DATABASE_PATH, ':memory:');
 const effects: unknown[] = [];
 mock.module('@/ws', () => ({ broadcast: (...args: unknown[]) => effects.push(args) }));
 mock.module('@/modules/servers/servers.lifecycle', () => ({ getOrStart: () => { effects.push('lifecycle'); throw new Error('Unexpected lifecycle action'); } }));
-mock.module('@/ws/agent-commands', () => ({ deliverAgentCommand: () => { effects.push('command'); throw new Error('Unexpected command'); } }));
+let joinLink: string | null = null;
+const joinRequests: [number, number, string][] = [];
+mock.module('@/ws/agent-commands', () => ({
+  deliverAgentCommand: () => { effects.push('command'); throw new Error('Unexpected command'); },
+  requestAgentJoinLink: async (agentId: number, serverId: number, script: string) => {
+    joinRequests.push([agentId, serverId, script]);
+    return joinLink;
+  },
+}));
 
 const { db } = await import('@/db/client');
 const { agents, games, servers, users, serverReadiness } = await import('@/db/schema');
@@ -128,6 +136,22 @@ try {
   assert.deepEqual(optionsSeen.at(-1), { type: 'minecraft', host: agent.ip, port: 25565,
     givenPortOnly: true, portCache: false, socketTimeout: 1000, attemptTimeout: 2500, maxRetries: 0 });
   assert.deepEqual(db.select().from(servers).all(), baseline);
+
+  const query = 'return serverJoinLinkResult("halo://join/test");';
+  db.update(servers).set({ query, gamedigType: '' }).where(eq(servers.id, server.id)).run();
+  const joinEntry = (await request(listPath, 200, bearer)).body.items[0];
+  assert.equal(joinEntry.requiresJoinLink, true);
+  assert.equal(joinEntry.canAttemptJoin, true);
+  assert.equal('joinLink' in joinEntry, false);
+  assert.equal(joinRequests.length, 0);
+  const probesBeforeJoin = optionsSeen.length;
+  joinLink = 'halo://join/live-test';
+  assert.equal((await request(connectionPath, 200, bearer)).body.joinLink, joinLink);
+  assert.deepEqual(joinRequests, [[agent.id, server.id, query]]);
+  joinLink = null;
+  assert.equal((await request(connectionPath, 502, bearer)).body.message, 'The host agent could not resolve a join link');
+  assert.equal(optionsSeen.length, probesBeforeJoin);
+  db.update(servers).set(server).where(eq(servers.id, server.id)).run();
 
   for (const mutation of [{ status: 'stopped' }, { agentId: null }]) {
     db.update(servers).set(mutation).where(eq(servers.id, server.id)).run();

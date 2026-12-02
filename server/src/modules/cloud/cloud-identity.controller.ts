@@ -70,7 +70,13 @@ export async function cloudLogin(req: Request, res: Response) {
 }
 
 const handoffCookie = 'lan_cloud_sign_in';
-const handoffState = z.object({ state: identitySecret, verifier: identitySecret, landing: z.literal('home').optional() });
+const desktopRequestId = z.string().uuid().optional();
+const handoffState = z.object({
+  state: identitySecret,
+  verifier: identitySecret,
+  landing: z.literal('home').optional(),
+  desktop: desktopRequestId,
+});
 
 function handoffHeaders(res: Response) {
   res.setHeader('Cache-Control', 'no-store');
@@ -81,18 +87,20 @@ function handoffCookieOptions(callback: URL | null) {
   return { httpOnly: true, sameSite: 'lax' as const, secure: callback?.protocol === 'https:', path: `${env.API_PREFIX}/auth/cloud/callback` };
 }
 
-function handoffFailure(res: Response, landing?: 'home') {
+function handoffFailure(res: Response, landing?: 'home', desktop?: string) {
   const target = new URL(landing === 'home' ? '/' : '/login', env.FRONTEND_URL);
   target.searchParams.set(landing === 'home' ? 'cloud_checked' : 'cloud_error', '1');
+  if (desktop) target.searchParams.set('desktop', desktop);
   res.redirect(303, target.href);
 }
 
 export async function startCloudLogin(req: Request, res: Response) {
   handoffHeaders(res);
   const callback = cloudHandoffCallback();
-  const silent = req.query.silent === '1';
+  const desktop = desktopRequestId.parse(req.query.desktop);
+  const silent = !desktop && req.query.silent === '1';
   const landing = silent && req.query.landing === 'home' ? 'home' : undefined;
-  if (!identityEnabled() || !callback) return handoffFailure(res, landing);
+  if (!identityEnabled() || !callback) return handoffFailure(res, landing, desktop);
   const state = randomBytes(32).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('hex');
@@ -102,12 +110,12 @@ export async function startCloudLogin(req: Request, res: Response) {
     const next = new URL('/account', env.CLOUD_IDENTITY_URL!);
     next.searchParams.set('lan_sign_in', requestId);
     if (silent) next.searchParams.set('lan_prompt', 'none');
-    res.cookie(handoffCookie, Buffer.from(JSON.stringify({ state, verifier, landing })).toString('base64url'), {
+    res.cookie(handoffCookie, Buffer.from(JSON.stringify({ state, verifier, landing, desktop })).toString('base64url'), {
       ...handoffCookieOptions(callback), maxAge: 10 * 60_000,
     });
     res.redirect(303, next.href);
   } catch {
-    handoffFailure(res, landing);
+    handoffFailure(res, landing, desktop);
   }
 }
 
@@ -115,13 +123,16 @@ export async function finishCloudLogin(req: Request, res: Response) {
   handoffHeaders(res);
   res.clearCookie(handoffCookie, handoffCookieOptions(cloudHandoffCallback()));
   let landing: 'home' | undefined;
+  let desktop: string | undefined;
   try {
-    const packed = req.headers.cookie?.match(/(?:^|;\s*)lan_cloud_sign_in=([A-Za-z0-9_-]{1,200})(?:;|$)/)?.[1];
+    const packed = req.headers.cookie?.match(/(?:^|;\s*)lan_cloud_sign_in=([A-Za-z0-9_-]{1,300})(?:;|$)/)?.[1];
     if (!packed) return handoffFailure(res);
     const saved = handoffState.parse(JSON.parse(Buffer.from(packed, 'base64url').toString('utf8')));
     if (req.query.state !== saved.state) return handoffFailure(res);
     landing = saved.landing;
+    desktop = saved.desktop;
     if (req.query.skip === '1') {
+      if (desktop) return handoffFailure(res, undefined, desktop);
       return res.redirect(303, new URL(landing === 'home' ? '/?cloud_checked=1' : '/login?cloud_checked=1', env.FRONTEND_URL).href);
     }
     const code = identitySecret.parse(req.query.code);
@@ -133,9 +144,10 @@ export async function finishCloudLogin(req: Request, res: Response) {
     const { token } = createCloudLanSession(accountId, row => row.account?.verifierVersion === verifierVersion &&
       effectiveIdentityValue(row, 'verifier') === row.account.verifier);
     res.append('Set-Cookie', createSessionCookie(token));
-    res.redirect(303, new URL('/', env.FRONTEND_URL).href);
+    const target = desktop ? `${env.API_PREFIX}/auth/desktop/browser/${desktop}` : '/';
+    res.redirect(303, new URL(target, env.FRONTEND_URL).href);
   } catch {
-    handoffFailure(res, landing);
+    handoffFailure(res, landing, desktop);
   }
 }
 

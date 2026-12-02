@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { EventTicketType } from '#shared/catalog';
+import { ticketPriceLabel, type EventTicketType } from '#shared/catalog';
 
 defineProps<{ venue?: string | null; prices?: string | null; ticketTypes?: EventTicketType[] }>();
 </script>
@@ -16,9 +16,7 @@ defineProps<{ venue?: string | null; prices?: string | null; ticketTypes?: Event
         <ul class="mt-1 space-y-2">
           <li v-for="(ticket, index) in ticketTypes" :key="index" class="wrap-anywhere">
             <span class="font-medium">{{ ticket.name }}</span>
-            <span v-if="ticket.pricing === 'fixed'" class="block text-base-content/80">{{ ticket.price }}</span>
-            <span v-else-if="ticket.price" class="block text-base-content/80">Pay what you want · Suggested: {{ ticket.price }}</span>
-            <span v-else class="block text-base-content/80">Free · Pay what you want</span>
+            <span class="block text-base-content/80">{{ ticketPriceLabel(ticket) }}</span>
           </li>
         </ul>
       </dd>

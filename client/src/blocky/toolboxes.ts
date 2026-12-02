@@ -286,7 +286,8 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
                 { kind: "block", type: "run_block" },
                 ...(isServer && options.operation !== 'join' ? [{ kind: "block" as const, type: "run_command" }] : []),
                 { kind: "block", type: "key_value_pair" },
-                { kind: "block", type: "key_equals_value_pair" }
+                { kind: "block", type: "key_equals_value_pair" },
+                ...(isGame && options.operation === 'join' ? [{ kind: "block" as const, type: "launch_argument" }] : []),
             ]
         },
         {
@@ -330,6 +331,21 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
                 { kind: "block" as const, type: "game_server_ip" },
                 { kind: "block" as const, type: "game_server_port" },
                 { kind: "block" as const, type: "game_server_address" },
+                ...(options.operation === 'join' ? [{ kind: "block" as const, type: "server_join_link" }] : []),
+            ]
+        }] : []),
+        ...(isServer && options.operation === 'query' ? [{
+            kind: "category" as const,
+            name: "Join Link",
+            colour: "#7566c2",
+            contents: [
+                { kind: "block" as const, type: "http_request_json" },
+                { kind: "block" as const, type: "json_text_body" },
+                { kind: "block" as const, type: "json_text_at_path" },
+                { kind: "block" as const, type: "discard_json" },
+                { kind: "block" as const, type: "read_server_text" },
+                { kind: "block" as const, type: "return_join_link" },
+                { kind: "block" as const, type: "text_literal" },
             ]
         }] : []),
         {

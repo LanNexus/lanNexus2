@@ -18,3 +18,4 @@ export { gameLibraryFiles, serverLibraryFiles } from './library-file-links';
 export { integrationSettings } from './integration-settings';
 export { cloudSettings } from './cloud-settings';
 export { cloudIdentities, cloudIdentityPair } from './cloud-identity';
+export { cloudTicketOrders, cloudTicketSync } from './cloud-ticket-orders';

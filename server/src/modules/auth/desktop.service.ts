@@ -2,9 +2,9 @@ import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { basicCredentials, cloudIdentities, desktopLogins, eventMembers, gameKeys, playSessions, serverIdentity, sessions, users, oauthAccounts } from '@/db/schema';
 import { generateSessionToken, hashToken } from '@/auth/crypto';
-import { createSession } from '@/auth/session';
+import { createSession, createSessionSync } from '@/auth/session';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '@/shared/errors';
-import { UserResource } from '@/modules/auth/auth.resource';
+import { serializeAuthUser, UserResource } from '@/modules/auth/auth.resource';
 import type { BasicLoginInput, DesktopPollInput, DesktopStartInput } from '@/modules/auth/desktop.validation';
 import { requireLocalRegistration } from '@/modules/cloud/cloud-identity.service';
 
@@ -43,7 +43,7 @@ export async function basicLogin(input: BasicLoginInput) {
   return { token, user: UserResource.make(user) };
 }
 
-export function startDesktopLogin(input: DesktopStartInput) {
+export function startDesktopLogin(input: DesktopStartInput, browserAccount = false) {
   db.delete(desktopLogins).where(lt(desktopLogins.expiresAt, new Date())).run();
   const count = db.select({ count: sql<number>`count(*)` }).from(desktopLogins).get()!.count;
   if (count >= 1000) throw new BadRequestError('Too many pending desktop sign-ins; try again later');
@@ -58,6 +58,7 @@ export function startDesktopLogin(input: DesktopStartInput) {
   db.insert(desktopLogins).values({
     id: requestId,
     pollHash: hashToken(pollSecret),
+    approvalHash: browserAccount ? hashToken(generateSessionToken()) : null,
     expiresAt,
     displayName: input.displayName,
     avatarOptions: input.avatarOptions ?? null,
@@ -81,14 +82,16 @@ export function pendingDesktopLoginByOAuthState(oauthState: string) {
 }
 
 export function bindDesktopApproval(requestId: string, oauthState: string, oauthCodeVerifier: string) {
-  pendingDesktopLogin(requestId);
+  if (pendingDesktopLogin(requestId).approvalHash) throw new ForbiddenError('Use the LAN account sign-in page');
   db.update(desktopLogins).set({ oauthState, oauthCodeVerifier }).where(eq(desktopLogins.id, requestId)).run();
 }
 
-export function finishDesktopLogin(requestId: string, oauthState: string, userId: number) {
+export function finishDesktopLogin(requestId: string, oauthState: string | null, userId: number) {
   db.transaction((tx) => {
     const login = pendingDesktopLogin(requestId);
-    if (login.oauthState !== oauthState) throw new ForbiddenError('Desktop OAuth state does not match');
+    if (oauthState === null ? !login.approvalHash : login.approvalHash || login.oauthState !== oauthState) {
+      throw new ForbiddenError('Desktop approval does not match this sign-in request');
+    }
     const user = tx.select().from(users).where(eq(users.id, userId)).get();
     if (!user) throw new NotFoundError('Account no longer exists');
     if (login.reconnectHash) {
@@ -140,8 +143,9 @@ function authenticatedRequest(input: DesktopPollInput) {
   return login;
 }
 
-export async function pollDesktopLogin(input: DesktopPollInput) {
+export async function pollDesktopLogin(input: DesktopPollInput, discordEnabled: boolean) {
   const login = authenticatedRequest(input);
+  if (!login.approvalHash && !discordEnabled) throw new ForbiddenError('Discord is not enabled on this server');
   if (login.expiresAt.getTime() <= Date.now()) return { status: 'expired' };
   if (login.status === 'denied') return { status: 'denied' };
   if (login.status === 'consumed') throw new ConflictError('Desktop login already redeemed');
@@ -154,11 +158,13 @@ export async function pollDesktopLogin(input: DesktopPollInput) {
   }
   const user = db.select().from(users).where(eq(users.id, login.userId!)).get();
   if (!user) throw new NotFoundError('Account no longer exists');
-  const changed = db.update(desktopLogins).set({ status: 'consumed' })
-    .where(and(eq(desktopLogins.id, login.id), eq(desktopLogins.status, 'approved'))).returning().get();
-  if (!changed) throw new ConflictError('Desktop login already redeemed');
-  const { token } = await createSession(user.id, 'desktop-discord');
-  return { status: 'approved', token, user: UserResource.make(user) };
+  return db.transaction(() => {
+    const changed = db.update(desktopLogins).set({ status: 'consumed' })
+      .where(and(eq(desktopLogins.id, login.id), eq(desktopLogins.status, 'approved'))).returning().get();
+    if (!changed) throw new ConflictError('Desktop login already redeemed');
+    const { token } = createSessionSync(user.id, login.approvalHash ? 'desktop-account' : 'desktop-discord');
+    return { status: 'approved', token, user: login.approvalHash ? serializeAuthUser(user) : UserResource.make(user) };
+  }, { behavior: 'immediate' });
 }
 
 export function cancelDesktopLogin(input: DesktopPollInput) {

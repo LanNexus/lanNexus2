@@ -51,10 +51,10 @@ useSeoMeta({
       <NuxtLink to="/events" class="btn btn-ghost">All events</NuxtLink>
     </div>
     <ul v-if="site?.events.length" class="grid gap-4 md:grid-cols-3">
-      <li v-for="(event, index) in site.events" :key="index" class="card card-border bg-base-100">
+      <li v-for="event in site.events" :key="event.id" class="card card-border bg-base-100">
         <div class="card-body">
           <img v-if="event.imageUrl" :src="event.imageUrl" alt="" class="mb-2 h-20 w-full object-contain object-left" loading="lazy" />
-          <h3 class="card-title wrap-anywhere">{{ event.name }}</h3>
+          <h3 class="card-title wrap-anywhere"><NuxtLink class="link link-hover" :to="`/events/${event.id}`">{{ event.name }}</NuxtLink></h3>
           <p v-if="event.description" class="line-clamp-3 wrap-anywhere text-base-content/80">{{ event.description }}</p>
           <EventVenuePrices :venue="event.venue" :prices="event.prices" :ticket-types="event.ticketTypes" class="mt-2" />
           <ul v-if="event.gameIcons.length" class="mt-2 flex flex-wrap gap-2" aria-label="Scheduled games">
@@ -99,8 +99,8 @@ useSeoMeta({
           <summary class="collapse-title font-semibold">Where can I see what’s planned?</summary>
           <div class="collapse-content text-base-content/80">
             <p>
-              The <NuxtLink to="/events" class="link link-primary">Events page</NuxtLink> lists each LAN’s
-              activities and their start and end times. Look there for check-in, setup, and scheduled games.
+              Pick a LAN from the <NuxtLink to="/events" class="link link-primary">Events page</NuxtLink> to see its
+              activity timeline, including check-in, setup, and scheduled games.
             </p>
           </div>
         </details>

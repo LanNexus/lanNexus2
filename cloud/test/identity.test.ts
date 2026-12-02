@@ -73,6 +73,25 @@ test('Cloud enrollment, account linking, offline edits and conflicting changes',
   const authConfig = () => session(lanOrigin)('/api/v1/auth/config');
   const localLogin = (username: string, password: string, status = 200) =>
     lan('/api/v1/auth/cloud/login', 'POST', { username, password }, status);
+  const startDesktop = () =>
+    session(lanOrigin)('/api/v1/auth/desktop/browser', 'POST', { displayName: 'Test desktop' }, 201);
+  const pollDesktop = ({ requestId, pollSecret }: { requestId: string; pollSecret: string }, status = 200) =>
+    session(lanOrigin)('/api/v1/auth/desktop/poll', 'POST', { requestId, pollSecret }, status);
+  async function approveDesktop(url: string, cookie: string) {
+    const page = await fetch(url, { headers: { Cookie: cookie }, redirect: 'manual' });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('Approve desktop sign-in');
+    const proof = html.match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
+    expect(proof).toBeDefined();
+    const post = (value: string, browserCookie?: string) => fetch(url, {
+      method: 'POST', headers: browserCookie ? { Cookie: browserCookie } : {},
+      body: new URLSearchParams({ proof: value }),
+    });
+    expect((await post(proof!)).status).toBe(401);
+    expect((await post('0'.repeat(64), cookie)).status).toBe(403);
+    expect(await (await post(proof!, cookie)).text()).toContain('Desktop sign-in approved');
+  }
 
   try {
     await startCloud();
@@ -130,8 +149,9 @@ test('Cloud enrollment, account linking, offline edits and conflicting changes',
     await session(lanOrigin)('/api/v1/auth/login', 'POST', { email: 'player@example.test', password: localPassword }, 401);
     await localLogin('player', fixturePassword);
 
-    const { cloudSignInUrl } = await authConfig();
+    const { cloudSignInUrl, desktopBrowserSignIn } = await authConfig();
     expect(cloudSignInUrl).toBe(`${lanOrigin}/api/v1/auth/cloud/start`);
+    expect(desktopBrowserSignIn).toBe(true);
     const start = await fetch(cloudSignInUrl, { redirect: 'manual' });
     expect(start.status).toBe(303);
     const location = new URL(start.headers.get('location')!);
@@ -157,6 +177,33 @@ test('Cloud enrollment, account linking, offline edits and conflicting changes',
     const replay = await fetch(redirect, { redirect: 'manual', headers: { Cookie: signInCookie } });
     expect(replay.headers.get('location')).toContain('/login?cloud_error=1');
     await cloud('/api/identity/continue', 'POST', { requestId }, 410);
+
+    const desktop = await startDesktop();
+    const desktopUrl = lanOrigin + desktop.verificationUrl;
+    const desktopStart = await fetch(desktopUrl, { redirect: 'manual' });
+    const desktopCloudStart = desktopStart.headers.get('location')!;
+    expect(desktopCloudStart).toBe(`${cloudSignInUrl}?desktop=${desktop.requestId}`);
+    const desktopHandoff = await fetch(desktopCloudStart, { redirect: 'manual' });
+    const cloudTarget = new URL(desktopHandoff.headers.get('location')!);
+    const desktopCallback = await cloud('/api/identity/continue', 'POST', {
+      requestId: cloudTarget.searchParams.get('lan_sign_in'),
+    });
+    const handoff = await fetch(desktopCallback.redirect, {
+      redirect: 'manual', headers: { Cookie: desktopHandoff.headers.getSetCookie()[0]!.split(';')[0]! },
+    });
+    expect(handoff.headers.get('location')).toBe(desktopUrl);
+    expect(await pollDesktop(desktop)).toEqual({ status: 'pending' });
+    await approveDesktop(desktopUrl, handoff.headers.getSetCookie().find(value => value.startsWith('session='))!.split(';')[0]!);
+    expect(await pollDesktop({ ...desktop, pollSecret: '0'.repeat(40) }, 401)).toHaveProperty('code', 'UNAUTHORIZED');
+    await Bun.sleep(desktop.pollIntervalMs);
+    const approvedDesktop = await pollDesktop(desktop);
+    expect(approvedDesktop).toMatchObject({ status: 'approved', user: { id: existing.id } });
+    const desktopMe = await fetch(`${lanOrigin}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${approvedDesktop.token}` },
+    });
+    expect(desktopMe.status).toBe(200);
+    expect((await desktopMe.json()).id).toBe(existing.id);
+    await pollDesktop(desktop, 409);
 
     const silentStart = await fetch(`${cloudSignInUrl}?silent=1&landing=home`, { redirect: 'manual' });
     const silentLocation = new URL(silentStart.headers.get('location')!);
@@ -209,6 +256,17 @@ test('Cloud enrollment, account linking, offline edits and conflicting changes',
       const config = await authConfig();
       return config.cloudEnabled && !config.cloudSignInUrl;
     });
+    const offlineDesktop = await startDesktop();
+    const offlineDesktopUrl = lanOrigin + offlineDesktop.verificationUrl;
+    expect((await fetch(offlineDesktopUrl, { redirect: 'manual' })).headers.get('location'))
+      .toBe(`${lanOrigin}/login?desktop=${offlineDesktop.requestId}`);
+    const offlineBrowserLogin = await fetch(`${lanOrigin}/api/v1/auth/cloud/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'newcomer', password: fixturePassword }),
+    });
+    expect(offlineBrowserLogin.status).toBe(200);
+    await approveDesktop(offlineDesktopUrl, offlineBrowserLogin.headers.getSetCookie()[0]!.split(';')[0]!);
+    expect(await pollDesktop(offlineDesktop)).toMatchObject({ status: 'approved', user: { email: 'newcomer@example.test' } });
     expect(await newcomer('/api/v1/auth/cloud/login', 'POST', { username: 'newcomer', password: fixturePassword }))
       .toMatchObject({ role: 'user', email: 'newcomer@example.test' });
     await lan('/api/v1/auth/cloud/profile', 'PUT', { username: 'new-player', displayName: 'Edited on LAN', email: 'shared@example.test' });

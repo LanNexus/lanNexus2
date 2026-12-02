@@ -19,6 +19,7 @@ let startDeliveryRelease: (() => void) | undefined;
 mock.module('@/ws', () => ({ broadcast: (event: any) => { events.push(event); } }));
 mock.module('@/ws/agent-commands', () => ({
   registerCommandSocket() {}, unregisterCommandSocket() {}, setCommandCapabilities() {}, handleCommandAck() {},
+  handleJoinLinkResult() {}, requestAgentJoinLink: async () => null,
   deliverAgentCommand: async (
   _agent: number, _server: number, operation: string, payload: any,
 ) => {

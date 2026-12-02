@@ -13,7 +13,7 @@ export interface Session {
   id: string;
   userId: number;
   expiresAt: Date;
-  kind: 'web' | 'desktop-basic' | 'desktop-discord';
+  kind: typeof sessions.$inferSelect.kind;
 }
 
 export interface SessionUser {

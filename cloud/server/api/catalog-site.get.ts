@@ -1,6 +1,6 @@
 import { defineEventHandler, setResponseHeader } from 'h3';
 import type { CatalogSite, FeaturedGame } from '#shared/catalog';
-import { browseCatalogPath, browseEvent, browseGameIcon, catalogArtworkUrl, eventGameIndexes, readCatalog } from '../utils/catalog';
+import { browseCatalogPath, browseEvent, browseGameIcon, catalogArtworkUrl, catalogEventId, eventGameIndexes, readCatalog } from '../utils/catalog';
 
 export default defineEventHandler(async (event): Promise<CatalogSite> => {
   setResponseHeader(event, 'Cache-Control', 'no-store');
@@ -10,7 +10,7 @@ export default defineEventHandler(async (event): Promise<CatalogSite> => {
   const branding = scheduled?.branding;
   const now = Date.now();
   const upcomingEvents = scheduled?.events
-    .map(event => ({ ...event, startsAt: Date.parse(event.startDate ?? '') }))
+    .map((event, index) => ({ ...event, index, startsAt: Date.parse(event.startDate ?? '') }))
     .filter(event => event.startsAt >= now)
     .sort((a, b) => a.startsAt - b.startsAt) ?? [];
   const nextEvent = upcomingEvents[0];
@@ -34,6 +34,7 @@ export default defineEventHandler(async (event): Promise<CatalogSite> => {
     featuredEvent: nextEvent && games.length ? { name: nextEvent.name, games } : undefined,
     events: upcomingEvents.slice(0, 3).map(event => ({
       ...browseEvent(event),
+      id: catalogEventId(event, event.index),
       gameIcons: [...new Set(eventGameIndexes(event))]
         .map(index => browseGameIcon(scheduled?.games[index]))
         .filter(icon => icon !== undefined),

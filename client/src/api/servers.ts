@@ -119,6 +119,7 @@ export interface MatchmakingServer {
   currentPlayers: number | null;
   maxPlayers: number | null;
   canAttemptJoin: boolean;
+  requiresJoinLink?: boolean;
 }
 
 export interface MatchmakingConnection {
@@ -127,6 +128,7 @@ export interface MatchmakingConnection {
   ipAddress: string;
   serverPort: number;
   connect: string;
+  joinLink?: string;
   currentPlayers: number;
   maxPlayers: number;
   queriedAt: string;
