@@ -7,6 +7,9 @@ import packageJson from '../package.json';
 
 export const VERSION: string = packageJson.version;
 
+declare const LANNEXUS_AGENT_TRUSTED_LAN: boolean;
+const trustedLanBuild = typeof LANNEXUS_AGENT_TRUSTED_LAN !== 'undefined' && LANNEXUS_AGENT_TRUSTED_LAN;
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
@@ -20,7 +23,7 @@ export interface AgentConfig {
   name: string;
   /** Bearer token supplied on the CLI or through the environment, if any. */
   token: string | null;
-  /** Permit lifecycle execution over the controller's insecure ws transport. Defaults to false. */
+  /** Permit lifecycle execution over the controller's insecure ws transport. */
   allowInsecureExecution?: boolean;
   steamcmdPath?: string;
   /** LAN IP reported to the server. */
@@ -52,7 +55,9 @@ export const DEFAULT_INTERVAL = 15_000;
 export const DEFAULT_LOG_LEVEL: LogLevel = 'info';
 export const INFO_INTERVAL_MS = 60_000;
 
-export const CONFIG_HELP = `Usage: ${isStandalone ? 'lannexus-agent' : 'bun run start --'} [options]
+const commandName = trustedLanBuild ? 'lannexus-agent-lan' : isStandalone ? 'lannexus-agent' : 'bun run start --';
+
+export const CONFIG_HELP = `Usage: ${commandName} [options]
 
   --server <url>
       Set the controller URL. Environment: AGENT_SERVER.
@@ -60,8 +65,8 @@ export const CONFIG_HELP = `Usage: ${isStandalone ? 'lannexus-agent' : 'bun run 
 
   --allow-insecure-execution[=true|false]
       Allow lifecycle scripts over the controller WebSocket when it uses HTTP.
-      Default: false. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
-      HTTPS permits execution by default; HTTP requires this explicit opt-in.
+      Default: ${trustedLanBuild}. Environment: AGENT_ALLOW_INSECURE_EXECUTION.
+      HTTPS permits execution by default, regardless of this setting.
       The agent HTTP API never executes lifecycle scripts.
   --steamcmd-path <absolute-path>
       SteamCMD executable for anonymous installs. Environment: AGENT_STEAMCMD_PATH.`;
@@ -130,12 +135,12 @@ function parseInteger(
   return parsed;
 }
 
-function readBoolean(args: Map<string, string>, key: string, envKey: string): boolean {
+function readBoolean(args: Map<string, string>, key: string, envKey: string, fallback: boolean): boolean {
   const fromArgs = args.get(key);
   // parseArgs represents a bare boolean flag as an empty string.
   if (fromArgs === '') return true;
   const raw = fromArgs ?? process.env[envKey];
-  if (raw === undefined || raw.trim() === '') return false;
+  if (raw === undefined || raw.trim() === '') return fallback;
   const value = raw.trim().toLowerCase();
   if (value === 'true') return true;
   if (value === 'false') return false;
@@ -194,7 +199,7 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
     port: parseInteger(readString(args, 'port', 'AGENT_PORT'), DEFAULT_PORT, 'port', 1, 65_535),
     name: readString(args, 'name', 'AGENT_NAME') ?? hostname(),
     token,
-    allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION'),
+    allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION', trustedLanBuild),
     steamcmdPath,
     ip: readString(args, 'ip', 'AGENT_IP') ?? detectLanIp(),
     interval: parseInteger(

@@ -3,7 +3,8 @@ import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
-const binary = process.env.AGENT_TEST_BINARY ?? '';
+const lanBinary = process.env.AGENT_TEST_LAN_BINARY;
+const binary = lanBinary ?? process.env.AGENT_TEST_BINARY ?? '';
 
 test.skipIf(!binary)('standalone agent starts its embedded worker with a clean environment', async () => {
   const root = await mkdtemp(join(tmpdir(), 'standalone agent '));
@@ -78,9 +79,11 @@ test.skipIf(!binary)('standalone agent starts its embedded worker with a clean e
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_TEST_SECRET: 'must-not-inherit' };
     delete env.AGENT_NAME;
     delete env.AGENT_TOKEN;
+    delete env.AGENT_ALLOW_INSECURE_EXECUTION;
+    const transportArgs = lanBinary ? [] : ['--allow-insecure-execution'];
     agent = Bun.spawn([
       executable, '--server', origin, '--data-dir', 'data',
-      '--port', port, '--allow-insecure-execution',
+      '--port', port, ...transportArgs,
     ], { cwd: tmpdir(), env, stdout: 'inherit', stderr: 'inherit' });
     const deadline = Date.now() + 15_000;
     while (!installStatus && agent.exitCode === null && Date.now() < deadline) await Bun.sleep(25);

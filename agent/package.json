@@ -7,6 +7,7 @@
     "dev": "bun --watch run src/index.ts",
     "start": "bun run src/index.ts",
     "build": "bun build --compile --define LANNEXUS_AGENT_STANDALONE=true --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile dist/lannexus-agent",
+    "build:lan": "bun build --compile --define LANNEXUS_AGENT_STANDALONE=true --define LANNEXUS_AGENT_TRUSTED_LAN=true --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile dist/lannexus-agent-lan",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

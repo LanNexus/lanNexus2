@@ -43,6 +43,13 @@ For a **trusted LAN only**, you can opt into unencrypted execution:
 bun run start -- --allow-insecure-execution
 ```
 
+To build a standalone executable that enables HTTP/WS execution without a
+startup flag, run `bun run build:lan` from `agent/`. It writes
+`dist/lannexus-agent-lan` on Linux or `dist/lannexus-agent-lan.exe` on Windows.
+Build on the target OS and run it with the same controller and data directory
+as the existing agent. `--allow-insecure-execution=false` or
+`AGENT_ALLOW_INSECURE_EXECUTION=false` restores the HTTPS requirement.
+
 With no `--server` or `AGENT_SERVER`, the agent uses its saved controller URL.
 On first start with no saved controller, it broadcasts on IPv4 UDP port 50000
 and uses the HTTP address of the single available controller that replies.
@@ -110,7 +117,7 @@ not set in its environment. Source runs use Bun's normal `.env` loading.
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
 | `--server` | `AGENT_SERVER` | saved URL or UDP discovery | Controller base URL. Bare addresses use HTTP port 80; HTTPS defaults to 443. Include the port for a nonstandard listener. |
-| `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
+| `--allow-insecure-execution` | `AGENT_ALLOW_INSECURE_EXECUTION` | `false` (`true` in `build:lan`) | Allow commands over HTTP/WS on a trusted LAN. Bare flag means true; explicit values must be `true` or `false`. |
 | `--steamcmd-path` | `AGENT_STEAMCMD_PATH` | unset | Absolute path to the locally installed SteamCMD executable; required for Steam installs. Windows requires an `.exe`. |
 | `--port` | `AGENT_PORT` | `3001` | Local HTTP health port. |
 | `--name` | `AGENT_NAME` | hostname | Registered host name. |

@@ -49,14 +49,24 @@ jobs:
         env:
           AGENT_TEST_BINARY: dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '' }}
         run: bun test ./tests/standalone.test.ts
+      - name: Compile trusted-LAN agent
+        run: bun run build:lan
+      - name: Smoke-test the trusted-LAN agent without the HTTP flag
+        env:
+          AGENT_TEST_LAN_BINARY: dist/lannexus-agent-lan${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: bun test ./tests/standalone.test.ts
       - name: Archive Linux executable
         if: runner.os == 'Linux'
-        run: tar -czf dist/lannexus-agent.tar.gz -C dist lannexus-agent
+        run: |
+          tar -czf dist/lannexus-agent.tar.gz -C dist lannexus-agent
+          tar -czf dist/lannexus-agent-lan.tar.gz -C dist lannexus-agent-lan
       - name: Upload standalone agent
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lannexus-agent-${{ matrix.os }}
-          path: agent/dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
+          path: |
+            agent/dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
+            agent/dist/lannexus-agent-lan${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
           if-no-files-found: error
       - name: Run Linux runtime and lifecycle tests
         if: runner.os == 'Linux'
