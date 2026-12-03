@@ -119,9 +119,28 @@ worker termination need not run that handler. Restart recovery downgrades run
 reports to stopped without a durable tree-empty check or termination of persisted
 PIDs. Verify actual processes before reuse after interruption.
 
-`run` launches through `cmd.exe` on Windows and directly on Linux. Arguments
-remain literal: `%USERPROFILE%`, `@HOME@`, and shell operators in argument values
-are not expanded or interpreted. `runInstaller` still launches directly.
+`run` launches through `cmd.exe` on Windows; `runInstaller` launches directly
+there. On Linux, both launch native programs directly and route `.exe` files
+through `umu-run`, including the default Start action. Arguments remain
+literal: `%USERPROFILE%`, `@HOME@`, and shell operators in argument values are
+not expanded or interpreted.
+
+The Linux agent looks for an executable `umu-run` on `PATH` and in common
+installation locations. If needed, it downloads the same portable release
+as the desktop client, verifies its SHA-256, and caches it under the agent's
+data directory. Portable `umu-run` requires Python 3. UMU may also download
+Proton and the Steam runtime on first use; allow network access and time for
+initial startup. Those runtime files are shared under the agent data directory,
+while each server keeps its own Wine prefix at `.wine` in its install tree.
+For a server such as IW4x that needs a display, run the Linux agent from a
+logged-in desktop session and set `AGENT_UMU_DESKTOP_DISPLAY=true` (or
+`--umu-desktop-display`). This gives UMU server starts access to that session
+via `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. It is off
+by default and is not applied to the worker environment or native processes.
+The agent reports the launcher PID. During stop, the worker signals UMU before
+killing its process group, since Proton can run in a separate session. A forced
+termination or crash may leave processes outside that group alive.
+
 Neither helper automatically handles `.bat`/`.cmd` files. Use `runCommand` explicitly for
 shell commands. Its syntax is platform-specific: POSIX shell on Linux, Windows
 command-shell syntax on Windows, not PowerShell. Prefer object arguments for

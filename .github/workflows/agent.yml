@@ -64,9 +64,13 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lannexus-agent-${{ matrix.os }}
-          path: |
-            agent/dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
-            agent/dist/lannexus-agent-lan${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
+          path: agent/dist/lannexus-agent${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
+          if-no-files-found: error
+      - name: Upload trusted-LAN agent
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lannexus-agent-lan-${{ matrix.os }}
+          path: agent/dist/lannexus-agent-lan${{ runner.os == 'Windows' && '.exe' || '.tar.gz' }}
           if-no-files-found: error
       - name: Run Linux runtime and lifecycle tests
         if: runner.os == 'Linux'

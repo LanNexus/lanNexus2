@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs';
 import { mkdir, rm, readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { AgentConfig } from '../config';
@@ -26,6 +27,7 @@ export class JobRunner {
   private readonly managed = new Map<number, ChildProcess>();
   private readonly startReservations = new Set<number>();
   private readonly workers = new Set<ChildProcess>();
+  private readonly umuWorkers = new WeakSet<ChildProcess>();
   private readonly reports = new Set<Promise<void>>();
   private readonly reporting = new Set<number>();
   private readonly terminations = new Map<ChildProcess, Promise<boolean>>();
@@ -339,6 +341,12 @@ export class JobRunner {
         this.logger.error('Process termination unconfirmed; retaining ownership and capacity');
         return false;
       }
+      if (this.umuWorkers.has(worker) && worker.exitCode === null && worker.signalCode === null) {
+        // Let the worker signal UMU before group cleanup. Proton can be in its
+        // own session, outside the group that the agent can kill directly.
+        worker.kill('SIGTERM');
+        await this.waitForExit(worker, 2500);
+      }
       this.kill(worker);
       const deadline = Date.now() + 2000;
       while (Date.now() < deadline) {
@@ -464,11 +472,22 @@ export class JobRunner {
             finish();
           }
           else if (event.type === 'failed') finish(new Error(event.message ?? 'Worker script failed'));
+          else if (event.type === 'umu-launching') this.umuWorkers.add(current);
         });
         const input = JSON.stringify({
           command, root, controller: this.config.server, ip: this.config.ip,
           steamcmdPath: this.config.steamcmdPath,
           userProfile: process.platform === 'win32' ? process.env.USERPROFILE : undefined,
+          umuDirectory: process.platform === 'linux' ? resolve(this.config.dataDir, 'umu') : undefined,
+          accountHome: process.platform === 'linux' ? homedir() : undefined,
+          umuDisplayEnvironment: process.platform === 'linux' && command.operation === 'start' && this.config.umuDesktopDisplay
+            ? {
+              DISPLAY: process.env.DISPLAY,
+              XAUTHORITY: process.env.XAUTHORITY,
+              WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+              XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+            }
+            : undefined,
         });
         if (Buffer.byteLength(input) >= 524288) { finish(new Error('Worker input exceeds 512 KiB')); return; }
         current.stdin!.end(input);
@@ -521,7 +540,10 @@ export class JobRunner {
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.reportTimer);
-    for (const worker of this.workers) this.kill(worker);
+    await Promise.all([...this.workers].map(worker => {
+      if (this.umuWorkers.has(worker)) return this.terminate(worker);
+      this.kill(worker);
+    }));
     // Let active jobs persist their terminal state before closing the journal.
     for (let i = 0; (this.active || this.workers.size || this.reports.size || this.exitCleanups.size) && i < 400; i++) await Bun.sleep(50);
     if (!this.active && !this.reports.size && !this.exitCleanups.size) this.db.close();

@@ -135,6 +135,11 @@ Lifecycle commands run over WebSocket and require HTTPS or
 `--allow-insecure-execution` on a trusted LAN. See [agent setup](agent/README.md).
 For SteamCMD installs, install SteamCMD and its dependencies on the agent host and configure its absolute executable path with `--steamcmd-path` or `AGENT_STEAMCMD_PATH`. In the dedicated server editor, select SteamCMD under Archive and enter the dedicated server App ID. No ZIP is required: the agent downloads the app with anonymous login and then runs the server's saved Blockly Install script. The agent and server must both be updated. Only anonymously available apps are supported; the existing 60-minute install timeout applies. Real Steam downloads and native Windows SteamCMD execution have not been verified.
 
+## Discord bot
+
+The optional [Bun Discord bot](discord-bot/README.md) adds `/game-poll` so
+players can vote on which published LanNexus game to play.
+
 ## File Library
 
 Open `/files` to browse and download public files, with search and an OS filter.

@@ -30,8 +30,8 @@ declare module 'gamedig' {
     name: string;
     map: string;
     password: boolean;
-    numplayers: number;
-    maxplayers: number;
+    numplayers: number | string;
+    maxplayers: number | string;
     players: GameDigPlayer[];
     bots: GameDigPlayer[];
     connect: string;

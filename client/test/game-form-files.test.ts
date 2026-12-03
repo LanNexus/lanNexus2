@@ -145,6 +145,19 @@ test('initially empty create and edit fields are omitted, including upload then 
   }
 });
 
+test('Game Finder omits a blank GameDig type and submits a selected protocol', () => {
+  const finder = form({ id: '', name: 'Found game', type: 'FPS', gamedigType: '' });
+  expect(finder.submit()).not.toHaveProperty('gamedigType');
+  finder.state.form.value.gamedigType = ' openttd ';
+  expect(finder.submit().gamedigType).toBe('openttd');
+});
+
+test('clearing the GameDig type of an existing game still sends null', () => {
+  const editor = form({ id: 'saved-game', gamedigType: 'openttd' });
+  editor.state.form.value.gamedigType = '';
+  expect(editor.submit()).toMatchObject({ gamedigType: null });
+});
+
 test('Join pair saves, reopens unchanged, flushes pending edits and clears explicitly', () => {
   const workspace = { blocks: { languageVersion: 0, blocks: [{ type: 'start_block' }] } };
   const editor = form({ join: 'trustedSavedJoin();', joinBlockly: workspace, play: 'playOnly();' });

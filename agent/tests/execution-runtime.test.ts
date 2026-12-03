@@ -320,6 +320,87 @@ test.skipIf(process.platform !== 'linux')('SteamCMD installs use literal argumen
   }
 });
 
+test.skipIf(process.platform !== 'linux')('Linux .exe installs and default starts use umu-run and signal it on stop', async () => {
+  const root = await temporary();
+  const bin = join(root, 'bin');
+  const dataDir = join(root, 'data');
+  const server = 'https://controller.test';
+  const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
+  const instance = join(dataDir, 'instances', namespace, '7', '1');
+  const launcher = join(bin, 'umu-run');
+  await Bun.write(launcher, `#!/bin/sh
+set -eu
+test -z "\${AGENT_TOKEN:-}"
+printf '%s\\n' "$WINEPREFIX" "$@" > launch.txt
+printf '%s\\n' "\${DISPLAY:-}" "\${XAUTHORITY:-}" "\${WAYLAND_DISPLAY:-}" "\${XDG_RUNTIME_DIR:-}" > display.txt
+case "$1" in
+  *setup.exe) exit 0 ;;
+esac
+trap 'printf stopped > umu-stopped.txt; exit 0' TERM
+while :; do sleep 0.05; done
+`);
+  await chmod(launcher, 0o755);
+  const reports: Array<Record<string, unknown>> = [];
+  const client = {
+    agentId: 7, token: 'secret',
+    async reportRunStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); },
+    async reportInstallStatus(_id: number, payload: Record<string, unknown>) { reports.push(payload); },
+  } as unknown as ServerClient;
+  const runner = new JobRunner({ dataDir, server, ip: '127.0.0.1', umuDesktopDisplay: true } as AgentConfig, logger, client);
+  const previousPath = process.env.PATH;
+  const desktop = { DISPLAY: ':77', XAUTHORITY: '/test/xauth', WAYLAND_DISPLAY: 'test-wayland', XDG_RUNTIME_DIR: '/test/runtime' };
+  const previousDesktop = Object.keys(desktop).map(key => [key, process.env[key]] as const);
+  process.env.PATH = `${bin}:${previousPath ?? '/usr/bin:/bin'}`;
+  Object.assign(process.env, desktop);
+  async function command(operation: string, input: Record<string, unknown> = {}) {
+    const now = Date.now();
+    const commandId = crypto.randomUUID();
+    expect((await runner.accept({
+      version: 1, commandId, agentId: 7, serverId: 1, operation, issuedAt: now, expiresAt: now + 60_000,
+      input: { game_server_id: 1, ...input },
+    })).accepted).toBe(true);
+    return commandId;
+  }
+  try {
+    await command('install', {
+      install_script: `
+        if (process.env.DISPLAY || process.env.XDG_RUNTIME_DIR) throw new Error('Desktop leaked into worker');
+        await createFile(installPath, 'setup.exe', ['mock setup']);
+        await createFile(installPath, 'Server name.EXE', ['mock server']);
+        await runInstaller(installPath, 'setup.exe', ['--quiet', { '--label': 'space ; value' }]);
+      `,
+    });
+    for (let i = 0; !reports[0] && i < 100; i++) await Bun.sleep(25);
+    expect(reports[0]).toMatchObject({ isInstalled: true });
+    expect((await Bun.file(join(instance, 'launch.txt')).text()).trimEnd().split('\n')).toEqual([
+      join(instance, '.wine'), join(instance, 'setup.exe'), '--quiet', '--label', 'space ; value',
+    ]);
+    expect((await Bun.file(join(instance, 'display.txt')).text()).trim()).toBe('');
+
+    await command('start', { executable: 'Server name.EXE' });
+    for (let i = 0; !reports[1] && i < 100; i++) await Bun.sleep(25);
+    expect(reports[1]).toMatchObject({ status: 'running' });
+    expect((await Bun.file(join(instance, 'launch.txt')).text()).trimEnd().split('\n')).toEqual([
+      join(instance, '.wine'), join(instance, 'Server name.EXE'),
+    ]);
+    expect((await Bun.file(join(instance, 'display.txt')).text()).trimEnd().split('\n')).toEqual(Object.values(desktop));
+
+    const stopId = await command('stop');
+    const stopReport = () => reports.find(report => report.completedCommandId === stopId);
+    for (let i = 0; !stopReport() && i < 100; i++) await Bun.sleep(25);
+    expect(stopReport()).toMatchObject({ status: 'stopped' });
+    expect(await Bun.file(join(instance, 'umu-stopped.txt')).text()).toBe('stopped');
+  } finally {
+    await runner.close();
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    for (const [key, value] of previousDesktop) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('Steam install without configured executable fails before the saved script', async () => {
   const root = await temporary(), server = 'http://localhost:3000';
   const reports: Array<Record<string, unknown>> = [];

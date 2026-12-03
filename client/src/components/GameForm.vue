@@ -9,7 +9,7 @@ import { useGamesStore } from '../stores/games';
 import { DEFAULT_SERVER_CONFIGS, validateWorkspaceOperation } from '../blocky';
 
 const props = defineProps<{
-  /** Existing game to edit. Omit for create mode. */
+  /** Existing game or Game Finder defaults. Omit for an empty form. */
   game?: Partial<Game> | null;
   /** Whether a submission is in progress. */
   submitting?: boolean;
@@ -29,7 +29,7 @@ const store = useGamesStore();
 // Run scripts editor — flushed before submit so pending block edits are saved.
 const runScriptsRef = ref<InstanceType<typeof RunScripts> | null>(null);
 
-const isEdit = computed(() => !!props.game);
+const isEdit = computed(() => !!props.game?.id);
 
 const GAME_TYPES = [
   { value: 'FPS', label: 'FPS' },
@@ -196,7 +196,7 @@ function onSubmit() {
     steamAppId: form.value.steamAppId || undefined,
     rawgId: form.value.rawgId || undefined,
     igdbId: form.value.igdbId || undefined,
-    gamedigType: form.value.gamedigType.trim() || (props.game ? null : undefined),
+    gamedigType: form.value.gamedigType.trim() || (isEdit.value ? null : undefined),
     queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
     archive: archiveUrl.value || (props.game?.archive ? null : undefined),
     // Send null (not undefined) when a script is cleared, so the partial

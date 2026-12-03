@@ -26,6 +26,7 @@ export interface AgentConfig {
   /** Permit lifecycle execution over the controller's insecure ws transport. */
   allowInsecureExecution?: boolean;
   steamcmdPath?: string;
+  umuDesktopDisplay?: boolean;
   /** LAN IP reported to the server. */
   ip: string;
   /** Heartbeat interval in milliseconds. */
@@ -69,7 +70,10 @@ export const CONFIG_HELP = `Usage: ${commandName} [options]
       HTTPS permits execution by default, regardless of this setting.
       The agent HTTP API never executes lifecycle scripts.
   --steamcmd-path <absolute-path>
-      SteamCMD executable for anonymous installs. Environment: AGENT_STEAMCMD_PATH.`;
+      SteamCMD executable for anonymous installs. Environment: AGENT_STEAMCMD_PATH.
+  --umu-desktop-display[=true|false]
+      Allow Linux UMU server starts to use this agent's desktop display.
+      Default: false. Environment: AGENT_UMU_DESKTOP_DISPLAY.`;
 
 /** Source package directory or directory containing the standalone executable. */
 export function projectRoot(): string {
@@ -201,6 +205,7 @@ export function resolveConfig(argv: readonly string[]): StartupConfig {
     token,
     allowInsecureExecution: readBoolean(args, 'allow-insecure-execution', 'AGENT_ALLOW_INSECURE_EXECUTION', trustedLanBuild),
     steamcmdPath,
+    umuDesktopDisplay: readBoolean(args, 'umu-desktop-display', 'AGENT_UMU_DESKTOP_DISPLAY', false),
     ip: readString(args, 'ip', 'AGENT_IP') ?? detectLanIp(),
     interval: parseInteger(
       readString(args, 'interval', 'AGENT_INTERVAL'),

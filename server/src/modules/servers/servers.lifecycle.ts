@@ -387,7 +387,10 @@ async function performLifecycle(
       case 'NO_OPEN_AUTHENTICATED_SOCKET':
         throw new ServiceUnavailableError('The assigned agent has no authenticated WebSocket connection. Wait for it to reconnect and retry.');
       case 'MISSING_LIFECYCLE_CAPABILITY':
-        throw new ServiceUnavailableError('The assigned agent is connected but does not accept lifecycle commands');
+        throw new ServiceUnavailableError(
+          'The assigned agent is connected but does not accept lifecycle commands. Use an up-to-date agent with an HTTPS controller URL. ' +
+          'For HTTP on a trusted LAN, use the agent-lan build or set AGENT_ALLOW_INSECURE_EXECUTION=true on the agent and restart it.',
+        );
       case 'MISSING_COMPLETION_CAPABILITY':
         throw new ServiceUnavailableError('Update the assigned agent before using Restart or Reinstall');
       case 'PENDING_CAPACITY':

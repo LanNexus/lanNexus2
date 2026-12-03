@@ -81,6 +81,9 @@ export class Agent {
       `Agent ${this.config.name} started: os=${platformLabel()} hostname=${hostname()} ` +
         `ip=${this.config.ip} port=${this.config.port} server=${this.config.server}`,
     );
+    if (process.platform === 'linux' && this.config.umuDesktopDisplay) {
+      this.logger.info('Desktop display access enabled for UMU server starts');
+    }
   }
 
   /** Stop the HTTP server, close the WebSocket, and clear timers. */

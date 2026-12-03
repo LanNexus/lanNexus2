@@ -119,12 +119,21 @@ export class ServerClient {
   /** Handler must durably persist and enqueue before acknowledging acceptance. */
   setLifecycleCommandHandler(handler: LifecycleCommandHandler | null): void {
     this.lifecycleHandler = handler;
+    if (handler !== null && !this.allowsLifecycleTransport()) {
+      this.logger.warn(
+        'Lifecycle commands are disabled over HTTP. Use an HTTPS controller URL or, on a trusted LAN, ' +
+        'use the agent-lan build or set AGENT_ALLOW_INSECURE_EXECUTION=true.',
+      );
+    }
     if (this.socket?.readyState === WebSocket.OPEN) this.sendInfo();
   }
 
+  private allowsLifecycleTransport(): boolean {
+    return new URL(this.config.server).protocol === 'https:' || this.config.allowInsecureExecution === true;
+  }
+
   private lifecycleEnabled(): boolean {
-    return backendReady() && this.lifecycleHandler !== null &&
-      (new URL(this.config.server).protocol === 'https:' || this.config.allowInsecureExecution === true);
+    return backendReady() && this.lifecycleHandler !== null && this.allowsLifecycleTransport();
   }
 
   get token(): string | null {

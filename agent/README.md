@@ -37,7 +37,18 @@ Use a trusted HTTPS endpoint that serves the API, `/ws/agent`, and uploads.
 HTTPS/WSS enables command execution by default. HTTP still supports registration
 and logging but does not advertise execution capability unless explicitly enabled.
 
-For a **trusted LAN only**, you can opt into unencrypted execution:
+For a **trusted LAN only**, download the `agent-lan` asset for your OS from the
+[GitHub releases](https://github.com/LanNexus/lanNexus2/releases), or add
+`--allow-insecure-execution` to the standard executable's startup command.
+When switching builds, stop the old process and keep its controller URL and
+data directory so the existing agent assignment still applies.
+
+In GitHub Actions, choose the artifact named `lannexus-agent-lan-<runner>`
+for your OS. To keep using the standard executable without passing a flag
+on every launch, place a `.env` file beside it containing
+`AGENT_ALLOW_INSECURE_EXECUTION=true` and restart it.
+
+To opt in when running from source:
 
 ```bash
 bun run start -- --allow-insecure-execution
@@ -96,7 +107,8 @@ Review each saved server script and archive for its target OS. Linux commands
 such as `chmod`, Linux binaries, and POSIX shell syntax are not converted to
 Windows equivalents. `run` launches through `cmd.exe` on Windows, preserving
 literal key/value arguments and using the install folder as its working directory;
-Linux still launches directly. Use `runCommand` to pass shell syntax or
+Linux launches native programs directly and routes `.exe` files through
+[`umu-run`](LIFECYCLE.md#platform-behavior). Use `runCommand` to pass shell syntax or
 `.bat`/`.cmd` files to `cmd.exe`. Command output is captured
 in agent logs; `consoleWindow: true` is unsupported. There is no UAC elevation
 or registry-helper support. See [platform behavior](LIFECYCLE.md#platform-behavior).

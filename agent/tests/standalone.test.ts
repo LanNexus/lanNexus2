@@ -4,12 +4,20 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
 const lanBinary = process.env.AGENT_TEST_LAN_BINARY;
-const binary = lanBinary ?? process.env.AGENT_TEST_BINARY ?? '';
+const standardBinary = process.env.AGENT_TEST_BINARY;
 
-test.skipIf(!binary)('standalone agent starts its embedded worker with a clean environment', async () => {
+test.each([
+  { name: 'LAN build without a flag', binary: lanBinary, args: [], optIn: false, enabled: true },
+  { name: 'standard build with the flag', binary: standardBinary, args: ['--allow-insecure-execution'], optIn: false, enabled: true },
+  { name: 'standard build with a persistent opt-in', binary: standardBinary, args: [], optIn: true, enabled: true },
+  { name: 'standard build with default settings', binary: standardBinary, args: [], optIn: false, enabled: false },
+].filter(testCase => testCase.binary))('$name advertises the expected HTTP lifecycle capability', async ({ binary, args, optIn, enabled }) => {
+  if (!binary) throw new Error('Missing standalone executable');
   const root = await mkdtemp(join(tmpdir(), 'standalone agent '));
   const executable = join(root, basename(binary));
   let registeredName: unknown;
+  let advertisedCapabilities: unknown;
+  let commandAccepted: unknown;
   let installStatus: { isInstalled?: boolean; installStatus?: string } | undefined;
   const controller = Bun.serve({
     hostname: '127.0.0.1',
@@ -41,7 +49,10 @@ test.skipIf(!binary)('standalone agent starts its embedded worker with a clean e
         if (message.type === 'agent:log') {
           ws.send(JSON.stringify({ type: 'agent:log:ack', payload: { eventId: message.payload.eventId } }));
         }
+        if (message.type === 'agent:command:ack') commandAccepted = message.payload.accepted;
         if (message.type !== 'agent:hello') return;
+        advertisedCapabilities = message.payload.capabilities;
+        if (!Array.isArray(advertisedCapabilities) || !advertisedCapabilities.includes('lifecycle:v1')) return;
         const now = Date.now();
         ws.send(JSON.stringify({
           type: 'agent:command',
@@ -65,7 +76,8 @@ test.skipIf(!binary)('standalone agent starts its embedded worker with a clean e
   let agent: ReturnType<typeof Bun.spawn> | undefined;
   try {
     await copyFile(resolve(binary), executable);
-    await Bun.write(join(root, '.env'), 'AGENT_NAME=Standalone Agent Test\n');
+    const settings = 'AGENT_NAME=Standalone Agent Test\n' + (optIn ? 'AGENT_ALLOW_INSECURE_EXECUTION=true\n' : '');
+    await Bun.write(join(root, '.env'), settings);
 
     const origin = controller.url.origin;
     const namespace = new Bun.CryptoHasher('sha256').update(origin).digest('hex');
@@ -80,15 +92,23 @@ test.skipIf(!binary)('standalone agent starts its embedded worker with a clean e
     delete env.AGENT_NAME;
     delete env.AGENT_TOKEN;
     delete env.AGENT_ALLOW_INSECURE_EXECUTION;
-    const transportArgs = lanBinary ? [] : ['--allow-insecure-execution'];
     agent = Bun.spawn([
       executable, '--server', origin, '--data-dir', 'data',
-      '--port', port, ...transportArgs,
+      '--port', port, ...args,
     ], { cwd: tmpdir(), env, stdout: 'inherit', stderr: 'inherit' });
     const deadline = Date.now() + 15_000;
-    while (!installStatus && agent.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+    while ((advertisedCapabilities === undefined || (enabled && (!installStatus || commandAccepted === undefined))) &&
+      agent.exitCode === null && Date.now() < deadline) {
+      await Bun.sleep(25);
+    }
 
     expect(registeredName).toBe('Standalone Agent Test');
+    if (!enabled) {
+      expect(advertisedCapabilities).toEqual([]);
+      return;
+    }
+    expect(advertisedCapabilities).toContain('lifecycle:v1');
+    expect(commandAccepted).toBe(true);
     expect(installStatus).toMatchObject({ isInstalled: true, installStatus: 'idle' });
     const workerExecutable = (await Bun.file(join(installRoot, 'standalone.cfg')).text()).trim();
     expect(await realpath(workerExecutable)).toBe(await realpath(executable));

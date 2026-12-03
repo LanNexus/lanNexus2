@@ -6,8 +6,19 @@ import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import { terminateWindowsProcessTree } from './platform';
 import { joinLinkRuntime } from './join-link-runtime';
+import { ensureUmuLauncher } from './umu-launcher';
 
-interface WorkerInput { command: ExecutionCommand; root: string; controller: string; ip: string; userProfile?: string; steamcmdPath?: string }
+interface WorkerInput {
+  command: ExecutionCommand;
+  root: string;
+  controller: string;
+  ip: string;
+  userProfile?: string;
+  steamcmdPath?: string;
+  umuDirectory?: string;
+  accountHome?: string;
+  umuDisplayEnvironment?: Partial<Record<'DISPLAY' | 'XAUTHORITY' | 'WAYLAND_DISPLAY' | 'XDG_RUNTIME_DIR', string>>;
+}
 const input = JSON.parse(await Bun.stdin.text()) as WorkerInput | { joinScript: string; root: string };
 if ('joinScript' in input) {
   process.on('disconnect', () => {
@@ -27,15 +38,27 @@ if ('joinScript' in input) {
     process.exit(1);
   }
 }
-const { command, root, controller } = input;
+const { command, root, controller, umuDirectory, accountHome } = input;
 const send = (value: unknown) => process.send?.(value);
 const children = new Set<ChildProcess>();
+const umuChildren = new Map<ChildProcess, Promise<number | null>>();
 let managed: ChildProcess | null = null;
 let managedPid: number | undefined;
 let ready = false;
 let managedExited = false;
 const hasLiveManagedProcess = () => managed !== null && children.has(managed) &&
   managed.exitCode === null && managed.signalCode === null;
+let stopping: Promise<void> | undefined;
+function stopLinuxWorker(): void {
+  stopping ??= (async () => {
+    if (umuChildren.size) {
+      for (const child of umuChildren.keys()) child.kill('SIGTERM');
+      await Promise.race([Promise.all(umuChildren.values()), Bun.sleep(2000)]);
+    }
+    try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(1); }
+  })();
+}
+if (process.platform === 'linux') process.on('SIGTERM', stopLinuxWorker);
 // A detached worker must not leave unmanaged game processes behind if its
 // credential-bearing parent crashes or loses the IPC ownership channel.
 process.on('disconnect', () => {
@@ -46,7 +69,7 @@ process.on('disconnect', () => {
     }
     process.exit(1); return;
   }
-  try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(1); }
+  stopLinuxWorker();
 });
 
 // Raw launch strings support quoted argv, not shell expansion. Object values
@@ -71,7 +94,8 @@ function quoteWindowsArgument(value: string): string {
   return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 }
 
-async function launch(executable: string, args: string[], cwd: string, manage: boolean, shell = false, consoleWindow?: boolean, env = process.env): Promise<void> {
+async function launch(executable: string, args: string[], cwd: string, manage: boolean, shell = false, consoleWindow?: boolean, env = process.env, umu = false): Promise<void> {
+  if (stopping) throw new Error('Worker is stopping');
   if (consoleWindow !== undefined && typeof consoleWindow !== 'boolean') throw new Error('consoleWindow must be a boolean');
   if (consoleWindow) throw new Error('consoleWindow is unsupported; command output is captured by the agent');
   if (process.platform === 'win32' && !/\.exe$/i.test(executable)) throw new Error('Direct Windows launch requires an .exe; use runCommand for shell scripts');
@@ -82,18 +106,42 @@ async function launch(executable: string, args: string[], cwd: string, manage: b
   children.add(child);
   const spawned = new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
   const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => { children.delete(child); resolve(code); }));
+  if (umu) {
+    umuChildren.set(child, exited);
+    child.once('exit', () => umuChildren.delete(child));
+    child.once('error', () => umuChildren.delete(child));
+  }
   const pid = (await spawned, child.pid);
   if (manage) {
     managed = child;
     managedPid = pid;
     void exited.then(code => {
       managedExited = true;
-      if (ready) { send({ type: 'process-exit', code }); process.exit(code === 0 ? 0 : 1); }
+      if (ready && !stopping) { send({ type: 'process-exit', code }); process.exit(code === 0 ? 0 : 1); }
     });
   } else {
     const code = await exited;
     if (code !== 0) throw new Error(`Process exited with code ${code}`);
   }
+}
+
+async function launchGameExecutable(executable: string, args: string[], manage: boolean, consoleWindow?: boolean): Promise<void> {
+  if (process.platform !== 'linux' || !/\.exe$/i.test(executable)) {
+    return launch(executable, args, root, manage, false, consoleWindow);
+  }
+  if (!await Bun.file(executable).exists()) throw new Error(`Windows executable not found: ${executable}`);
+  if (!umuDirectory) throw new Error('Missing agent UMU data directory');
+  const launcher = await ensureUmuLauncher(umuDirectory, accountHome);
+  const env = {
+    ...process.env,
+    ...input.umuDisplayEnvironment,
+    WINEPREFIX: join(root, '.wine'),
+    UMU_FOLDERS_PATH: join(umuDirectory, 'runtime'),
+    XDG_CACHE_HOME: join(umuDirectory, 'cache'),
+    PROTON_VERB: 'waitforexitandrun',
+  };
+  send({ type: 'umu-launching' });
+  await launch(launcher, [executable, ...args], root, manage, false, consoleWindow, env, true);
 }
 
 try {
@@ -129,7 +177,7 @@ try {
           ['/d', '/v:on', '/s', '/c', `"${shellCommand}"`], root, command.operation === 'start', true, options?.consoleWindow, env);
       } else {
         try {
-          await launch(executablePath, args, root, command.operation === 'start', false, options?.consoleWindow);
+          await launchGameExecutable(executablePath, args, command.operation === 'start', options?.consoleWindow);
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code === 'ENOEXEC') {
             throw new Error(`Cannot run "${exe}": invalid executable format. Shell scripts need a shebang naming an installed interpreter.`, { cause: error });
@@ -142,7 +190,7 @@ try {
       const shell = process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'cmd.exe') : '/bin/sh';
       await launch(shell, process.platform === 'win32' ? ['/d', '/s', '/c', `"${text}"`] : ['-c', text], await path(cwd), command.operation === 'start' && options?.detached === true, true, options?.consoleWindow);
     },
-    runInstaller: async (p: string, n: string, args: Array<string | Record<string, string>>) => launch(await path(p, n), args.flatMap(arg => typeof arg === 'string' ? [arg] : Object.entries(arg).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)])), root, false),
+    runInstaller: async (p: string, n: string, args: Array<string | Record<string, string>>) => launchGameExecutable(await path(p, n), args.flatMap(arg => typeof arg === 'string' ? [arg] : Object.entries(arg).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)])), false),
     updateRegistry: unsupported('updateRegistry'), editRegistry: unsupported('editRegistry'), deleteRegistry: unsupported('deleteRegistry'),
     getOrStartServer: unsupported('getOrStartServer'),
     log: (...args: unknown[]) => console.log(...args),
@@ -188,7 +236,11 @@ try {
   } else if (command.operation === 'uninstall') {
     // Parent removes the dedicated install tree after worker success.
   }
+  if (stopping) await stopping;
   if (command.operation === 'start' && !managed) throw new Error('Start script did not spawn a managed process');
+  if ([...umuChildren.keys()].some(child => child !== managed)) {
+    throw new Error('Script finished before an UMU installer or command exited; await the launch');
+  }
   if (managed) {
     // Give immediate process failures an event-loop turn before declaring ready.
     // This is a spawn/liveness gate, not an application-level health probe.
@@ -201,6 +253,9 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.stack : String(error));
   send({ type: 'failed', message: error instanceof Error ? error.message : String(error) });
+  // A failed script can already have launched UMU; signal it before exiting.
+  if (umuChildren.size) stopLinuxWorker();
+  if (stopping) await stopping;
   if (!(process.platform === 'win32' && hasLiveManagedProcess())) {
     // The parent terminates this worker's owned process tree.
     process.exit(1);

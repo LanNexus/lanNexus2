@@ -169,6 +169,15 @@ describe('queryGameServer normalization', () => {
     expect(status.bots).toEqual([{ name: 'Bot', score: 2 }]);
   });
 
+  it('normalizes Xonotic player counts returned as text', async () => {
+    spyOn(GameDig, 'query').mockResolvedValue(rawState({ numplayers: '0', maxplayers: '8' }));
+
+    const status = await queryGameServer({ type: 'xonotic', host: '8.8.8.8' });
+
+    expect(status.playerCount).toBe(0);
+    expect(status.maxPlayers).toBe(8);
+  });
+
   it('defaults missing fields to safe empty values', async () => {
     spyOn(GameDig, 'query').mockResolvedValue({ queryPort: 0 } as unknown as GameDigState);
 

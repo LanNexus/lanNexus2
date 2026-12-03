@@ -54,6 +54,11 @@ function cacheKey(type: string, host: string, port?: number): string {
   return `${type}|${host}|${port ?? 'default'}`;
 }
 
+function normalizePlayerCount(value: number | string | undefined): number {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0;
+}
+
 function normalize(raw: Awaited<ReturnType<typeof GameDig.query>>, type: string, host: string): NormalizedStatus {
   return {
     online: true,
@@ -63,8 +68,8 @@ function normalize(raw: Awaited<ReturnType<typeof GameDig.query>>, type: string,
     name: raw.name ?? '',
     map: raw.map ?? '',
     password: raw.password ?? false,
-    playerCount: raw.numplayers ?? 0,
-    maxPlayers: raw.maxplayers ?? 0,
+    playerCount: normalizePlayerCount(raw.numplayers),
+    maxPlayers: normalizePlayerCount(raw.maxplayers),
     players: raw.players?.map((p) => ({
       name: p.name,
       score: p.raw?.score != null && Number.isFinite(Number(p.raw.score)) ? Number(p.raw.score) : null,
