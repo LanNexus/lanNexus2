@@ -12,6 +12,8 @@ import type { RemoteGameSummary, RepoUploadJob } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
+import RepoCompatibilityWarning from '../components/RepoCompatibilityWarning.vue';
+import { useRepoImportCompatibility } from '../composables/useRepoImportCompatibility';
 import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
 import RepoUploadProgress from '../components/RepoUploadProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
@@ -33,7 +35,6 @@ const health = computed(() =>
 const repoLoading = ref(false);
 const repoError = ref('');
 const remoteError = ref('');
-const importError = ref('');
 const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
@@ -170,22 +171,17 @@ async function openDetails(game: RemoteGameSummary) {
 }
 
 function closeDetails() {
+  cancelImport();
   showDetails.value = false;
   selectedGame.value = null;
 }
 
-async function importSelected(game: RemoteGameSummary) {
-  const id = repoId.value;
-  importError.value = '';
-  try {
-    if (await imports.start(id, 'game', game)) {
-      if (id === repoId.value && selectedGame.value?.id === game.id) closeDetails();
-    }
-  } catch (e: any) {
-    if (id !== repoId.value) return;
-    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
-  }
-}
+const { pending: importWarning, busyId: importBusyId, error: importError,
+  check: importSelected, confirm: confirmImport, cancel: cancelImport } = useRepoImportCompatibility<RemoteGameSummary>(
+  repoId, () => String(route.params.id), () => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, 'game',
+  (id, game) => imports.start(id, 'game', game),
+  (game) => { if (selectedGame.value?.id === game.id) closeDetails(); },
+);
 
 // ── Upload flow ───────────────────────────────────────────────────────────
 
@@ -378,7 +374,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="importError && !showDetails" class="alert alert-error text-sm py-2 mb-4">
+      <div v-if="importError && !showDetails" role="alert" class="alert alert-error text-sm py-2 mb-4">
         {{ importError }}
       </div>
       <div v-if="successMessage" class="alert alert-success text-sm py-2 mb-4">
@@ -465,10 +461,12 @@ onUnmounted(() => {
               <button class="btn btn-sm btn-ghost flex-1" @click="openDetails(game)">Details</button>
               <button
                 class="btn btn-sm btn-primary flex-1"
-                :disabled="imports.isImporting(repoId, 'game', game.id)"
+                :disabled="importBusyId !== null || imports.isImporting(repoId, 'game', game.id)"
+                :aria-label="`Import ${game.name}`"
+                :aria-busy="importBusyId === game.id || imports.isImporting(repoId, 'game', game.id)"
                 @click="importSelected(game)"
               >
-                <span v-if="imports.isImporting(repoId, 'game', game.id)" class="loading loading-spinner loading-xs"></span>
+                <span v-if="importBusyId === game.id || imports.isImporting(repoId, 'game', game.id)" class="loading loading-spinner loading-xs"></span>
                 Import
               </button>
               <button
@@ -540,6 +538,10 @@ onUnmounted(() => {
             <p class="font-medium">{{ selectedGame.status || 'Unknown' }}</p>
           </div>
           <div>
+            <p class="text-xs opacity-60">Server version</p>
+            <p class="font-medium break-words">{{ typeof selectedGame.appVersion === 'string' && selectedGame.appVersion.trim() ? selectedGame.appVersion : 'Unknown' }}</p>
+          </div>
+          <div>
             <p class="text-xs opacity-60">Size</p>
             <p class="font-medium">{{ formatBytes(selectedGame.size) }}</p>
           </div>
@@ -568,21 +570,26 @@ onUnmounted(() => {
         </div>
       </template>
 
-      <div v-if="importError" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
+      <div v-if="importError" role="alert" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
 
       <div class="modal-action">
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || imports.isImporting(repoId, 'game', selectedGame.id)"
+          :disabled="detailsLoading || importBusyId !== null || imports.isImporting(repoId, 'game', selectedGame.id)"
+          :aria-label="`Import ${selectedGame.name}`"
+          :aria-busy="importBusyId === selectedGame.id || imports.isImporting(repoId, 'game', selectedGame.id)"
           @click="importSelected(selectedGame)"
         >
-          <span v-if="imports.isImporting(repoId, 'game', selectedGame.id)" class="loading loading-spinner loading-xs"></span>
+          <span v-if="importBusyId === selectedGame.id || imports.isImporting(repoId, 'game', selectedGame.id)" class="loading loading-spinner loading-xs"></span>
           Import
         </button>
       </div>
     </div>
   </div>
+
+  <RepoCompatibilityWarning v-if="importWarning" :name="importWarning.item.name" kind="game"
+    :compatibility="importWarning.compatibility" @cancel="cancelImport" @confirm="confirmImport" />
 
   <!-- Upload game modal -->
   <div v-if="showUpload" class="modal modal-open" @click.self="closeUpload">

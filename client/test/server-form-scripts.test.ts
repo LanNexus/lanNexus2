@@ -16,7 +16,7 @@ function editor() {
   const component = new Function(
     '_defineComponent', 'ref', 'computed', 'onMounted', 'onUnmounted', 'watch', 'nextTick',
     'useRouter', 'useRoute', 'useServersStore', 'useAuthStore',
-    'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'RconSettings',
+    'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'RconSettings', 'ServerScriptReview',
     'configTypeOptions', 'resolveConfigFields', 'validateConfigFields', 'configFingerprint', 'formatBytes',
     `${javascript}\nreturn component;`,
   )(
@@ -27,7 +27,7 @@ function editor() {
       payload = JSON.parse(JSON.stringify(value));
     } }),
     () => ({ user: { role: 'admin' } }),
-    () => {}, () => {}, {}, {}, {}, {}, {},
+    () => {}, () => {}, {}, {}, {}, {}, {}, {},
     configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes,
   );
   const state = component.setup({}, { expose() {} });
@@ -66,6 +66,26 @@ test('saving unchanged scripts preserves actual saved JavaScript and workspaces'
     expect(form.payload()[operation]).toBe(`${operation}();`);
     expect(form.payload()[`${operation}Blockly`]).toEqual(workspaces[operation]);
   }
+});
+
+test('repair rejects a dirty operation and retains other script drafts', async () => {
+  const form = editor();
+  const workspace = form.state.blockly.value.install;
+  const item = { operation: 'install', script: 'install();', workspace };
+  expect(form.state.beforeScriptRepair(item)).toBe(true);
+  form.state.scripts.value.install = 'changed();';
+  expect(form.state.beforeScriptRepair(item)).toBe(false);
+  form.state.scripts.value.stop = 'other draft';
+  form.state.applyScriptRepair({ ...item, script: 'repaired();' });
+  expect(form.state.scripts.value.install).toBe('repaired();');
+  expect(form.state.scripts.value.stop).toBe('other draft');
+});
+
+test('an uncertain repair blocks form submission', async () => {
+  const form = editor();
+  form.state.scriptReviewUncertain.value = true;
+  await form.state.save();
+  expect(form.payload()).toEqual({});
 });
 
 test('server script helper explains separation and empty-script defaults above the editor', () => {

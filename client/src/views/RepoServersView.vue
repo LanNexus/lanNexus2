@@ -12,6 +12,8 @@ import type { RemoteServerSummary, RemoteServerDetail } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
+import RepoCompatibilityWarning from '../components/RepoCompatibilityWarning.vue';
+import { useRepoImportCompatibility } from '../composables/useRepoImportCompatibility';
 import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
 import RepoUploadProgress from '../components/RepoUploadProgress.vue';
 import { formatBytes, formatDate } from '../utils/format';
@@ -33,7 +35,6 @@ const health = computed(() =>
 const repoLoading = ref(false);
 const repoError = ref('');
 const remoteError = ref('');
-const importError = ref('');
 const successMessage = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
@@ -135,22 +136,17 @@ async function openDetails(server: RemoteServerSummary) {
 }
 
 function closeDetails() {
+  cancelImport();
   showDetails.value = false;
   selectedServer.value = null;
 }
 
-async function importSelected(server: RemoteServerSummary) {
-  const id = repoId.value;
-  importError.value = '';
-  try {
-    if (await imports.start(id, 'server', server)) {
-      if (id === repoId.value && selectedServer.value?.id === server.id) closeDetails();
-    }
-  } catch (e: any) {
-    if (id !== repoId.value) return;
-    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
-  }
-}
+const { pending: importWarning, busyId: importBusyId, error: importError,
+  check: importSelected, confirm: confirmImport, cancel: cancelImport } = useRepoImportCompatibility<RemoteServerSummary>(
+  repoId, () => String(route.params.id), () => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, 'server',
+  (id, server) => imports.start(id, 'server', server),
+  (server) => { if (selectedServer.value?.id === server.id) closeDetails(); },
+);
 
 // ── Upload flow ───────────────────────────────────────────────────────────
 
@@ -355,7 +351,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="importError && !showDetails" class="alert alert-error text-sm py-2 mb-4">
+      <div v-if="importError && !showDetails" role="alert" class="alert alert-error text-sm py-2 mb-4">
         {{ importError }}
       </div>
       <div v-if="successMessage" class="alert alert-success text-sm py-2 mb-4">
@@ -425,11 +421,13 @@ onUnmounted(() => {
               </button>
               <button
                 class="btn btn-sm btn-primary flex-1"
-                :disabled="imports.isImporting(repoId, 'server', server.id)"
+                :disabled="importBusyId !== null || imports.isImporting(repoId, 'server', server.id)"
+                :aria-label="`Import ${server.name}`"
+                :aria-busy="importBusyId === server.id || imports.isImporting(repoId, 'server', server.id)"
                 @click="importSelected(server)"
               >
                 <span
-                  v-if="imports.isImporting(repoId, 'server', server.id)"
+                  v-if="importBusyId === server.id || imports.isImporting(repoId, 'server', server.id)"
                   class="loading loading-spinner loading-xs"
                 ></span>
                 Import
@@ -495,6 +493,10 @@ onUnmounted(() => {
             <p class="font-medium">{{ selectedServer.status || '-' }}</p>
           </div>
           <div>
+            <p class="text-xs opacity-60">Server version</p>
+            <p class="font-medium break-words">{{ typeof selectedServer.appVersion === 'string' && selectedServer.appVersion.trim() ? selectedServer.appVersion : 'Unknown' }}</p>
+          </div>
+          <div>
             <p class="text-xs opacity-60">Install Status</p>
             <p class="font-medium">{{ selectedServer.installStatus || '-' }}</p>
           </div>
@@ -548,17 +550,19 @@ onUnmounted(() => {
         </div>
       </template>
 
-      <div v-if="importError" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
+      <div v-if="importError" role="alert" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
 
       <div class="modal-action">
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || imports.isImporting(repoId, 'server', selectedServer.id)"
+          :disabled="detailsLoading || importBusyId !== null || imports.isImporting(repoId, 'server', selectedServer.id)"
+          :aria-label="`Import ${selectedServer.name}`"
+          :aria-busy="importBusyId === selectedServer.id || imports.isImporting(repoId, 'server', selectedServer.id)"
           @click="importSelected(selectedServer)"
         >
           <span
-            v-if="imports.isImporting(repoId, 'server', selectedServer.id)"
+            v-if="importBusyId === selectedServer.id || imports.isImporting(repoId, 'server', selectedServer.id)"
             class="loading loading-spinner loading-xs"
           ></span>
           Import
@@ -566,6 +570,9 @@ onUnmounted(() => {
       </div>
     </div>
   </div>
+
+  <RepoCompatibilityWarning v-if="importWarning" :name="importWarning.item.name" kind="server"
+    :compatibility="importWarning.compatibility" @cancel="cancelImport" @confirm="confirmImport" />
 
   <!-- Upload server modal -->
   <div v-if="showUpload" class="modal modal-open" @click.self="closeUpload">

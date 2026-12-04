@@ -18,6 +18,8 @@ import type { DropdownOptionDraft } from '../utils/server-config';
 import type { ServerConfigField, ServerConfigValueType } from '../api/servers';
 import { formatBytes } from '../utils/format';
 import RconSettings from '../components/RconSettings.vue';
+import ServerScriptReview from '../components/ServerScriptReview.vue';
+import type { ScriptReviewItem } from '../api/servers';
 
 const router = useRouter();
 const route = useRoute();
@@ -34,6 +36,20 @@ const agents = ref<Agent[]>([]);
 
 // Run scripts editor — flushed before submit so pending block edits are saved.
 const runScriptsRef = ref<InstanceType<typeof RunScripts> | null>(null);
+const scriptReviewBusy = ref(false);
+const scriptReviewUncertain = ref(false);
+
+function beforeScriptRepair(item: ScriptReviewItem): boolean {
+  runScriptsRef.value?.flush();
+  return scripts.value[item.operation] === (item.script ?? '')
+    && JSON.stringify(blockly.value[item.operation] ?? {}) === JSON.stringify(item.workspace ?? {});
+}
+
+function applyScriptRepair(item: ScriptReviewItem) {
+  scripts.value = { ...scripts.value, [item.operation]: item.script ?? '' };
+  blockly.value = { ...blockly.value, [item.operation]: item.workspace ?? {} };
+  runScriptsRef.value?.replaceOperation(item.operation, item.script ?? '', item.workspace ?? {});
+}
 
 const emptyForm = () => ({
   name: '',
@@ -186,6 +202,8 @@ const previousGame = ref<Game | null>(null);
 const suppressGamePrefill = ref(false);
 
 function resetLocalState() {
+  scriptReviewUncertain.value = false;
+  scriptReviewBusy.value = false;
   attachedLibraryFiles.value = [];
   suppressGamePrefill.value = true;
   form.value = emptyForm();
@@ -440,7 +458,7 @@ function buildServerConfigFields(): { fields?: ServerConfigField[]; error?: stri
 }
 
 async function save() {
-  if (fileActionsBusy.value) return;
+  if (fileActionsBusy.value || scriptReviewBusy.value || scriptReviewUncertain.value) return;
   const generation = routeGeneration.value;
   formError.value = '';
   if (configConflict.value) {
@@ -957,6 +975,18 @@ onUnmounted(() => {
         @update:attached="attachedLibraryFiles = $event"
       />
 
+      <ServerScriptReview
+        v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
+        :key="`script-review-${routeGeneration}`"
+        :server-id="store.current.id"
+        :disabled="fileActionsBusy || scriptReviewUncertain"
+        :before-repair="beforeScriptRepair"
+        @repaired="applyScriptRepair"
+        @busy="scriptReviewBusy = $event"
+        @uncertain="scriptReviewUncertain = true"
+      />
+      <p v-if="scriptReviewUncertain" class="text-error text-sm" role="alert">Repair may have completed. Reload this page before saving to avoid overwriting it.</p>
+
       <!-- Run Scripts -->
       <div class="text-sm space-y-2">
         <p>Server scripts only. Game client scripts are not inherited.</p>
@@ -967,6 +997,7 @@ onUnmounted(() => {
         </p>
       </div>
       <RunScripts
+        :inert="scriptReviewBusy"
         ref="runScriptsRef"
         editor-type="server"
         :server-configs="serverConfigs"
@@ -989,7 +1020,7 @@ onUnmounted(() => {
 
       <!-- Actions -->
       <div class="flex gap-2">
-        <button type="submit" class="btn btn-primary" :disabled="fileActionsBusy">
+        <button type="submit" class="btn btn-primary" :disabled="fileActionsBusy || scriptReviewBusy || scriptReviewUncertain">
           <span v-if="saving" class="loading loading-spinner loading-sm"></span>
           {{ isEdit ? 'Save Changes' : 'Create Server' }}
         </button>

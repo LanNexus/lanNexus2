@@ -239,6 +239,20 @@
       "when": 1796379110768,
       "tag": "0032_slow_nocturne",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796387822413,
+      "tag": "0033_nasty_thena",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796387841097,
+      "tag": "0034_round_havok",
+      "breakpoints": true
     }
   ]
 }

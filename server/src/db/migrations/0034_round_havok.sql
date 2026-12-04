@@ -1,0 +1,1 @@
+ALTER TABLE `server_script_reviews` ADD `reviewed_revision` text;

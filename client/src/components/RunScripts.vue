@@ -66,6 +66,7 @@ const tabs = computed(() => {
 });
 
 const activeTab = ref('install');
+const editorVersion = ref(0);
 // Keep fullscreen outside the keyed editor so lifecycle tab switches retain it.
 const isFullscreen = ref(false);
 let previousOverflow = '';
@@ -190,7 +191,13 @@ function handleTabSelect(key: string) {
   }
 }
 
-defineExpose({ flush: flushActiveTab });
+function replaceOperation(operation: string, code: string, state: BlocklyState) {
+  scripts.value[operation] = code;
+  blocklyState.value[operation] = state;
+  if (activeTab.value === operation) editorVersion.value++;
+}
+
+defineExpose({ flush: flushActiveTab, replaceOperation });
 </script>
 
 <template>
@@ -231,7 +238,7 @@ defineExpose({ flush: flushActiveTab });
           <div class="mt-2" :class="{ 'flex min-h-0 flex-1 flex-col': isFullscreen }">
             <BlocklyEditor
               ref="editorRef"
-              :key="activeTab"
+              :key="`${activeTab}-${editorVersion}`"
               :model-value="blocklyState[activeTab] || undefined"
               :code="scripts[activeTab]"
               :editor-type="editorType"

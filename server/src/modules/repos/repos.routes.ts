@@ -5,6 +5,7 @@ import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { createRepoServerUploadJob, createRepoUploadJob, getRepoGameUploadJobs, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
 import { createRepoGameImportJob, createRepoServerImportJob, getRepoImportJobs } from '@/modules/repos/import-jobs.controller';
+import { checkGameCompatibility, checkServerCompatibility } from '@/modules/repos/repos.compatibility';
 import {
   createRepoSchema,
   updateRepoSchema,
@@ -134,6 +135,7 @@ reposRouter.get(
   validate(repoGameParamsSchema, 'params'),
   getRemoteGame,
 );
+reposRouter.get('/:id/games/:gameId/compatibility', authenticate, adminOnly, validate(repoGameParamsSchema, 'params'), checkGameCompatibility);
 reposRouter.get(
   '/:id/games/:gameId/images/:file',
   authenticate,
@@ -197,6 +199,7 @@ reposRouter.get(
   validate(repoServerParamsSchema, 'params'),
   getRemoteServer,
 );
+reposRouter.get('/:id/servers/:serverId/compatibility', authenticate, adminOnly, validate(repoServerParamsSchema, 'params'), checkServerCompatibility);
 reposRouter.post(
   '/:id/servers/:serverId/import',
   authenticate,

@@ -62,6 +62,7 @@ import { optionalLibraryViewer } from '@/modules/library-files/library-files.acc
 import { serverLibraryFilesParamsSchema, serverLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
 import { deleteRconSettings, getRconSettings, getRconStatus, rconSettingsSchema, updateRconSettings } from '@/modules/servers/rcon/settings';
 import { executeRconCommand, rconCommandSchema, rconRateLimit } from '@/modules/servers/rcon/commands';
+import { getScriptReview, repairScriptReview, repairScriptSchema } from '@/modules/servers/servers.script-review';
 
 export const serversRouter = createAsyncRouter();
 
@@ -73,6 +74,8 @@ serversRouter.patch('/:id/rcon/settings', authenticate, adminOnly, validate(rcon
 serversRouter.delete('/:id/rcon/settings', authenticate, adminOnly, deleteRconSettings);
 serversRouter.get('/:id/rcon/status', authenticate, moderatorOrAdmin, getRconStatus);
 serversRouter.post('/:id/rcon/commands', authenticate, moderatorOrAdmin, rconRateLimit, validate(rconCommandSchema), executeRconCommand);
+serversRouter.get('/:id/script-review', authenticate, adminOnly, getScriptReview);
+serversRouter.post('/:id/script-review', authenticate, adminOnly, validate(repairScriptSchema), repairScriptReview);
 
 // Reads
 serversRouter.get('/', optionalAuthenticate, validate(listServersSchema, 'query'), listServers);

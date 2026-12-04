@@ -101,6 +101,14 @@ bun run dev
 
 Serves the repo API on `http://localhost:4000` under `/games` and `/servers`. If the database is empty on first run, it automatically scans `REPO_ZIPS_DIR` and `REPO_SERVER_ZIPS_DIR` so archives already on disk are indexed immediately. Set `REPO_AUTH_TOKEN` in `repo/.env` to require a bearer token on write endpoints; reads stay public. Admins can upload local games and servers to a registered repository and remove them from the client's repository pages. See `repo/README.md` for details.
 
+Game and server exports record the exporting lanNexus2 application version.
+Before a repository import, the web client compares it with the local application:
+an older major version or a newer major/minor version requires confirmation; patch
+differences are ignored. Older exports without a version, malformed versions,
+and prerelease versions are shown as unknown and also require confirmation.
+These warnings are advisory, not a compatibility guarantee or an API import
+restriction. An archive can change between the check and the import.
+
 Game uploads run in the background after acceptance: closing or refreshing the
 browser does not cancel them. Pending uploads appear in the repository game
 list, with status restored on reconnect (no percentage or automatic retry).

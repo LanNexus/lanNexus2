@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { unzipSync } from 'fflate';
 import { createTestContext, PUBLIC_URL, TestContext, uploadForm } from './helpers/app';
 import { makeServerZip, makeZip } from './helpers/zip';
 
@@ -145,6 +146,34 @@ describe('POST /servers', () => {
     expect(body.size).toBe(zip.length);
     expect(body.sha256).toBe(sha256(zip));
     expect(existsSync(path.join(ctx.config.REPO_SERVER_ZIPS_DIR, '7.zip'))).toBe(true);
+  });
+
+  it('preserves optional file references in the manifest and downloaded archive', async () => {
+    const fileReferences = {
+      version: 1,
+      libraryFiles: [{ sourceId: 7, entry: 'library-files/12345678-1234-4234-8234-123456789abc.zip' }],
+      configs: [{ name: 'Server Config', sourceUrl: '/uploads/servers/configs/config-1.cfg', entry: 'configs/server.cfg' }],
+    };
+
+    for (const [id, references] of [[8, fileReferences], [9, undefined]] as const) {
+      const zip = makeServerZip({ id, ...(references === undefined ? {} : { fileReferences: references }) });
+      const upload = await ctx.app.request('/servers', { method: 'POST', body: uploadForm(zip) });
+      expect(upload.status).toBe(201);
+
+      const manifest = await ctx.app.request(`/servers/${id}/manifest`);
+      expect(manifest.status).toBe(200);
+      const manifestBody = (await manifest.json()) as Record<string, unknown>;
+      expect(manifestBody.fileReferences).toEqual(references);
+      expect(Object.hasOwn(manifestBody, 'fileReferences')).toBe(references !== undefined);
+
+      const download = await ctx.app.request(`/servers/${id}/download`);
+      expect(download.status).toBe(200);
+      const downloadedZip = new Uint8Array(await download.arrayBuffer());
+      expect(Buffer.from(downloadedZip).equals(Buffer.from(zip))).toBe(true);
+      const downloadedManifest = JSON.parse(new TextDecoder().decode(unzipSync(downloadedZip)['game-server.json']));
+      expect(downloadedManifest.fileReferences).toEqual(references);
+      expect(Object.hasOwn(downloadedManifest, 'fileReferences')).toBe(references !== undefined);
+    }
   });
 
   it('returns 200 when the same content is uploaded again', async () => {

@@ -23,6 +23,7 @@ test.skipIf(!binary)('standalone server boots from one executable and serves its
       DATABASE_PATH: 'data/smoke.sqlite',
       MDNS_ENABLED: 'false',
       UDP_DISCOVERY_ENABLED: 'false',
+      MCP_BLOCKLY_TOKEN: 'standalone-test-token-0123456789-abcdefgh',
     };
     const childEnv = { ...process.env };
     delete childEnv.LAN_NEXUS_ROOT;
@@ -54,6 +55,16 @@ test.skipIf(!binary)('standalone server boots from one executable and serves its
     const branding = await fetch(`${origin}/api/v1/branding`);
     expect(branding.status).toBe(200);
     expect(await branding.json()).toEqual({ logoUrl: null });
+
+    const catalog = await fetch(`${origin}/api/v1/mcp/blockly`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${settings.MCP_BLOCKLY_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_block_types', arguments: { kind: 'server' } } }),
+    });
+    expect(catalog.status).toBe(200);
+    const result = await catalog.json() as { result: { isError?: boolean; content: { text: string }[] } };
+    expect(result.result.isError).toBeUndefined();
+    expect(JSON.parse(result.result.content[0]!.text).some((block: { type: string }) => block.type === 'download_library_file')).toBe(true);
   } finally {
     server?.kill();
     await server?.exited;

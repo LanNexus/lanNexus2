@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { storeToRefs } from 'pinia';
@@ -7,6 +7,7 @@ import { ChevronDown, CircleUser, LogIn, LogOut, Menu } from 'lucide-vue-next';
 import { getAvatarUrl } from '../api/avatars';
 import { getBrandingLogo } from '../api/admin';
 import { adminPages, navItems } from '../config/navigation';
+import { visibleNavigationCount } from '../utils/navigation-overflow';
 import brandLogo from '../assets/logo.svg';
 
 const auth = useAuthStore();
@@ -15,13 +16,69 @@ const router = useRouter();
 const route = useRoute();
 
 const brandingLogoUrl = ref<string | null>(null);
+const navbar = ref<HTMLElement | null>(null);
+const branding = ref<HTMLElement | null>(null);
+const linkMeasurements = ref<HTMLElement | null>(null);
+const desktopControls = ref<HTMLElement | null>(null);
+const mobileMenu = ref<HTMLDetailsElement | null>(null);
+const overflowMenu = ref<HTMLDetailsElement | null>(null);
+const visibleLinkCount = ref(0);
+let resizeObserver: ResizeObserver | undefined;
+
+function updateNavigationLayout() {
+  if (!navbar.value || !branding.value || !linkMeasurements.value || !desktopControls.value) return;
+  const measurements = Array.from(linkMeasurements.value.children) as HTMLElement[];
+  const moreButton = measurements.pop();
+  if (!moreButton || !moreButton.getBoundingClientRect().width) {
+    if (overflowMenu.value) overflowMenu.value.open = false;
+    return;
+  }
+  if (mobileMenu.value) mobileMenu.value.open = false;
+  const styles = getComputedStyle(navbar.value);
+  const gap = parseFloat(styles.columnGap);
+  const available = navbar.value.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight)
+    - branding.value.getBoundingClientRect().width - desktopControls.value.getBoundingClientRect().width - gap * 2;
+  const widths = measurements.map((element) => element.getBoundingClientRect().width);
+  visibleLinkCount.value = visibleNavigationCount(widths, available, moreButton.getBoundingClientRect().width, gap);
+  if (visibleLinkCount.value === widths.length) {
+    if (overflowMenu.value) overflowMenu.value.open = false;
+  }
+}
+
+function closeMenus(event: Event) {
+  for (const menu of [mobileMenu.value, overflowMenu.value]) {
+    if (menu && !menu.contains(event.target as Node)) menu.open = false;
+  }
+}
+
+function closeMenuWithFocus(menu: HTMLDetailsElement | null) {
+  if (!menu) return;
+  menu.open = false;
+  menu.querySelector('summary')?.focus();
+}
 
 onMounted(async () => {
+  resizeObserver = new ResizeObserver(updateNavigationLayout);
+  for (const element of [navbar.value, branding.value, linkMeasurements.value, desktopControls.value]) {
+    if (element) resizeObserver.observe(element);
+  }
+  updateNavigationLayout();
+  document.addEventListener('pointerdown', closeMenus);
   try {
     brandingLogoUrl.value = (await getBrandingLogo()).logoUrl;
   } catch {
     // Branding is optional; ignore fetch failures.
   }
+});
+
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+  document.removeEventListener('pointerdown', closeMenus);
+});
+
+watch(() => route.fullPath, () => {
+  if (mobileMenu.value) mobileMenu.value.open = false;
+  if (overflowMenu.value) overflowMenu.value.open = false;
 });
 
 // Desktop left links exclude the right-aligned items.
@@ -65,10 +122,9 @@ function isActive(path: string): boolean {
 </script>
 
 <template>
-  <div class="navbar bg-base-100 shadow-sm border-b border-base-300/50">
+  <div ref="navbar" class="navbar relative gap-1 bg-base-100 shadow-sm border-b border-base-300/50">
     <!-- Left: branding + product logos, nav links -->
-    <div class="flex-1 gap-1">
-      <div class="flex items-center gap-2">
+    <div ref="branding" class="flex-none flex items-center gap-2">
         <img
           v-if="brandingLogoUrl"
           :src="brandingLogoUrl"
@@ -78,33 +134,55 @@ function isActive(path: string): boolean {
         <router-link to="/" class="btn btn-ghost px-2">
           <img :src="brandLogo" alt="lanNexus2" class="h-8 w-auto" />
         </router-link>
-      </div>
-      <template v-for="item in publicLinks" :key="item.path">
+    </div>
+    <div ref="linkMeasurements" aria-hidden="true" class="absolute invisible pointer-events-none hidden md:flex w-max gap-1">
+      <span v-for="item in publicLinks" :key="item.path" class="btn btn-ghost normal-case text-sm gap-2" :class="{ 'bg-base-300/60 font-medium': isActive(item.path) }">
+        <component :is="item.icon" :size="16" />
+        {{ item.label }}
+      </span>
+      <span class="btn btn-ghost normal-case text-sm gap-2">More <ChevronDown :size="14" /></span>
+    </div>
+    <div class="hidden md:flex flex-1 min-w-0 gap-1">
+      <template v-for="(item, index) in publicLinks" :key="item.path">
         <a
-          v-if="item.newTab"
+          v-if="index < visibleLinkCount && item.newTab"
           :href="item.path"
           target="_blank"
           rel="noopener noreferrer"
-          class="btn btn-ghost hidden md:flex normal-case text-sm gap-2"
+          class="btn btn-ghost normal-case text-sm gap-2"
         >
           <component :is="item.icon" :size="16" />
           {{ item.label }}
         </a>
         <router-link
-          v-else
+          v-else-if="index < visibleLinkCount"
           :to="item.path"
-          class="btn btn-ghost hidden md:flex normal-case text-sm gap-2"
+          class="btn btn-ghost normal-case text-sm gap-2"
           :class="{ 'bg-base-300/60 font-medium': isActive(item.path) }"
         >
           <component :is="item.icon" :size="16" />
           {{ item.label }}
         </router-link>
       </template>
-
+      <details v-if="visibleLinkCount < publicLinks.length" ref="overflowMenu" class="dropdown dropdown-end" @keydown.esc.prevent="closeMenuWithFocus(overflowMenu)">
+        <summary class="btn btn-ghost normal-case text-sm gap-2">More <ChevronDown :size="14" /></summary>
+        <ul class="dropdown-content menu bg-base-100 rounded-box z-50 mt-2 w-52 p-2 shadow-lg border border-base-300/50" @click="overflowMenu?.removeAttribute('open')">
+          <li v-for="item in publicLinks.slice(visibleLinkCount)" :key="item.path">
+            <a v-if="item.newTab" :href="item.path" target="_blank" rel="noopener noreferrer" class="gap-3">
+              <component :is="item.icon" :size="16" />
+              {{ item.label }}
+            </a>
+            <router-link v-else :to="item.path" class="gap-3" :class="{ 'bg-base-300/60 font-medium': isActive(item.path) }">
+              <component :is="item.icon" :size="16" />
+              {{ item.label }}
+            </router-link>
+          </li>
+        </ul>
+      </details>
     </div>
 
     <!-- Right: admin link + auth controls -->
-    <div class="flex-none gap-1 hidden md:flex items-center">
+    <div ref="desktopControls" class="hidden md:flex flex-none w-max gap-1 items-center">
       <!-- Admin link -->
       <router-link
         v-if="isAdmin && adminLink"
@@ -174,11 +252,11 @@ function isActive(path: string): boolean {
     </div>
 
     <!-- Mobile: hamburger with everything -->
-    <div class="flex-none md:hidden dropdown dropdown-end">
-      <button tabindex="0" role="button" class="btn btn-ghost btn-square">
+    <details ref="mobileMenu" class="ml-auto flex-none md:hidden dropdown dropdown-end" @keydown.esc.prevent="closeMenuWithFocus(mobileMenu)">
+      <summary class="btn btn-ghost btn-square" aria-label="Open navigation menu">
         <Menu :size="20" />
-      </button>
-      <ul tabindex="0" class="dropdown-content menu bg-base-100 rounded-box z-10 mt-2 w-52 p-2 shadow-lg border border-base-300/50">
+      </summary>
+      <ul class="dropdown-content menu bg-base-100 rounded-box z-50 mt-2 w-52 p-2 shadow-lg border border-base-300/50" @click="mobileMenu?.removeAttribute('open')">
         <li v-for="item in mobileLinks" :key="item.path">
           <a
             v-if="item.newTab"
@@ -232,6 +310,6 @@ function isActive(path: string): boolean {
           </router-link>
         </li>
       </ul>
-    </div>
+    </details>
   </div>
 </template>

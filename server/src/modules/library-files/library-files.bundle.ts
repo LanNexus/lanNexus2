@@ -30,8 +30,8 @@ export const libraryFilesBundleSchema = z.unknown().superRefine((raw, ctx) => {
   if (new Set(value.items.map(item => item.path)).size !== value.items.length) ctx.addIssue({ code: 'custom', message: 'Duplicate library file path' });
 }));
 export type LibraryFilesBundle = z.infer<typeof libraryFilesBundleSchema>;
-export interface PreparedLibraryFiles { manifest: LibraryFilesBundle; entries: ZipPlan['entries'] }
-export const emptyLibraryFilesBundle = (): PreparedLibraryFiles => ({ manifest: { version: 1, items: [] }, entries: [] });
+export interface PreparedLibraryFiles { manifest: LibraryFilesBundle; entries: ZipPlan['entries']; sourceEntries: { sourceId: number; entry: string }[] }
+export const emptyLibraryFilesBundle = (): PreparedLibraryFiles => ({ manifest: { version: 1, items: [] }, entries: [], sourceEntries: [] });
 
 /** Snapshot links and metadata, then verify every source before creating ZIP bytes. */
 export async function prepareLibraryFiles(kind: 'game' | 'server', id: string | number): Promise<PreparedLibraryFiles & { release(): Promise<void> }> {
@@ -58,6 +58,7 @@ export async function prepareLibraryFiles(kind: 'game' | 'server', id: string | 
       const item = libraryFileBundleItemSchema.parse({ path: `library-files/${crypto.randomUUID()}.zip`, name: file.name, description: file.description, os: file.os, originalFilename: file.originalFilename, size: file.size });
       result.manifest.items.push(item);
       result.entries.push({ name: item.path, path: source, expectedSize: file.size });
+      result.sourceEntries.push({ sourceId: file.id, entry: item.path });
     }
     libraryFilesBundleSchema.parse(result.manifest);
     return result;
@@ -109,11 +110,14 @@ export function assertLibraryFilesMatch(embedded: LibraryFilesBundle | undefined
 }
 
 type Transaction = Parameters<Parameters<typeof import('@/db/client').db.transaction>[0]>[0];
-export function insertLibraryFiles(tx: Transaction, kind: 'game' | 'server', id: string | number, bundle: LibraryFilesBundle | undefined, files: ValidatedLibraryFile[]): void {
+export function insertLibraryFiles(tx: Transaction, kind: 'game' | 'server', id: string | number, bundle: LibraryFilesBundle | undefined, files: ValidatedLibraryFile[]): Map<string, number> {
+  const createdIds = new Map<string, number>();
   for (const item of bundle?.items ?? []) {
     const file = files.find(file => file.name === item.path)!;
     const [created] = tx.insert(libraryFiles).values({ name: item.name, description: item.description, os: item.os, originalFilename: item.originalFilename, storedFilename: file.storedFilename, size: file.size, sha1: file.sha1 }).returning({ id: libraryFiles.id }).all();
     if (kind === 'game') tx.insert(gameLibraryFiles).values({ gameId: String(id), libraryFileId: created!.id }).run();
     else tx.insert(serverLibraryFiles).values({ serverId: Number(id), libraryFileId: created!.id }).run();
+    createdIds.set(item.path, created!.id);
   }
+  return createdIds;
 }

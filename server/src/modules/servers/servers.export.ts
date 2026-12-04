@@ -9,6 +9,9 @@ import { z } from 'zod';
 import { prepareLibraryFiles, emptyLibraryFilesBundle, libraryFilesBundleSchema, extractLibraryFile, validateExtractedLibraryFiles, assertLibraryFilesMatch, insertLibraryFiles, type PreparedLibraryFiles, type ExtractedLibraryFile, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
 import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { serverDescriptionSchema, steamAppIdSchema } from '@/modules/servers/servers.validation';
+import { fileReferencesSchema, remapBlocklyReferences } from '@/modules/servers/servers.file-references';
+import { recordImportedScriptReview, scriptReferences, scriptReviewOperations } from '@/modules/servers/servers.script-review';
+import { version as appVersion } from '../../../package.json';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { agents, games, serverConfigs, servers, type Game, type Server, type ServerConfig } from '../../db/schema';
@@ -49,7 +52,18 @@ export function exportServer(
 
   const manifest: Record<string, unknown> = {
     ...server,
+    appVersion,
     libraryFiles: libraryFiles.manifest,
+    fileReferences: {
+      version: 1,
+      libraryFiles: libraryFiles.sourceEntries,
+      configs: configs.flatMap((config) => {
+        const filePath = serverConfigUrlToPath(config.url);
+        return filePath && fs.existsSync(filePath)
+          ? [{ name: config.name, sourceUrl: config.url, entry: `configs/${path.basename(config.filename)}` }]
+          : [];
+      }),
+    },
     game_name: game?.name ?? null,
     archive_filename: archiveFilename,
     configs: configs.map((config) => ({
@@ -85,6 +99,7 @@ export const serverManifestSchema = z
     name: z.string().min(1).max(255),
     description: serverDescriptionSchema,
     libraryFiles: libraryFilesBundleSchema.optional(),
+    fileReferences: fileReferencesSchema.optional(),
     nameAuto: z.boolean().optional(),
     // Optional so a manifest that only carries game_name can still be imported.
     gameId: z.string().max(64).optional(),
@@ -197,6 +212,17 @@ export async function importServerFromPath(
     const data = parsed.data;
     if (opts.expectedLibraryFiles !== undefined) assertLibraryFilesMatch(data.libraryFiles, opts.expectedLibraryFiles);
     const validatedLibraryFiles = await validateExtractedLibraryFiles(data.libraryFiles, libraryFiles, signal);
+    if (data.fileReferences) {
+      const entries = new Set((data.libraryFiles?.items ?? []).map(item => item.path));
+      if (data.fileReferences.libraryFiles.length !== entries.size || data.fileReferences.libraryFiles.some(item => !entries.has(item.entry))) {
+        throw new BadRequestError('Library file references do not match the manifest');
+      }
+      for (const config of data.fileReferences.configs) {
+        const matchingEntries = extracted.filter(entry => entry.name === config.entry);
+        const matchingConfigs = (data.configs ?? []).filter(item => `configs/${path.basename(item.filename)}` === config.entry && item.name === config.name);
+        if (matchingEntries.length !== 1 || matchingConfigs.length !== 1) throw new BadRequestError('Config file references do not match the manifest');
+      }
+    }
 
     // Resolve the game by id, then by name.
     let game: Game | undefined;
@@ -284,7 +310,7 @@ export async function importServerFromPath(
         .returning().all();
 
       // Commit config metadata with the server, only after every stream closed.
-      insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, validatedLibraryFiles);
+      const libraryIds = insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, validatedLibraryFiles);
       for (const entry of extracted) {
         if (!entry.name.startsWith('configs/')) continue;
         const original = path.basename(entry.name);
@@ -300,7 +326,40 @@ export async function importServerFromPath(
           size: entry.size,
         }).run();
       }
-      return created!;
+      if (!data.fileReferences) {
+        for (const operation of scriptReviewOperations) {
+          recordImportedScriptReview(tx, created!.id, operation, scriptReferences(created![`${operation}Blockly`]).length > 0 || /\bdownload(?:LibraryFile|ServerConfig)\s*\(/.test(created![operation] ?? ''));
+        }
+        return created!;
+      }
+      const sourceFiles = data.fileReferences.libraryFiles.map(reference => {
+        const item = data.libraryFiles!.items.find(file => file.path === reference.entry)!;
+        return { id: reference.sourceId, name: item.name, originalFilename: item.originalFilename };
+      });
+      const destinationFiles = data.fileReferences.libraryFiles.map((reference, index) => ({
+        ...sourceFiles[index]!, id: libraryIds.get(reference.entry)!,
+      }));
+      const sourceConfigs = (data.configs ?? []).map(config => ({
+        name: config.name,
+        url: data.fileReferences!.configs.find(reference => reference.entry === `configs/${path.basename(config.filename)}`)?.sourceUrl ?? '',
+      }));
+      const destinationConfigs = tx.select({ name: serverConfigs.name, url: serverConfigs.url })
+        .from(serverConfigs).where(eq(serverConfigs.serverId, created!.id)).all();
+      const sourceContext = { serverConfigs: sourceConfigs, serverConfigFields: data.serverConfigFields ?? [], serverLibraryFiles: sourceFiles };
+      const destinationContext = { serverConfigs: destinationConfigs, serverConfigFields: data.serverConfigFields ?? [], serverLibraryFiles: destinationFiles };
+      const idMap = new Map(data.fileReferences.libraryFiles.map(reference => [String(reference.sourceId), String(libraryIds.get(reference.entry)!)]));
+      const changes: Partial<Server> = {};
+      const needsReview = new Map<string, boolean>();
+      for (const operation of scriptReviewOperations) {
+        const workspaceKey = `${operation}Blockly` as const;
+        const result = remapBlocklyReferences(operation, created![operation], created![workspaceKey], sourceContext, destinationContext, idMap);
+        changes[operation] = result.script;
+        changes[workspaceKey] = result.workspace;
+        needsReview.set(operation, result.review);
+      }
+      const updated = tx.update(servers).set(changes).where(eq(servers.id, created!.id)).returning().get()!;
+      for (const operation of scriptReviewOperations) recordImportedScriptReview(tx, updated.id, operation, needsReview.get(operation)!);
+      return updated;
     });
     writtenFiles.length = 0;
     return created;

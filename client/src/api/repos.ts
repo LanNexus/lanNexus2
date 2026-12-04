@@ -51,6 +51,20 @@ export interface RepoHealth {
   error?: string;
 }
 
+export interface RepoImportCompatibility {
+  sourceVersion: string | null;
+  localVersion: string;
+  status: 'compatible' | 'too_old' | 'newer' | 'unknown';
+}
+
+export async function getRepoImportCompatibility(repoId: number, kind: 'game' | 'server', itemId: string) {
+  const path = kind === 'game' ? 'games' : 'servers';
+  const { data } = await api.get<RepoImportCompatibility>(
+    `/repos/${repoId}/${path}/${encodeURIComponent(itemId)}/compatibility`,
+  );
+  return data;
+}
+
 export type RepoUploadJob = ({
   kind: 'game';
   gameId: string;
@@ -95,6 +109,7 @@ export async function listRepoUploads(repoId: number) {
 export interface RemoteGameSummary {
   id: string;
   name: string;
+  appVersion?: string | null;
   type: string;
   platform: GamePlatform;
   status: string;
@@ -165,6 +180,7 @@ export type RemoteGameDetail = RemoteGameSummary & Record<string, unknown>;
 export interface RemoteServerSummary {
   id: string;
   name: string;
+  appVersion?: string | null;
   gameId: string | null;
   gameName: string | null;
   gamedigType: string | null;

@@ -13,6 +13,7 @@ export { agents, agentLogs, type Agent, type NewAgent, type AgentLog, type NewAg
 export { servers, serverConfigs, type Server, type NewServer, type ServerConfig, type NewServerConfig } from './servers';
 export { serverRcon } from './server-rcon';
 export { serverReadiness } from './server-readiness';
+export { serverScriptReviews } from './server-script-reviews';
 export { libraryFiles, type LibraryFile, type NewLibraryFile } from './library-files';
 export { libraryFolders } from './library-folders';
 export { gameLibraryFiles, serverLibraryFiles } from './library-file-links';

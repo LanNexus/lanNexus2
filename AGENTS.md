@@ -438,6 +438,17 @@ All are optional:
 
 All of these are read from the process environment / `server/.env`; the defaults in the table apply when they are unset.
 
+Game and server exports include `appVersion`, the exporting main application's
+package version, not the standalone repo service version. Before a repository
+import, the web client checks the remote manifest using admin-only
+`GET /repos/:id/games/:gameId/compatibility` or
+`GET /repos/:id/servers/:serverId/compatibility`. An older major reports
+`too_old`; a newer major or newer minor reports `newer`; patch differences and
+older minors within the same major are compatible. Missing, invalid, or
+prerelease versions report `unknown`. Warnings require confirmation in the UI,
+but are advisory: API imports are not blocked, direct ZIP imports do not have a
+preflight, and a repository item can change after the check.
+
 ### Gotchas
 
 1. **Imports always create a new game** — Every import generates a fresh UUID. There is no update-in-place or dedup path; importing the same remote game twice yields two local copies.
@@ -1462,7 +1473,27 @@ The game-server edit form supplies its uploaded config names and URLs to the
 Download Config block; a new server has no uploaded configs yet.
 Attached File Library ZIPs are selectable in **File > Download File** for servers.
 The agent downloads the selected attachment by local library ID under its original
-filename. After an import, check and reselect those attachments in saved blocks.
+filename. Server exports include versioned `fileReferences` metadata linking
+source IDs and config URLs to bundled entries. Direct and repo imports map these
+to newly created files and regenerate Blockly only when the saved script exactly
+matches generation with the source context. Imports keep scripts and workspaces
+unchanged when verification fails or a reference is missing or ambiguous; those
+operations require review. Older exports lack reliable library identity mappings.
+
+Server Edit includes an admin-only Script Reference Review for all five server
+operations. It lists nested Blockly library/config references and requires an
+explicit selection for every reference in an operation. Existing references are
+unverified until reviewed, including matching IDs on imported servers. Config
+names must be unique and library files must still be attached. Repairs check a
+revision of the saved script, workspace, config definitions and file context,
+and save workspace and generated JavaScript together. If the saved JavaScript
+differs from code generated from the old workspace and current context, the
+administrator must acknowledge replacing it. A changed context makes the review
+unverified again. Unsupported workspaces or references without unique block IDs
+require manual attention; raw JavaScript is not rewritten automatically. Code-only
+download calls are flagged for manual review. The private `server_script_reviews`
+table records per-operation status and revisions, not file identity; imports
+record this status transactionally with the imported server and files.
 
 Blockly exposes composable Number/BigInt operations in Math, text length,
 `charCodeAt`, uppercase/lowercase and start/end padding in Text, an indexed loop in Control, and

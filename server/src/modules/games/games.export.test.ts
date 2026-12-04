@@ -6,6 +6,7 @@ import AdmZip from 'adm-zip';
 import { exportGame, resolveUploadPath } from './games.export';
 import type { Game } from '../../db/schema';
 import { bufferZip } from '@/shared/utils/zip-export.test-helper';
+import { version as appVersion } from '../../../package.json';
 
 // Use a temp directory for test files so we don't touch the real uploads dir
 const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'game-export-test-'));
@@ -95,6 +96,7 @@ describe('exportGame', () => {
 
     const manifest = JSON.parse(manifestEntry!.getData().toString());
     expect(manifest.id).toBe('test-uuid');
+    expect(manifest.appVersion).toBe(appVersion);
     expect(manifest.name).toBe('Test Game');
     expect(manifest.type).toBe('FPS');
     expect(manifest.platform).toBe('steam');

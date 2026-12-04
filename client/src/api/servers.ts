@@ -3,6 +3,30 @@ import { downloadAttachment } from './download';
 import type { PaginationMeta } from './games';
 import type { AgentLog } from './agents';
 
+export type ScriptReviewOperation = 'install' | 'uninstall' | 'play' | 'stop' | 'query';
+export interface ScriptReviewItem {
+  operation: ScriptReviewOperation;
+  script: string | null;
+  workspace: Record<string, unknown> | null;
+  revision: string;
+  references: { blockId: string | null; kind: 'library' | 'config'; value: unknown }[];
+  needsReview: boolean;
+  generatedScript: string | null;
+  overwriteRequired: boolean;
+}
+export interface ServerScriptReview {
+  sourceRepoId: number | null;
+  files: { id: number; name: string; originalFilename: string }[];
+  configs: { id: number; name: string; url: string }[];
+  operations: ScriptReviewItem[];
+}
+export async function getServerScriptReview(id: number) {
+  return (await api.get<ServerScriptReview>(`/servers/${id}/script-review`)).data;
+}
+export async function repairServerScript(id: number, input: { operation: ScriptReviewOperation; revision: string; mappings: { blockId: string; value: string }[]; acknowledgeOverwrite: boolean }) {
+  return (await api.post<Pick<ScriptReviewItem, 'operation' | 'script' | 'workspace'>>(`/servers/${id}/script-review`, input)).data;
+}
+
 export interface RconSettings {
   protocol: string | null;
   port: number | null;

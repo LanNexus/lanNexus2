@@ -4,6 +4,7 @@ import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { exportServer } from './servers.export';
 import { bufferZip } from '@/shared/utils/zip-export.test-helper';
+import { version as appVersion } from '../../../package.json';
 import {
   SERVER_ARCHIVE_UPLOAD_DIR,
   SERVER_CONFIG_UPLOAD_DIR,
@@ -103,12 +104,14 @@ describe('exportServer', () => {
     const zip = new AdmZip(buffer);
     const manifest = JSON.parse(zip.getEntry('game-server.json')!.getData().toString());
     expect(manifest.name).toBe('Test Server');
+    expect(manifest.appVersion).toBe(appVersion);
     expect(manifest.description).toBe('A server for weekend matches.');
     expect(manifest.game_name).toBe('Test Game');
     expect(manifest.gameId).toBe('game-uuid');
     expect(manifest.steamAppId).toBe('1234567890');
     expect(manifest.configs).toEqual([]);
     expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
+    expect(manifest.fileReferences).toEqual({ version: 1, libraryFiles: [], configs: [] });
   });
 
   it('includes the archive and config files', async () => {
@@ -130,6 +133,7 @@ describe('exportServer', () => {
     expect(manifest.archive_filename).toBe('archive/server-archive.zip');
     expect(manifest.configs).toHaveLength(1);
     expect(manifest.configs[0].filename).toBe('server.cfg');
+    expect(manifest.fileReferences.configs).toEqual([{ name: 'server.cfg', sourceUrl: `${UPLOAD_SERVER_CONFIG_BASE_URL}/config-1.cfg`, entry: 'configs/server.cfg' }]);
   });
 
   it('handles a missing archive file without failing', async () => {

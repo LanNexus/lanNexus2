@@ -8,6 +8,7 @@ import type { ZipPlan } from '@/shared/utils/zip-export';
 import { APP_ROOT, env } from '@/config';
 import type { Game } from '../../db/schema';
 import { prepareLibraryFiles, emptyLibraryFilesBundle, type PreparedLibraryFiles } from '@/modules/library-files/library-files.bundle';
+import { version as appVersion } from '../../../package.json';
 
 const UPLOADS_DIR = path.join(APP_ROOT, 'public', 'uploads');
 
@@ -107,7 +108,7 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
 
   // Build manifest dynamically from all game fields
   // File fields get replaced with relative paths inside the zip
-  const manifest: Record<string, unknown> = {};
+  const manifest: Record<string, unknown> = { appVersion };
 
   for (const [key, value] of Object.entries(game)) {
     const stagedPath = options.artworkPaths?.[key as typeof ARTWORK_FIELDS[number]];

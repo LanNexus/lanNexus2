@@ -10,6 +10,8 @@ import type { AggregatedRemoteGame } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
+import RepoCompatibilityWarning from '../components/RepoCompatibilityWarning.vue';
+import { useRepoImportCompatibility } from '../composables/useRepoImportCompatibility';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
@@ -27,7 +29,6 @@ const gameWord = computed(() => (allRemoteMeta.value.total === 1 ? 'game' : 'gam
 const repoWord = computed(() => (repoStatuses.value.length === 1 ? 'repository' : 'repositories'));
 
 const loadError = ref('');
-const importError = ref('');
 const currentPage = ref(1);
 const searchInput = ref('');
 
@@ -90,19 +91,20 @@ async function openDetails(game: AggregatedRemoteGame) {
 }
 
 function closeDetails() {
+  cancelImport();
   showDetails.value = false;
   selectedGame.value = null;
 }
 
-async function importSelected(game: AggregatedRemoteGame) {
-  importError.value = '';
-  try {
-    if (await imports.start(game.repoId, 'game', game)) {
-      if (selectedGame.value?.repoId === game.repoId && selectedGame.value.id === game.id) closeDetails();
-    }
-  } catch (e: any) {
-    importError.value = e?.response?.data?.message || 'Could not confirm the import started. Check import status before retrying.';
-  }
+const { pending: importWarning, busyId: importBusyId, error: importError,
+  check: checkImport, confirm: confirmImport, cancel: cancelImport } = useRepoImportCompatibility<AggregatedRemoteGame>(
+  ref(0), () => 'all-repositories', () => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, 'game',
+  (id, game) => imports.start(id, 'game', game),
+  (game) => { if (selectedGame.value?.repoId === game.repoId && selectedGame.value.id === game.id) closeDetails(); },
+);
+
+function importSelected(game: AggregatedRemoteGame) {
+  return checkImport(game, game.repoId);
 }
 
 // Start every visit with a clean filter so the search box and the results agree.
@@ -217,7 +219,7 @@ onUnmounted(() => {
             <button class="btn btn-sm btn-ghost flex-1" @click="openDetails(game)">Details</button>
             <button
               class="btn btn-sm btn-primary flex-1"
-              :disabled="imports.isImporting(game.repoId, 'game', game.id)"
+              :disabled="importBusyId !== null || imports.isImporting(game.repoId, 'game', game.id)"
               @click="importSelected(game)"
             >
               <span
@@ -292,6 +294,10 @@ onUnmounted(() => {
             <p class="font-medium">{{ selectedGame.status || 'Unknown' }}</p>
           </div>
           <div>
+            <p class="text-xs opacity-60">Server version</p>
+            <p class="font-medium break-words">{{ typeof selectedGame.appVersion === 'string' && selectedGame.appVersion.trim() ? selectedGame.appVersion : 'Unknown' }}</p>
+          </div>
+          <div>
             <p class="text-xs opacity-60">Repository</p>
             <p class="font-medium">{{ selectedGame.repoName }}</p>
           </div>
@@ -330,7 +336,7 @@ onUnmounted(() => {
         <button class="btn btn-ghost btn-sm" @click="closeDetails">Close</button>
         <button
           class="btn btn-primary btn-sm"
-          :disabled="detailsLoading || imports.isImporting(selectedGame.repoId, 'game', selectedGame.id)"
+          :disabled="detailsLoading || importBusyId !== null || imports.isImporting(selectedGame.repoId, 'game', selectedGame.id)"
           @click="importSelected(selectedGame)"
         >
           <span
@@ -342,4 +348,6 @@ onUnmounted(() => {
       </div>
     </div>
   </div>
+  <RepoCompatibilityWarning v-if="importWarning" :name="importWarning.item.name" kind="game"
+    :compatibility="importWarning.compatibility" @cancel="cancelImport" @confirm="confirmImport" />
 </template>
