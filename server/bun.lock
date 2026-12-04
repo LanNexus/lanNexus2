@@ -24,6 +24,7 @@
         "lucide-vue-next": "^1.0.0",
         "multer": "^2.5.0",
         "pinia": "^4.1.0",
+        "rcon-client": "5.0.0",
         "simple-icons": "^16.36.0",
         "vue-timeline-chart": "^5.3.2",
         "ws": "^8.22.1",
@@ -45,6 +46,9 @@
         "typescript": "^5.7.0",
       },
     },
+  },
+  "patchedDependencies": {
+    "rcon-client@5.0.0": "patches/rcon-client@5.0.0.patch",
   },
   "packages": {
     "@babel/helper-string-parser": ["@babel/helper-string-parser@7.29.11", "", {}, "sha512-snZbO7MEDOof+hvNa97EjEY7qD7h2kwvQr5AJC3ZhQudKW5dnej6k3kP9NQV88hJwaS8vDqRLFo9rivLEhle2g=="],
@@ -512,6 +516,8 @@
     "range-parser": ["range-parser@1.2.1", "", {}, "sha512-Hrgsx+orqoygnmhFbKaHE6c296J+HTAQXoxEF6gNupROmmGJRoyzfG3ccAveqCBrwr/2yxQ5BVd/GTl5agOwSg=="],
 
     "raw-body": ["raw-body@3.0.2", "", { "dependencies": { "bytes": "~3.1.2", "http-errors": "~2.0.1", "iconv-lite": "~0.7.0", "unpipe": "~1.0.0" } }, "sha512-K5zQjDllxWkf7Z5xJdV0/B0WTNqx6vxG70zJE4N0kBs4LovmEYWJzQGxC9bS9RAKu3bgM40lrd5zoLJ12MQ5BA=="],
+
+    "rcon-client": ["rcon-client@5.0.0", "", {}, "sha512-cZgT3EVsiKmQVK88G/5rLF0GyZES8eu93Ke6o2DT8Iq04TnzTS/nAAriMvs3N/45997N5fYaWRi72JvrqBf1Ww=="],
 
     "readable-stream": ["readable-stream@1.0.34", "", { "dependencies": { "core-util-is": "~1.0.0", "inherits": "~2.0.1", "isarray": "0.0.1", "string_decoder": "~0.10.x" } }, "sha512-ok1qVCJuRkNmvebYikljxJA/UEsKwLl2nI1OmaqAu4/UE+h0wKCHok4XkL/gvi39OacXvw59RJUOFUkDib2rHg=="],
 

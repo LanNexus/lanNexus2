@@ -259,6 +259,38 @@ for documentation verification. See [GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md)
 for the runtime example and [AGENTS.md](AGENTS.md#selected-server-join) for exact
 fields and failure contracts.
 
+## RCON console
+
+For a running server, an administrator can save a protocol, RCON port, and
+password on its **Edit** page. These settings save immediately, independently
+of **Save Changes**. RCON must already be enabled and configured in the game
+server; its RCON port is separate from the GameDig query port and may differ
+from the game port. The central server connects directly to the assigned agent's
+IP on that TCP port, so network and firewall rules must permit the connection.
+Restart the main app to apply the included database migration.
+
+Administrators and moderators can send commands from the **RCON Console** on
+the server detail page. RCON grants the privileges of the configured password;
+moderators can therefore perform any command it permits. Console output is
+kept in the current browser page, not persisted as server logs. Commands are
+not retried automatically: if a response is lost, the command may already have
+run. Source servers have a known connection-close race that can sometimes run
+a command twice even without an application retry.
+
+The initial protocol covers Minecraft Java and Source-style TCP RCON. Other
+games may have different or incompatible remote administration protocols. The
+underlying client has been tested upstream with Minecraft Java, Paper,
+Half-Life 2: Deathmatch, and Counter-Strike: Source; compatibility with other
+games is not established by this application. The protocol registry supports
+adding separately tested adapters later.
+
+RCON transmits commands and passwords without encryption. Use only a trusted
+network or a secure tunnel. The password is stored as plaintext in a separate
+SQLite table, protected only by database file permissions; protect backups too.
+It is write-only in the API and is not included in server responses, WebSocket
+events, clones, or exports. Game configuration files may separately contain the
+same password and are not protected by this feature.
+
 ## Server configuration
 
 Each game server's **Edit** page defines setting names and types: **Text**,

@@ -3,6 +3,7 @@ import { readMigrationFiles, type MigrationMeta } from 'drizzle-orm/migrator';
 
 const LAST_SHARED_MIGRATION = 1795203226114; // 0015_zippy_sleepwalker
 const LIBRARY_REPAIR_MIGRATION = 1795995200516; // 0026_repair_library_files
+const LIBRARY_MIGRATIONS = new Set([1795200152152, 1795203226114]);
 
 export function applyMigrations(sqlite: Database, migrationsFolder: string): void {
   const migrations = readMigrationFiles({ migrationsFolder });
@@ -29,10 +30,18 @@ export function applyMigrations(sqlite: Database, migrationsFolder: string): voi
       // Keep timestamp ordering for the shared history. After the branches
       // diverged, a newer migration may be recorded even when the other
       // branch's earlier migrations are missing. Their SQL hashes still match.
-      for (const migration of migrations) {
-        if (migration.folderMillis <= LAST_SHARED_MIGRATION && migration.folderMillis > sharedThrough) apply(migration);
-      }
       const repair = migrations.find(migration => migration.folderMillis === LIBRARY_REPAIR_MIGRATION);
+      const libraryRepaired = repair !== undefined && hashes.has(repair.hash);
+      for (const migration of migrations) {
+        if (migration.folderMillis <= LAST_SHARED_MIGRATION && migration.folderMillis > sharedThrough) {
+          if (libraryRepaired && LIBRARY_MIGRATIONS.has(migration.folderMillis)) {
+            record.run(migration.hash, migration.folderMillis);
+            hashes.add(migration.hash);
+          } else {
+            apply(migration);
+          }
+        }
+      }
       if (repair && !hashes.has(repair.hash)) apply(repair);
       for (const migration of migrations) {
         if (migration.folderMillis > LAST_SHARED_MIGRATION && !hashes.has(migration.hash)) apply(migration);

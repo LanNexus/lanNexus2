@@ -3,6 +3,33 @@ import { downloadAttachment } from './download';
 import type { PaginationMeta } from './games';
 import type { AgentLog } from './agents';
 
+export interface RconSettings {
+  protocol: string | null;
+  port: number | null;
+  hasPassword: boolean;
+  protocols: { id: string; label: string }[];
+}
+
+export async function getRconSettings(id: number) {
+  return (await api.get<RconSettings>(`/servers/${id}/rcon/settings`)).data;
+}
+
+export async function updateRconSettings(id: number, input: { protocol: string; port: number; password?: string | null }) {
+  return (await api.patch<RconSettings>(`/servers/${id}/rcon/settings`, input)).data;
+}
+
+export async function deleteRconSettings(id: number) {
+  await api.delete(`/servers/${id}/rcon/settings`);
+}
+
+export async function getRconStatus(id: number) {
+  return (await api.get<{ configured: boolean }>(`/servers/${id}/rcon/status`)).data;
+}
+
+export async function sendRconCommand(id: number, command: string) {
+  return (await api.post<{ output: string }>(`/servers/${id}/rcon/commands`, { command })).data;
+}
+
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
 export type ServerInstallStatus = 'idle' | 'installing' | 'failed';
 export type ServerConfigScalarType = 'text' | 'number' | 'boolean';

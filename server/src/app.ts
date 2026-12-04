@@ -63,6 +63,10 @@ export function createApp() {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  app.use(`${env.API_PREFIX}/servers/:id/rcon`, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   // Only moderator and admin config writes may use the larger JSON parser. The existing
   // server route still performs validation and handles the actual update.

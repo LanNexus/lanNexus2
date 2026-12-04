@@ -17,6 +17,7 @@ import { booleanOptions, configFingerprint, configTypeOptions, dropdownValueType
 import type { DropdownOptionDraft } from '../utils/server-config';
 import type { ServerConfigField, ServerConfigValueType } from '../api/servers';
 import { formatBytes } from '../utils/format';
+import RconSettings from '../components/RconSettings.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -944,6 +945,8 @@ onUnmounted(() => {
           </template>
         </div>
       </section>
+
+      <RconSettings v-if="isEdit && !loading && store.current && store.current.id === parseServerId()" :key="`rcon-${routeGeneration}`" :server-id="store.current.id" />
 
       <LibraryFileAttachments
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"

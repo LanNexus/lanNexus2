@@ -23,6 +23,29 @@ const db = drizzle(sqlite, { schema });
 migrate(db, { migrationsFolder: path.join(import.meta.dir, 'migrations') });
 
 describe('SQLite schema and Drizzle (in-memory)', () => {
+  it('upgrades a database whose library tables were created by the branch repair', () => {
+    const existing = new Database(':memory:');
+    try {
+      const migrationsFolder = path.join(import.meta.dir, 'migrations');
+      const migrations = readMigrationFiles({ migrationsFolder });
+      const previous = migrations.filter(migration => migration.folderMillis <= 1795017220617 || migration.folderMillis === 1795995200516);
+      existing.run('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)');
+      const record = existing.query('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
+      for (const migration of previous) {
+        for (const statement of migration.sql) existing.run(statement);
+        record.run(migration.hash, migration.folderMillis === 1795995200516 ? 1795980000000 : migration.folderMillis);
+      }
+      existing.run("INSERT INTO library_files(name,description,os,stored_filename,original_filename,size,created_at) VALUES ('Existing','', 'any','stored.zip','original.zip',123,1)");
+
+      applyMigrations(existing, migrationsFolder);
+      applyMigrations(existing, migrationsFolder);
+      expect(existing.query('SELECT name, size FROM library_files').all()).toEqual([{ name: 'Existing', size: 123 }]);
+      expect(existing.query('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      existing.close();
+    }
+  });
+
   for (const source of ['feature branch', 'main'] as const) {
     it(`upgrades an existing ${source} database without replaying its migrations`, () => {
       const existing = new Database(':memory:');
@@ -30,15 +53,17 @@ describe('SQLite schema and Drizzle (in-memory)', () => {
         const migrationsFolder = path.join(import.meta.dir, 'migrations');
         const migrations = readMigrationFiles({ migrationsFolder });
         const earlier = migrations.filter(migration => migration.folderMillis <= 1795203226114);
-        const [repair, join, steam] = migrations.slice(-3);
+        const repair = migrations.find(migration => migration.folderMillis === 1795995200516)!;
+        const join = migrations.find(migration => migration.folderMillis === 1795995200517)!;
+        const steam = migrations.find(migration => migration.folderMillis === 1795995200518)!;
         const previous = source === 'main'
           ? [
               ...earlier,
-              { ...join!, folderMillis: 1795957304340 },
-              { ...steam!, folderMillis: 1795965517349 },
-              { ...repair!, folderMillis: 1795980000000 },
+              { ...join, folderMillis: 1795957304340 },
+              { ...steam, folderMillis: 1795965517349 },
+              { ...repair, folderMillis: 1795980000000 },
             ]
-          : migrations.slice(0, -3);
+          : migrations.filter(migration => migration.folderMillis < repair.folderMillis);
         existing.run('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)');
         const record = existing.query('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)');
         for (const migration of previous) {

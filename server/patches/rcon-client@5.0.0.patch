@@ -1,0 +1,24 @@
+diff --git a/dist/connection.js b/dist/connection.js
+index 37fb310876bf3c349992b9116886b48c6798a955..d51f3b10b28de94affebdd95bf8a75a6e5c3e97f 100644
+--- a/dist/connection.js
++++ b/dist/connection.js
+@@ -33,6 +33,7 @@ export class Connection {
+     #error;
+     #onClose;
+     #source = false;
++    #receivedBytes = 0;
+     constructor(socket, password) {
+         this.#socket = socket;
+         this.#password = password;
+@@ -252,6 +253,11 @@ export class Connection {
+         }
+     }
+     #receive(chunk) {
++        this.#receivedBytes += chunk.length;
++        if (this.#receivedBytes > 2 * 1024 * 1024) {
++            this.destroy(new RconError("PROTOCOL", "RCON response exceeds the receive limit"));
++            return;
++        }
+         this.#reader.push(chunk);
+         this.#drain();
+     }

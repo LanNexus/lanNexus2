@@ -15,6 +15,7 @@ import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 import type { LibraryFileAttachment } from '../api/library-files';
 import RunScriptPreviews from '../components/RunScriptPreviews.vue';
 import ServerLogs from '../components/ServerLogs.vue';
+import RconConsole from '../components/RconConsole.vue';
 
 const attachedLibraryFiles = ref<LibraryFileAttachment[]>([]);
 
@@ -622,6 +623,8 @@ onUnmounted(() => {
       </section>
 
       <ServerConfiguration :key="server.id" :server="server" />
+
+      <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" :server="server" :is-admin="isAdmin" />
 
       <!-- Configs -->
       <div class="card bg-base-100 shadow-md mb-6">

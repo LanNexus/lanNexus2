@@ -11,6 +11,7 @@ export { oauthAccounts, type OAuthAccount, type NewOAuthAccount } from './oauth-
 export { eventMembers, type EventMember, type NewEventMember } from './event-members';
 export { agents, agentLogs, type Agent, type NewAgent, type AgentLog, type NewAgentLog } from './agents';
 export { servers, serverConfigs, type Server, type NewServer, type ServerConfig, type NewServerConfig } from './servers';
+export { serverRcon } from './server-rcon';
 export { serverReadiness } from './server-readiness';
 export { libraryFiles, type LibraryFile, type NewLibraryFile } from './library-files';
 export { libraryFolders } from './library-folders';

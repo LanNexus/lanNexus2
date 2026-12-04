@@ -60,11 +60,19 @@ import { getServerConfigContent, updateServerConfigContent } from '@/modules/ser
 import { listServerLibraryFiles, attachServerLibraryFile, detachServerLibraryFile } from '@/modules/library-files/library-file-links.controller';
 import { optionalLibraryViewer } from '@/modules/library-files/library-files.access';
 import { serverLibraryFilesParamsSchema, serverLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
+import { deleteRconSettings, getRconSettings, getRconStatus, rconSettingsSchema, updateRconSettings } from '@/modules/servers/rcon/settings';
+import { executeRconCommand, rconCommandSchema, rconRateLimit } from '@/modules/servers/rcon/commands';
 
 export const serversRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
 const moderatorOrAdmin = authorize(role(ROLES.MODERATOR));
+
+serversRouter.get('/:id/rcon/settings', authenticate, adminOnly, getRconSettings);
+serversRouter.patch('/:id/rcon/settings', authenticate, adminOnly, validate(rconSettingsSchema), updateRconSettings);
+serversRouter.delete('/:id/rcon/settings', authenticate, adminOnly, deleteRconSettings);
+serversRouter.get('/:id/rcon/status', authenticate, moderatorOrAdmin, getRconStatus);
+serversRouter.post('/:id/rcon/commands', authenticate, moderatorOrAdmin, rconRateLimit, validate(rconCommandSchema), executeRconCommand);
 
 // Reads
 serversRouter.get('/', optionalAuthenticate, validate(listServersSchema, 'query'), listServers);

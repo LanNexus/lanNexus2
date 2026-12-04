@@ -12,10 +12,10 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@lannexus/cloud-identity": "file:../packages/cloud-identity",
     "@dicebear/avataaars": "^9.3.1",
     "@dicebear/core": "^9.0.0",
     "@iconify/vue": "^5.0.4",
+    "@lannexus/cloud-identity": "file:../packages/cloud-identity",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@oslojs/crypto": "^1.0.1",
     "@oslojs/encoding": "^1.1.0",
@@ -31,6 +31,7 @@
     "lucide-vue-next": "^1.0.0",
     "multer": "^2.5.0",
     "pinia": "^4.1.0",
+    "rcon-client": "5.0.0",
     "simple-icons": "^16.36.0",
     "vue-timeline-chart": "^5.3.2",
     "ws": "^8.22.1",
@@ -50,5 +51,8 @@
     "@types/yazl": "^3.3.1",
     "drizzle-kit": "^0.30.0",
     "typescript": "^5.7.0"
+  },
+  "patchedDependencies": {
+    "rcon-client@5.0.0": "patches/rcon-client@5.0.0.patch"
   }
 }
