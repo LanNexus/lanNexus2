@@ -9,7 +9,16 @@ import { env } from '@/config';
 import { writeZip, type ZipPlan } from '@/shared/utils/zip-export';
 import { acquireTransfer } from '@/shared/utils/transfer-admission';
 import { safeFetch } from './importer/remote-fetch';
-import { ServiceUnavailableError } from '@/shared/errors';
+import { AppError, ServiceUnavailableError } from '@/shared/errors';
+
+export class RepoUploadTooLargeError extends AppError {
+  readonly statusCode = 413;
+  readonly code = 'REPO_UPLOAD_TOO_LARGE';
+
+  constructor() {
+    super('The repository rejected this upload (HTTP 413). Increase the upload size limit on the repository or its reverse proxy.');
+  }
+}
 
 export interface RepoUploadProgress {
   sentBytes: number;
@@ -66,7 +75,7 @@ export async function uploadZip(url: string, plan: ZipPlan, headers: Record<stri
     const prefix = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/zip\r\n\r\n`);
     const suffix = Buffer.from(`\r\n--${boundary}--\r\n`);
     const totalBytes = prefix.length + (await stat(file)).size + suffix.length;
-    return await safeFetch(url, {
+    const response = await safeFetch(url, {
       method: 'POST',
       timeoutMs: env.REPO_UPLOAD_TIMEOUT_MS,
       signal,
@@ -106,6 +115,11 @@ export async function uploadZip(url: string, plan: ZipPlan, headers: Record<stri
         } };
       },
     });
+    if (response.status === 413) {
+      await response.body?.cancel().catch(() => {});
+      throw new RepoUploadTooLargeError();
+    }
+    return response;
   } finally {
     try { if (directory) await rm(directory, { recursive: true, force: true }); }
     finally { release(); }

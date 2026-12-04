@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import { games as gamedigGames } from 'gamedig';
+import { plutoniumT5Port, plutoniumT5Type } from '@/modules/query/plutonium-t5';
 import { queryGameServer } from './gamedig.service';
 import { GameStatusResource } from './query.resource';
 import type { QueryGameServerInput } from './query.validation';
@@ -20,8 +21,9 @@ export async function listGameDigTypes() {
       type,
       name: game.name ?? type,
       port: (game.options?.port as number | undefined) ?? null,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    }));
+  items.push({ type: plutoniumT5Type, name: 'Call of Duty: Black Ops (Plutonium T5 LAN)', port: plutoniumT5Port });
+  items.sort((a, b) => a.name.localeCompare(b.name));
 
   return { items };
 }

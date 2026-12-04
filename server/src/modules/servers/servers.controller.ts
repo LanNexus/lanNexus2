@@ -13,9 +13,11 @@ import { cleanupUnusedUploads } from '@/shared/utils/upload-cleanup';
 import { resolveServerConfigFields, validateServerConfigValues } from '@/modules/servers/servers.config';
 import { cloneServer as cloneServerRecord } from '@/modules/servers/servers.clone';
 import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
-import { hasPendingServerMaintenance } from '@/modules/servers/servers.lifecycle';
+import { cancelServerMaintenance, hasPendingServerMaintenance } from '@/modules/servers/servers.lifecycle';
 import { forgetReadiness } from '@/modules/servers/servers.readiness';
 import { AgentLogResource } from '@/modules/agents/agents.resource';
+import { logger } from '@/shared/utils/logger';
+import { hasAgentConnection } from '@/ws/agent';
 import {
   UPLOAD_SERVER_ARCHIVE_BASE_URL,
   UPLOAD_SERVER_CONFIG_BASE_URL,
@@ -285,7 +287,8 @@ export async function updateServer(req: Request) {
     }
   }
 
-  const { name: inputName, ...rest } = input;
+  const { name: inputName, recoverFromAgentId, ...rest } = input;
+  const recovering = recoverFromAgentId !== undefined;
   const updates: Partial<typeof servers.$inferInsert> = { ...rest };
 
   if (inputName !== undefined) {
@@ -315,16 +318,30 @@ export async function updateServer(req: Request) {
       if (input.agentId !== undefined && current.agentId !== existing.agentId) {
         throw new ConflictError('The assigned agent changed; reload and try again');
       }
+      if (recovering && current.agentId !== recoverFromAgentId) {
+        throw new ConflictError('The assigned agent changed; reload before recovering this server');
+      }
       const reassigned = input.agentId !== undefined && input.agentId !== current.agentId;
       const agent = reassigned && nextAgentId != null
         ? tx.select().from(agents).where(eq(agents.id, nextAgentId)).get()
         : undefined;
       if (reassigned) {
-        const pendingReadiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
-          .where(eq(serverReadiness.serverId, id)).get();
-        if (current.status !== 'stopped' || current.pid !== null || current.installStatus === 'installing' ||
-            hasPendingServerMaintenance(id) || pendingReadiness) {
-          throw new ConflictError('Stop the server and wait for any maintenance to finish before changing its agent');
+        if (recovering) {
+          if (current.agentId !== null) {
+            const oldAgent = tx.select({ status: agents.status }).from(agents)
+              .where(eq(agents.id, current.agentId)).get();
+            if (oldAgent?.status !== 'offline' || hasAgentConnection(current.agentId)) {
+              throw new ConflictError('The assigned agent is connected or online. Stop the server before changing its agent.');
+            }
+          }
+          tx.delete(serverReadiness).where(eq(serverReadiness.serverId, id)).run();
+        } else {
+          const pendingReadiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
+            .where(eq(serverReadiness.serverId, id)).get();
+          if (current.status !== 'stopped' || current.pid !== null || current.installStatus === 'installing' ||
+              hasPendingServerMaintenance(id) || pendingReadiness) {
+            throw new ConflictError('Stop the server and wait for any maintenance to finish before changing its agent');
+          }
         }
         // An installation belongs to its agent. Reassignment never moves or removes those files.
         updates.status = 'stopped';
@@ -344,13 +361,20 @@ export async function updateServer(req: Request) {
     throw err;
   }
 
+  if (recovering) {
+    cancelServerMaintenance(id);
+    logger.warn('Server reassigned after confirmed loss of its agent', {
+      serverId: id, previousAgentId: recoverFromAgentId, agentId: nextAgentId, userId: req.user?.id,
+    });
+  }
+  const { row, reassigned, agent } = result;
+  if (reassigned) forgetReadiness(id);
+
   // Clean up the old archive only after the row no longer references it.
   if (input.archive !== undefined && existing.archive && existing.archive !== input.archive) {
     cleanupUnusedUploads([existing.archive]);
   }
 
-  const { row, reassigned, agent } = result;
-  if (reassigned) forgetReadiness(id);
   const resource = reassigned
     ? { ...ServerResource.make({ ...row, agentName: agent?.name, agentIp: agent?.ip, agentStatus: agent?.status }), agent }
     : ServerResource.make(row);

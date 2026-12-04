@@ -30,11 +30,12 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
   const { LIBRARY_FILES_DIR } = await import('../src/modules/library-files/library-files.upload');
   const { errorHandler } = await import('../src/middleware/error');
   const { db } = await import('../src/db/client');
-  const { agentLogs, agents, games, servers, serverConfigs, libraryFiles, gameLibraryFiles, serverLibraryFiles, users } = await import('../src/db/schema');
+  const { agentLogs, agents, games, servers, serverConfigs, serverReadiness, libraryFiles, gameLibraryFiles, serverLibraryFiles, users } = await import('../src/db/schema');
   const {
     SERVER_CONFIG_UPLOAD_DIR, SERVER_ARCHIVE_UPLOAD_DIR, UPLOAD_SERVER_CONFIG_BASE_URL, UPLOAD_SERVER_ARCHIVE_BASE_URL,
   } = await import('../src/middleware/upload');
   const { createSession } = await import('../src/auth/session');
+  const { hashToken } = await import('../src/auth/crypto');
   const { eq } = await import('drizzle-orm');
   const app = express();
   app.use(express.json());
@@ -215,6 +216,61 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
       agent: { id: newAgent.id, name: newAgent.name, ip: newAgent.ip },
     });
     expect(await assign(null, 200)).toMatchObject({ agentId: null, agent: null, isInstalled: false });
+  });
+
+  it('recovers a stuck server from a permanently lost agent without accepting its late reports', async () => {
+    const source = host(game().id);
+    const token = crypto.randomUUID();
+    const oldAgent = db.insert(agents).values({
+      name: 'Lost host', ip: '127.0.0.1', os: 'linux', status: 'online', token: hashToken(token),
+    }).returning().get()!;
+    const replacement = db.insert(agents).values({
+      name: 'Replacement host', ip: '127.0.0.2', os: 'linux',
+    }).returning().get()!;
+    db.update(servers).set({
+      agentId: oldAgent.id, status: 'stopping', pid: 101, isInstalled: true, currentPlayers: 2,
+      install: 'saved install script',
+    }).where(eq(servers.id, source.id)).run();
+    db.insert(serverReadiness).values({
+      serverId: source.id, attemptId: crypto.randomUUID(), deadlineMs: Date.now() - 1,
+    }).run();
+
+    async function reassign(body: object, status: number, headers = admin) {
+      const response = await fetch(`${origin}/api/v1/servers/${source.id}`, {
+        method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(status);
+      return response.json();
+    }
+
+    const recovery = { agentId: replacement.id, recoverFromAgentId: oldAgent.id };
+    await reassign(recovery, 403, moderator);
+    await reassign(recovery, 409);
+    db.update(agents).set({ status: 'offline' }).where(eq(agents.id, oldAgent.id)).run();
+    await reassign({ agentId: replacement.id }, 409);
+    await reassign({ recoverFromAgentId: oldAgent.id }, 400);
+    await reassign({ ...recovery, recoverFromAgentId: null }, 409);
+    expect(await reassign(recovery, 200)).toMatchObject({
+      agentId: replacement.id, status: 'stopped', installStatus: 'idle', pid: null,
+      currentPlayers: null, isInstalled: false, install: 'saved install script',
+    });
+    expect(db.select().from(serverReadiness).where(eq(serverReadiness.serverId, source.id)).get()).toBeUndefined();
+    const lateReport = await fetch(`${origin}/api/v1/servers/${source.id}/run-status`, {
+      method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'running', pid: 101 }),
+    });
+    expect(lateReport.status).toBe(400);
+    await reassign(recovery, 409);
+    expect(db.select().from(servers).where(eq(servers.id, source.id)).get()).toMatchObject({
+      agentId: replacement.id, status: 'stopped', pid: null,
+    });
+
+    // The old agent might already have been deleted, leaving a stuck unassigned server.
+    db.update(servers).set({ agentId: null, status: 'stopping', pid: 101 }).where(eq(servers.id, source.id)).run();
+    expect(await reassign({ ...recovery, recoverFromAgentId: null }, 200)).toMatchObject({
+      agentId: replacement.id, status: 'stopped', pid: null,
+    });
   });
 
   it('returns a bounded server log history only for admins and the assigned agent', async () => {

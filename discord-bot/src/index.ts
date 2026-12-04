@@ -2,11 +2,13 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  Client, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, SlashCommandBuilder,
+  Client, DiscordAPIError, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
   type ButtonInteraction, type ChatInputCommandInteraction, type StringSelectMenuInteraction,
 } from 'discord.js';
-import { listPublishedGameNames } from './games';
-import { ballotMessage, gameLabel, pollMessage, resultsMessage } from './messages';
+import { resolveGameIcons } from './game-icons';
+import { listPublishedGames, type PublishedGame } from './games';
+import { ballotMessage, gameLabel, resultsMessage } from './messages';
+import { buildGamePolls } from './native-polls';
 import { PollStore } from './polls';
 
 const token = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -30,16 +32,28 @@ const client = new Client({
 
 const command = new SlashCommandBuilder()
   .setName('game-poll')
-  .setDescription('Ask the channel which published LanNexus game to play.')
+  .setDescription('Post Discord polls for published LanNexus games, grouped by game type.')
   .addIntegerOption(option => option
-    .setName('minutes').setDescription('How long to accept votes (default: 60 minutes)')
-    .setMinValue(1).setMaxValue(10_080));
+    .setName('hours').setDescription('How long to accept votes (default: 1 hour)')
+    .setMinValue(1).setMaxValue(768));
 
-async function createPoll(interaction: ChatInputCommandInteraction, serverId: string) {
-  await interaction.deferReply();
-  let games: string[];
+let publishingPolls = false;
+
+async function createGamePolls(interaction: ChatInputCommandInteraction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (!interaction.appPermissions.has(PermissionFlagsBits.SendPolls)) {
+    await interaction.editReply('Give the bot **Send Polls** permission in this channel, then try again.');
+    return;
+  }
+  const channel = interaction.channel ?? await client.channels.fetch(interaction.channelId);
+  if (!channel?.isSendable()) {
+    await interaction.editReply('Game polls cannot be posted in this channel.');
+    return;
+  }
+
+  let games: PublishedGame[];
   try {
-    games = await listPublishedGameNames(apiUrl);
+    games = await listPublishedGames(apiUrl);
   } catch (error) {
     console.error('Failed to load published games:', error);
     await interaction.editReply('Could not load the published games from LanNexus. Try again shortly.');
@@ -49,9 +63,35 @@ async function createPoll(interaction: ChatInputCommandInteraction, serverId: st
     await interaction.editReply('There are no published games in LanNexus yet.');
     return;
   }
-  const minutes = interaction.options.getInteger('minutes') ?? 60;
-  const poll = store.create(serverId, games, Date.now() + minutes * 60_000);
-  await interaction.editReply(pollMessage(poll));
+  let icons: ReadonlyMap<string, string> = new Map();
+  try {
+    icons = await resolveGameIcons(games, apiUrl, client.rest, interaction.applicationId);
+  } catch {
+    console.warn('Could not load Discord application emoji; posting polls as text.');
+  }
+
+  const polls = buildGamePolls(games, interaction.options.getInteger('hours') ?? 1, icons);
+  let posted = 0;
+  for (const poll of polls) {
+    try {
+      try {
+        await channel.send({ poll });
+      } catch (error) {
+        const rejectedEmoji = error instanceof DiscordAPIError && (
+          error.code === 10014 || (error.code === 50035 && /emoji/i.test(JSON.stringify(error.rawError)))
+        );
+        if (!rejectedEmoji || !poll.answers.some(answer => answer.emoji)) throw error;
+        console.warn('Discord rejected an icon on a poll answer; posting that poll as text.');
+        await channel.send({ poll: { ...poll, answers: poll.answers.map(({ text }) => ({ text })) } });
+      }
+      posted++;
+    } catch (error) {
+      console.error('Failed to post a Discord game poll:', error);
+      await interaction.editReply(`Discord did not confirm all the polls. ${posted} of ${polls.length} confirmed; check the channel before retrying.`);
+      return;
+    }
+  }
+  await interaction.editReply(`Posted ${posted} ${posted === 1 ? 'poll' : 'polls'} for ${games.length} published games.`);
 }
 
 async function handlePollComponent(interaction: ButtonInteraction | StringSelectMenuInteraction) {
@@ -88,7 +128,16 @@ client.on(Events.InteractionCreate, async interaction => {
   if (!serverId || serverId !== guildId || !interaction.isRepliable()) return;
   try {
     if (interaction.isChatInputCommand() && interaction.commandName === command.name) {
-      await createPoll(interaction, serverId);
+      if (publishingPolls) {
+        await interaction.reply({ content: 'Game polls are already being published. Try again shortly.', flags: MessageFlags.Ephemeral });
+        return;
+      }
+      publishingPolls = true;
+      try {
+        await createGamePolls(interaction);
+      } finally {
+        publishingPolls = false;
+      }
     } else if ((interaction.isButton() || interaction.isStringSelectMenu())
       && interaction.customId.startsWith('game-poll:')) {
       await handlePollComponent(interaction);

@@ -63,8 +63,14 @@ export const createServerSchema = z.object({
 
 export const updateServerSchema = createServerSchema
   .partial()
+  .extend({ recoverFromAgentId: z.number().int().positive().nullable().optional() })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided',
+  })
+  .refine(({ agentId, recoverFromAgentId }) =>
+    recoverFromAgentId === undefined || (agentId !== undefined && agentId !== recoverFromAgentId), {
+    path: ['agentId'],
+    message: 'Choose a different agent or unassign the server to recover a lost host',
   });
 
 export const updateServerConfigSchema = z.object({ serverConfig: serverConfigSchema }).strict();

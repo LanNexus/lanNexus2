@@ -38,7 +38,7 @@ if ('joinScript' in input) {
     process.exit(1);
   }
 }
-const { command, root, controller, umuDirectory, accountHome } = input;
+const { command, root, controller, umuDirectory, accountHome, umuDisplayEnvironment } = input;
 const send = (value: unknown) => process.send?.(value);
 const children = new Set<ChildProcess>();
 const umuChildren = new Map<ChildProcess, Promise<number | null>>();
@@ -134,7 +134,7 @@ async function launchGameExecutable(executable: string, args: string[], manage: 
   const launcher = await ensureUmuLauncher(umuDirectory, accountHome);
   const env = {
     ...process.env,
-    ...input.umuDisplayEnvironment,
+    ...umuDisplayEnvironment,
     WINEPREFIX: join(root, '.wine'),
     UMU_FOLDERS_PATH: join(umuDirectory, 'runtime'),
     XDG_CACHE_HOME: join(umuDirectory, 'cache'),
@@ -188,7 +188,9 @@ try {
     },
     runCommand: async (text: string, cwd = '', options?: { detached?: boolean; newWindow?: boolean; consoleWindow?: boolean }) => {
       const shell = process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'cmd.exe') : '/bin/sh';
-      await launch(shell, process.platform === 'win32' ? ['/d', '/s', '/c', `"${text}"`] : ['-c', text], await path(cwd), command.operation === 'start' && options?.detached === true, true, options?.consoleWindow);
+      const displayEnvironment = options?.newWindow ? umuDisplayEnvironment : undefined;
+      const env = displayEnvironment ? { ...process.env, ...displayEnvironment } : undefined;
+      await launch(shell, process.platform === 'win32' ? ['/d', '/s', '/c', `"${text}"`] : ['-c', text], await path(cwd), command.operation === 'start' && options?.detached === true, true, options?.consoleWindow, env);
     },
     runInstaller: async (p: string, n: string, args: Array<string | Record<string, string>>) => launchGameExecutable(await path(p, n), args.flatMap(arg => typeof arg === 'string' ? [arg] : Object.entries(arg).flatMap(([key, value]) => value === '' ? [key] : [key, String(value)])), false),
     updateRegistry: unsupported('updateRegistry'), editRegistry: unsupported('editRegistry'), deleteRegistry: unsupported('deleteRegistry'),

@@ -3,6 +3,7 @@ import { GameDig, games as gamedigGames, type GameDigQueryOptions } from 'gamedi
 import { BadGatewayError, BadRequestError } from '@/shared/errors';
 import { env } from '@/config';
 import { isPrivateAddress } from '@/modules/repos/importer/remote-fetch';
+import { plutoniumT5Type, queryPlutoniumT5 } from '@/modules/query/plutonium-t5';
 
 export interface QueryOptions {
   type: string;
@@ -116,15 +117,8 @@ async function assertPublicHost(hostname: string): Promise<void> {
   }
 }
 
-/** Validate that the type is a known GameDig protocol. */
-function validateType(type: string): void {
-  if (type.startsWith('protocol-')) {
-    throw new BadRequestError('Protocol-prefixed types are not allowed');
-  }
-  const games = gamedigGames as Record<string, unknown>;
-  if (!games[type]) {
-    throw new BadRequestError(`Unknown GameDig type: ${type}`);
-  }
+export function isSupportedQueryType(type: string): boolean {
+  return !type.startsWith('protocol-') && (type === plutoniumT5Type || Object.hasOwn(gamedigGames, type));
 }
 
 /**
@@ -137,7 +131,8 @@ export async function queryGameServer(
 ): Promise<NormalizedStatus> {
   ensureSweep();
 
-  validateType(options.type);
+  if (options.type.startsWith('protocol-')) throw new BadRequestError('Protocol-prefixed types are not allowed');
+  if (!isSupportedQueryType(options.type)) throw new BadRequestError(`Unknown GameDig type: ${options.type}`);
 
   if (env.GAMEDIG_SSRF_DENY_PRIVATE) {
     await assertPublicHost(options.host);
@@ -163,9 +158,9 @@ export async function queryGameServer(
   if (options.maxRetries !== undefined && options.maxRetries >= 0) queryOptions.maxRetries = options.maxRetries;
 
   try {
-    const raw = await GameDig.query(queryOptions);
-
-    const status = normalize(raw, options.type, options.host);
+    const status = options.type === plutoniumT5Type
+      ? await queryPlutoniumT5(options)
+      : normalize(await GameDig.query(queryOptions), options.type, options.host);
 
     // Enforce cache size limit — evict oldest entries if exceeded.
     if (cache.size >= CACHE_MAX_ENTRIES) {
@@ -180,6 +175,7 @@ export async function queryGameServer(
 
     return status;
   } catch (err) {
+    if (err instanceof BadRequestError) throw err;
     const message = err instanceof Error ? err.message : 'Unknown error';
     throw new BadGatewayError(`Game server query failed: ${message}`);
   }

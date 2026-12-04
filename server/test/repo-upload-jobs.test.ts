@@ -311,4 +311,26 @@ if (process.env.REPO_UPLOAD_JOBS_TEST_CHILD !== '1') {
     await until(() => events.some(event => event.type === 'repo:server-upload:updated' &&
       event.payload.job.id === job.id && event.payload.job.status === 'succeeded'), 'server upload completed');
   });
+
+  it('reports a repository size rejection as a confirmed failed server upload', async () => {
+    const server = db.insert(servers).values({ name: 'Large server', gameId: newGame().id }).returning().get()!;
+    const before = incoming.length;
+    const response = await fetch(`${origin}/api/v1/repos/${repo.id}/servers/upload-jobs`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverId: String(server.id) }),
+    });
+    expect(response.status).toBe(202);
+    const { job } = await response.json();
+    await until(() => incoming.length === before + 1, 'server upload size rejection');
+    incoming[before]!.respond(new Response('Proxy-specific response', { status: 413 }));
+    expect(await terminal(job.id)).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'REPO_UPLOAD_TOO_LARGE',
+        message: expect.stringContaining('HTTP 413'),
+        outcomeUnknown: false,
+      },
+    });
+  });
 }

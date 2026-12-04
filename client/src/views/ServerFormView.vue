@@ -48,6 +48,18 @@ const emptyForm = () => ({
   autoStart: false,
 });
 const form = ref(emptyForm());
+const savedServer = ref<ServerDetail | null>(null);
+const confirmLostAgent = ref(false);
+const recoverySource = computed(() => {
+  const server = savedServer.value;
+  if (!isEdit.value || !server || form.value.agentId === String(server.agentId ?? '')) return undefined;
+  if (server.agent?.status === 'offline' || (server.agentId === null &&
+    (server.status !== 'stopped' || server.pid !== null || server.installStatus === 'installing'))) {
+    return server.agentId;
+  }
+  return undefined;
+});
+watch(() => form.value.agentId, () => { confirmLostAgent.value = false; });
 let savedDescription = '';
 const routeGeneration = ref(0);
 let ownedDetailReadToken: number | null = null;
@@ -188,6 +200,8 @@ function resetLocalState() {
   attachedLibraryFiles.value = [];
   suppressGamePrefill.value = true;
   form.value = emptyForm();
+  savedServer.value = null;
+  confirmLostAgent.value = false;
   savedDescription = '';
   scripts.value = emptyScripts();
   blockly.value = emptyBlockly();
@@ -256,6 +270,8 @@ function applyServer(server: ServerDetail) {
   // Applying a server must not trigger the game-change prefill.
   suppressGamePrefill.value = true;
   savedDescription = server.description ?? '';
+  savedServer.value = server;
+  confirmLostAgent.value = false;
 
   form.value = {
     name: server.name,
@@ -512,7 +528,10 @@ async function save() {
         formError.value = 'Invalid server id.';
         return;
       }
-      await store.updateServer(id, payload);
+      await store.updateServer(id, {
+        ...payload,
+        recoverFromAgentId: confirmLostAgent.value ? recoverySource.value : undefined,
+      });
       if (generation !== routeGeneration.value) return;
       router.push(`/servers/${id}`);
       return;
@@ -659,6 +678,16 @@ onUnmounted(() => {
               variant="select"
               :options="agentOptions"
             />
+          </div>
+          <div v-if="recoverySource !== undefined" class="rounded-lg border border-warning/40 p-3">
+            <label class="flex items-start gap-3">
+              <input v-model="confirmLostAgent" type="checkbox" class="checkbox checkbox-warning checkbox-sm" />
+              <span>I confirm the previous host is permanently out of service and cannot run this server again.</span>
+            </label>
+            <p class="mt-2 text-sm text-base-content/70">
+              Saving with this option clears the old runtime state. Install the server on the replacement agent
+              and restore any world files from a backup.
+            </p>
           </div>
         </div>
       </div>

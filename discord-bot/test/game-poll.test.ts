@@ -1,12 +1,14 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { listPublishedGameNames } from '../src/games';
+import { listPublishedGames } from '../src/games';
 import { ballotMessage, resultsMessage } from '../src/messages';
+import { buildGamePolls } from '../src/native-polls';
 import { PollStore } from '../src/polls';
 
 test('loads the whole published catalog and lets people vote beyond the first Discord menu', async () => {
   const games = Array.from({ length: 126 }, (_, index) => ({
     id: String(index), name: `Game ${String(index + 1).padStart(3, '0')}`, status: 'Published',
+    type: 'Custom', storedType: 'FPS',
   }));
   const server = Bun.serve({
     port: 0,
@@ -25,11 +27,11 @@ test('loads the whole published catalog and lets people vote beyond the first Di
   });
   using db = new Database(':memory:');
   try {
-    const names = await listPublishedGameNames(new URL('/api/v1/', server.url));
-    expect(names).toEqual(games.map(game => game.name));
+    const publishedGames = await listPublishedGames(new URL('/api/v1/', server.url));
+    expect(publishedGames).toEqual(games.map(({ name }) => ({ name, type: 'FPS', icon: null })));
 
     const store = new PollStore(db);
-    const poll = store.create('guild', names, Date.now() + 60_000);
+    const poll = store.create('guild', publishedGames.map(game => game.name), Date.now() + 60_000);
     const firstPage = ballotMessage(poll, 0).components[0]?.toJSON().components[0];
     expect(firstPage).toHaveProperty('options', expect.arrayContaining([{ label: '25. Game 025', value: '24' }]));
     const lastPage = ballotMessage(poll, 5).components[0]?.toJSON().components[0];
@@ -40,6 +42,29 @@ test('loads the whole published catalog and lets people vote beyond the first Di
   } finally {
     await server.stop(true);
   }
+});
+
+test('builds native multi-select polls by saved type without dropping games over the Discord limit', () => {
+  const games = Array.from({ length: 11 }, (_, index) => ({
+    name: `Game ${index + 1}`, type: index % 2 === 0 ? 'FPS' : 'fps',
+  }));
+  const icon = '/uploads/games/tactics.png';
+  const polls = buildGamePolls(
+    [...games, { name: 'Tactics', type: 'Strategy', icon }],
+    2,
+    new Map([[icon, 'game_tactics:123456789']]),
+  );
+
+  expect(polls.map(poll => poll.question.text)).toEqual([
+    'What should we play? — FPS (1/2)',
+    'What should we play? — FPS (2/2)',
+    'What should we play? — Strategy',
+  ]);
+  expect(polls.slice(0, 2).flatMap(poll => poll.answers.map(answer => answer.text)))
+    .toEqual(games.map(game => game.name));
+  expect(polls.every(poll => poll.answers.length <= 10 && poll.duration === 2 && poll.allowMultiselect)).toBe(true);
+  expect(polls[2]?.answers.map(answer => answer.text)).toEqual(['Tactics', 'Skip this category']);
+  expect(polls[2]?.answers.map(answer => answer.emoji)).toEqual(['game_tactics:123456789', undefined]);
 });
 
 test('changes a vote in place and preserves the tally after the deadline', () => {

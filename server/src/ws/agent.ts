@@ -314,6 +314,10 @@ async function handleMessage(socket: AgentSocket, data: WebSocket.RawData): Prom
   }
 }
 
+export function hasAgentConnection(agentId: number): boolean {
+  return (socketsByAgent.get(agentId)?.size ?? 0) > 0;
+}
+
 /** Close every open socket for an agent (used when its row is deleted). */
 export function closeAgentSockets(agentId: number): void {
   // Liveness entries exist even without a socket (HTTP reports stamp them),

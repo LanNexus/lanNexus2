@@ -186,7 +186,7 @@ export interface CreateServerPayload {
   queryBlockly?: Record<string, unknown>;
 }
 
-export type UpdateServerPayload = Partial<CreateServerPayload>;
+export type UpdateServerPayload = Partial<CreateServerPayload> & { recoverFromAgentId?: number | null };
 
 export interface ServerStatusInfo {
   online: boolean;

@@ -10,16 +10,6 @@ function button(poll: Poll, action: View, page: number, label: string, disabled 
     .setStyle(ButtonStyle.Secondary).setLabel(label).setDisabled(disabled);
 }
 
-export function pollMessage(poll: Poll) {
-  const timestamp = Math.ceil(poll.closesAt / 1000);
-  return {
-    content: `**What should we play?**\n${poll.games.length} games. Choose one; you can change your vote until <t:${timestamp}:F>.`,
-    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
-      button(poll, 'vote', 0, 'Vote'), button(poll, 'results', 0, 'Results'),
-    )],
-  };
-}
-
 function pageButtons(poll: Poll, view: View, page: number, pageCount: number) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     button(poll, view, Math.max(0, page - 1), 'Previous', page === 0),

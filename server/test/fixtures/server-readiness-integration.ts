@@ -263,7 +263,15 @@ try {
       assert.equal(response.status, 202, await response.text());
       await report('stopped');
     } else if (scenario === 'reassigned') {
-      const response = await request(`servers/${id}`, 'PATCH', { agentId: null });
+      const body = { agentId: null, recoverFromAgentId: host.id };
+      await db.update(agents).set({ status: 'offline' }).where(eq(agents.id, host.id));
+      const connected = await request(`servers/${id}`, 'PATCH', body);
+      assert.equal(connected.status, 409, 'a stale offline flag cannot override a connected agent');
+      await db.update(agents).set({ status: 'online' }).where(eq(agents.id, host.id));
+      agent.close();
+      await eventually(async () => db.select().from(agents).where(eq(agents.id, host.id)).get()?.status === 'offline',
+        'lost agent marked offline after disconnect');
+      const response = await request(`servers/${id}`, 'PATCH', body);
       assert.equal(response.status, 200, await response.text());
     }
     resolve();
@@ -294,8 +302,8 @@ try {
       // Drain completion continuations, then use an ordered socket barrier.
       await Bun.sleep(50);
       await notReady();
-      if (scenario === 'stopped') assert.equal((await row()).status, 'stopped');
-      else assert.equal((await row()).agentId, null);
+      assert.equal((await row()).status, 'stopped');
+      if (scenario === 'reassigned') assert.equal((await row()).agentId, null);
     }
   } else if (scenario === 'timeout') {
     await start();

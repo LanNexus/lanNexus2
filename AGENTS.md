@@ -687,6 +687,18 @@ Agent-facing reporting (bearer-token authentication; assigned agent only):
 
 Game clients call `POST /api/v1/games/:id/get-or-start` (authenticated, registered in `games.routes.ts`).
 
+### Recovering a permanently lost agent
+
+On Server Edit, an admin can select a different agent and confirm the previous
+host is permanently out of service. The admin-only `PATCH /servers/:id` accepts
+`recoverFromAgentId` with the expected old agent ID (or `null` for an already
+unassigned server) and an explicit, different `agentId`. The controller rejects
+a changed assignment or an online/connected old agent. An accepted recovery
+clears the saved runtime and installation state and cancels pending readiness
+and maintenance. The old agent can no longer report for that server. The saved
+server settings and uploaded files stay with the record; the replacement
+requires a new installation and separate restoration of any old host-only files.
+
 ### Script resolution
 
 `servers.service.ts` resolves fields at trigger time:

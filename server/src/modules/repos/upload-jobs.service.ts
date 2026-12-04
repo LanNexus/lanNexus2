@@ -9,7 +9,7 @@ import { reserveRepoUpload } from '@/modules/repos/upload-reservations';
 import { logger } from '@/shared/utils/logger';
 import { loadServerForExport } from '@/modules/servers/servers.export';
 import { uploadLocalServerToRepo } from '@/modules/repos/servers.proxy';
-import type { RepoUploadPreparation, RepoUploadProgress, UploadProgressOptions } from '@/modules/repos/multipart-upload';
+import { RepoUploadTooLargeError, type RepoUploadPreparation, type RepoUploadProgress, type UploadProgressOptions } from '@/modules/repos/multipart-upload';
 
 type UploadTarget =
   | { kind: 'game'; game: Game }
@@ -92,21 +92,25 @@ async function run(jobId: string, repo: Repo, target: UploadTarget, signal: Abor
     }
     signal.throwIfAborted();
   } catch (error) {
-    const outcomeUnknown = jobs.get(jobId)?.phase !== 'preparing';
-    failure = {
-      code: signal.aborted ? 'UPLOAD_TIMEOUT' : 'UPLOAD_FAILED',
-      message: outcomeUnknown
-        ? `Upload could not be confirmed. Check the repository before trying again; the ${target.kind} may already have been uploaded.`
-        : signal.aborted
-          ? 'Upload preparation timed out. Try again later.'
-          : `Upload preparation failed. Check the ${target.kind} files, repository settings, and available disk space before trying again.`,
-      outcomeUnknown,
-    };
+    if (error instanceof RepoUploadTooLargeError) {
+      failure = { code: error.code, message: error.message, outcomeUnknown: false };
+    } else {
+      const outcomeUnknown = jobs.get(jobId)?.phase !== 'preparing';
+      failure = {
+        code: signal.aborted ? 'UPLOAD_TIMEOUT' : 'UPLOAD_FAILED',
+        message: outcomeUnknown
+          ? `Upload could not be confirmed. Check the repository before trying again; the ${target.kind} may already have been uploaded.`
+          : signal.aborted
+            ? 'Upload preparation timed out. Try again later.'
+            : `Upload preparation failed. Check the ${target.kind} files, repository settings, and available disk space before trying again.`,
+        outcomeUnknown,
+      };
+    }
     try {
       // Never log exception messages, stacks, URLs, credentials, or remote bodies.
       logger.warn('Repository upload failed', {
         jobId, repoId: repo.id, kind: target.kind, phase: jobs.get(jobId)?.phase,
-        code: failure.code, outcomeUnknown,
+        code: failure.code, outcomeUnknown: failure.outcomeUnknown,
         category: error instanceof AppError ? 'operational' : 'unexpected',
       });
     } catch {

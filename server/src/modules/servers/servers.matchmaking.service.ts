@@ -1,12 +1,11 @@
 import type { Request } from 'express';
 import { isIP } from 'node:net';
 import { and, asc, eq, sql } from 'drizzle-orm';
-import { games as gamedigGames } from 'gamedig';
 import { db } from '@/db/client';
 import { agents, games, servers } from '@/db/schema';
 import { env } from '@/config';
 import { assertGameVisible } from '@/modules/games/games.access';
-import { queryGameServer, type NormalizedStatus } from '@/modules/query/gamedig.service';
+import { isSupportedQueryType, queryGameServer, type NormalizedStatus } from '@/modules/query/gamedig.service';
 import { isPrivateAddress } from '@/modules/repos/importer/remote-fetch';
 import { resolveGamedigType, resolveQueryPort } from '@/modules/servers/servers.service';
 import { BadGatewayError, BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '@/shared/errors';
@@ -59,7 +58,7 @@ function endpoint(selection: Selection) {
   const queryPort = resolveQueryPort(server, game);
   const ip = agent?.ip;
   if (!ip || !isIP(ip) || !validPort(server.serverPort) || !validPort(queryPort)
-    || !type || type.startsWith('protocol-') || !Object.hasOwn(gamedigGames, type)) {
+    || !type || !isSupportedQueryType(type)) {
     throw new BadRequestError('Server connection is not configured for verified joining');
   }
   if (env.GAMEDIG_SSRF_DENY_PRIVATE && isPrivateAddress(ip)) {
