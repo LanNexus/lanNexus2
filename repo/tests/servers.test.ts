@@ -152,6 +152,7 @@ describe('POST /servers', () => {
     const fileReferences = {
       version: 1,
       libraryFiles: [{ sourceId: 7, entry: 'library-files/12345678-1234-4234-8234-123456789abc.zip' }],
+      serverConfigLibraryFiles: [{ key: 'tools', sourceId: 7, sourceUrl: 'http://source.example/api/v1/library-files/7/download', entry: 'library-files/12345678-1234-4234-8234-123456789abc.zip' }],
       configs: [{ name: 'Server Config', sourceUrl: '/uploads/servers/configs/config-1.cfg', entry: 'configs/server.cfg' }],
     };
 

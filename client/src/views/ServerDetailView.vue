@@ -622,7 +622,12 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <ServerConfiguration :key="server.id" :server="server" />
+      <ServerConfiguration
+        :key="server.id"
+        :server="server"
+        :attached-library-files="attachedLibraryFiles"
+        :can-use-restricted-library-files="isAdmin"
+      />
 
       <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" :server="server" :is-admin="isAdmin" />
 

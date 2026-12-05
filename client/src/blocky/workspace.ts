@@ -409,21 +409,16 @@ const ensureDefaultChain = (workspace: Blockly.Workspace) => {
     start.moveBy(40, 40);
 };
 
-const centerWorkspace = (workspace: Blockly.WorkspaceSvg) => {
-    if (typeof workspace.scrollCenter === 'function') {
-        workspace.scrollCenter();
-        return;
-    }
-
+export const centerWorkspace = (workspace: Blockly.WorkspaceSvg) => {
     const metrics = workspace.getMetrics();
-
-    if (!metrics) {
+    if (!metrics || workspace.getTopBlocks(false).length === 0) {
         return;
     }
 
-    const x = (metrics.viewWidth - metrics.contentWidth) / 2;
-    const y = (metrics.viewHeight - metrics.contentHeight) / 2;
-
+    const bounds = workspace.getBlocksBoundingBox();
+    const scale = workspace.getScale();
+    const x = (metrics.viewWidth - (bounds.right - bounds.left) * scale) / 2 - bounds.left * scale;
+    const y = 24 - bounds.top * scale;
     workspace.scroll(x, y);
 };
 
@@ -453,7 +448,7 @@ const scheduleAutoCenter = (workspace: Blockly.WorkspaceSvg) => {
     scheduleCenter(workspace);
 };
 
-const scheduleCenter = (workspace: Blockly.WorkspaceSvg) => {
+export const scheduleCenter = (workspace: Blockly.WorkspaceSvg) => {
     requestAnimationFrame(() => {
         if (!trackedWorkspaces.has(workspace)) return;
         resizeWorkspaceInternal(workspace);

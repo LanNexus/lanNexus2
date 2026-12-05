@@ -2,15 +2,17 @@ import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { env } from '@/config';
 import { db } from '../../db/client';
-import { agentLogs, agents, games, serverConfigs, serverReadiness, servers, type Agent } from '../../db/schema';
+import { agentLogs, agents, games, libraryFiles, serverConfigs, serverLibraryFiles, serverReadiness, servers, type Agent } from '../../db/schema';
 import { isUniqueConstraintError } from '../../db/errors';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors';
+import { ROLES } from '@/shared/permissions';
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { like } from '../../shared/utils/like';
 import { broadcast } from '../../ws';
 import { cleanupUnusedUploads } from '@/shared/utils/upload-cleanup';
-import { resolveServerConfigFields, validateServerConfigValues } from '@/modules/servers/servers.config';
+import { canonicalizeLibraryFileConfigValues, resolveServerConfigFields, validateServerConfigValues } from '@/modules/servers/servers.config';
 import { cloneServer as cloneServerRecord } from '@/modules/servers/servers.clone';
 import { withTransferCancellation } from '@/shared/utils/transfer-cancellation';
 import { hasPendingServerMaintenance } from '@/modules/servers/servers.lifecycle';
@@ -151,7 +153,11 @@ export async function getServer(req: Request, res: Response) {
 
 export async function createServer(req: Request) {
   const input = req.body as CreateServerInput;
-  validateServerConfigValues(input.serverConfig, resolveServerConfigFields(input.serverConfigFields, input.serverConfig));
+  const fields = resolveServerConfigFields(input.serverConfigFields, input.serverConfig);
+  const serverConfig = canonicalizeLibraryFileConfigValues(
+    input.serverConfig, fields, undefined, new Set(), env.API_PREFIX, env.APP_URL,
+  );
+  validateServerConfigValues(serverConfig, fields);
 
   const [game] = await db.select().from(games).where(eq(games.id, input.gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
@@ -189,7 +195,7 @@ export async function createServer(req: Request) {
         queryPort: input.queryPort ?? null,
         serverPort: input.serverPort ?? null,
         maxPlayers: input.maxPlayers ?? null,
-        serverConfig: input.serverConfig ?? null,
+        serverConfig: serverConfig ?? null,
         serverConfigFields: input.serverConfigFields ?? null,
         status: input.status ?? 'stopped',
         installStatus: input.installStatus ?? 'idle',
@@ -258,14 +264,6 @@ export async function updateServer(req: Request) {
   if (!existing) throw new NotFoundError('Server not found');
 
   const nextGameId = input.gameId ?? existing.gameId;
-  if (input.serverConfig !== undefined) {
-    const fields = input.serverConfigFields !== undefined ? input.serverConfigFields : existing.serverConfigFields;
-    validateServerConfigValues(
-      input.serverConfig,
-      resolveServerConfigFields(fields, existing.serverConfig),
-      existing.serverConfig,
-    );
-  }
   const nextAgentId = input.agentId !== undefined ? input.agentId : existing.agentId;
 
   const [game] = await db.select().from(games).where(eq(games.id, nextGameId)).limit(1);
@@ -314,6 +312,24 @@ export async function updateServer(req: Request) {
       if (!current) throw new NotFoundError('Server not found');
       if (input.agentId !== undefined && current.agentId !== existing.agentId) {
         throw new ConflictError('The assigned agent changed; reload and try again');
+      }
+      if (input.serverConfig !== undefined) {
+        const fields = resolveServerConfigFields(
+          input.serverConfigFields !== undefined ? input.serverConfigFields : current.serverConfigFields,
+          current.serverConfig,
+        );
+        const linkedFiles = tx.select({ id: libraryFiles.id }).from(serverLibraryFiles)
+          .innerJoin(libraryFiles, eq(libraryFiles.id, serverLibraryFiles.libraryFileId))
+          .where(req.user?.role === ROLES.ADMIN
+            ? eq(serverLibraryFiles.serverId, id)
+            : and(eq(serverLibraryFiles.serverId, id), eq(libraryFiles.notForDistribution, false)))
+          .all();
+        const serverConfig = canonicalizeLibraryFileConfigValues(
+          input.serverConfig, fields, current.serverConfig,
+          new Set(linkedFiles.map(file => file.id)), env.API_PREFIX, env.APP_URL,
+        );
+        validateServerConfigValues(serverConfig, fields, current.serverConfig);
+        updates.serverConfig = serverConfig;
       }
       const reassigned = input.agentId !== undefined && input.agentId !== current.agentId;
       const agent = reassigned && nextAgentId != null
@@ -368,8 +384,18 @@ export async function updateServerConfig(req: Request) {
     const updates = fields.filter(({ key }) => Object.hasOwn(serverConfig, key))
       .map(({ key }) => [key, serverConfig[key]] as const);
     const config = { ...existing.serverConfig, ...Object.fromEntries(updates) };
-    validateServerConfigValues(config, fields, existing.serverConfig);
-    return tx.update(servers).set({ serverConfig: config }).where(eq(servers.id, id)).returning().get()!;
+    const linkedFiles = tx.select({ id: libraryFiles.id }).from(serverLibraryFiles)
+      .innerJoin(libraryFiles, eq(libraryFiles.id, serverLibraryFiles.libraryFileId))
+      .where(req.user?.role === ROLES.ADMIN
+        ? eq(serverLibraryFiles.serverId, id)
+        : and(eq(serverLibraryFiles.serverId, id), eq(libraryFiles.notForDistribution, false)))
+      .all();
+    const canonicalConfig = canonicalizeLibraryFileConfigValues(
+      config, fields, existing.serverConfig,
+      new Set(linkedFiles.map(file => file.id)), env.API_PREFIX, env.APP_URL,
+    )!;
+    validateServerConfigValues(canonicalConfig, fields, existing.serverConfig);
+    return tx.update(servers).set({ serverConfig: canonicalConfig }).where(eq(servers.id, id)).returning().get()!;
   });
 
   broadcast({ type: 'server:updated', payload: ServerResource.make(row) as never });

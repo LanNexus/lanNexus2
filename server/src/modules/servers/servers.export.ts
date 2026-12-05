@@ -7,7 +7,7 @@ import { env } from '@/config';
 import { acquireTransferLease, assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
 import { z } from 'zod';
 import { prepareLibraryFiles, emptyLibraryFilesBundle, libraryFilesBundleSchema, extractLibraryFile, validateExtractedLibraryFiles, assertLibraryFilesMatch, insertLibraryFiles, type PreparedLibraryFiles, type ExtractedLibraryFile, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
-import { serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
+import { libraryFileDownloadUrl, parseLibraryFileIdFromUrl, resolveServerConfigFields, serverConfigFieldsSchema, serverConfigSchema } from '@/modules/servers/servers.config';
 import { serverDescriptionSchema, steamAppIdSchema } from '@/modules/servers/servers.validation';
 import { fileReferencesSchema, remapBlocklyReferences } from '@/modules/servers/servers.file-references';
 import { recordImportedScriptReview, scriptReferences, scriptReviewOperations } from '@/modules/servers/servers.script-review';
@@ -45,6 +45,15 @@ export function exportServer(
   libraryFiles: PreparedLibraryFiles = emptyLibraryFilesBundle(),
 ): ServerExport {
   const entries: ZipPlan['entries'] = [];
+  const serverConfigLibraryFiles = resolveServerConfigFields(server.serverConfigFields, server.serverConfig)
+    .flatMap((field) => {
+      if (field.type !== 'library-file' || !server.serverConfig || !Object.hasOwn(server.serverConfig, field.key)) return [];
+      const sourceUrl = server.serverConfig[field.key];
+      const sourceId = typeof sourceUrl === 'string' ? parseLibraryFileIdFromUrl(sourceUrl, env.API_PREFIX) : undefined;
+      const reference = libraryFiles.sourceEntries.find(item => item.sourceId === sourceId);
+      if (sourceId === undefined || !reference) throw new BadRequestError(`Server configuration file "${field.key}" is not included in the export`);
+      return [{ key: field.key, sourceId, sourceUrl: sourceUrl as string, entry: reference.entry }];
+    });
 
   const archiveFilename = server.archive
     ? `archive/server-archive${path.extname(server.archive)}`
@@ -57,6 +66,7 @@ export function exportServer(
     fileReferences: {
       version: 1,
       libraryFiles: libraryFiles.sourceEntries,
+      serverConfigLibraryFiles,
       configs: configs.flatMap((config) => {
         const filePath = serverConfigUrlToPath(config.url);
         return filePath && fs.existsSync(filePath)
@@ -223,6 +233,25 @@ export async function importServerFromPath(
         if (matchingEntries.length !== 1 || matchingConfigs.length !== 1) throw new BadRequestError('Config file references do not match the manifest');
       }
     }
+    const configLibraryReferences = data.fileReferences?.serverConfigLibraryFiles ?? [];
+    const sourceConfig = data.serverConfig ?? {};
+    const sourceFields = resolveServerConfigFields(data.serverConfigFields ?? null, data.serverConfig ?? null);
+    for (const field of sourceFields) {
+      if (field.type !== 'library-file' || !Object.hasOwn(sourceConfig, field.key)) continue;
+      const matches = configLibraryReferences.filter(reference => reference.key === field.key);
+      if (matches.length !== 1 || sourceConfig[field.key] !== matches[0]!.sourceUrl) {
+        throw new BadRequestError('Server configuration library file references do not match the manifest');
+      }
+    }
+    for (const reference of configLibraryReferences) {
+      const libraryReference = data.fileReferences?.libraryFiles.find(item => item.sourceId === reference.sourceId && item.entry === reference.entry);
+      const field = sourceFields.find(item => item.key === reference.key && item.type === 'library-file');
+      if (!libraryReference || !field || !Object.hasOwn(sourceConfig, reference.key) ||
+          sourceConfig[reference.key] !== reference.sourceUrl ||
+          parseLibraryFileIdFromUrl(reference.sourceUrl, env.API_PREFIX) !== reference.sourceId) {
+        throw new BadRequestError('Server configuration library file references do not match the manifest');
+      }
+    }
 
     // Resolve the game by id, then by name.
     let game: Game | undefined;
@@ -348,7 +377,13 @@ export async function importServerFromPath(
       const sourceContext = { serverConfigs: sourceConfigs, serverConfigFields: data.serverConfigFields ?? [], serverLibraryFiles: sourceFiles };
       const destinationContext = { serverConfigs: destinationConfigs, serverConfigFields: data.serverConfigFields ?? [], serverLibraryFiles: destinationFiles };
       const idMap = new Map(data.fileReferences.libraryFiles.map(reference => [String(reference.sourceId), String(libraryIds.get(reference.entry)!)]));
-      const changes: Partial<Server> = {};
+      const serverConfig = created!.serverConfig ? { ...created!.serverConfig } : null;
+      for (const reference of configLibraryReferences) {
+        const destinationId = libraryIds.get(reference.entry);
+        if (destinationId === undefined) throw new BadRequestError('Server configuration library file is missing from the import');
+        serverConfig![reference.key] = libraryFileDownloadUrl(destinationId, env.API_PREFIX, env.APP_URL);
+      }
+      const changes: Partial<Server> = { serverConfig };
       const needsReview = new Map<string, boolean>();
       for (const operation of scriptReviewOperations) {
         const workspaceKey = `${operation}Blockly` as const;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as Blockly from 'blockly';
 import { registerBlocks, registerGenerators, setServerConfigs } from '../src/blocky/blocks';
-import { generateCode, generateHeadlessCode, loadFromJSON } from '../src/blocky/workspace';
+import { centerWorkspace, generateCode, generateHeadlessCode, loadFromJSON } from '../src/blocky/workspace';
 import { setWorkspaceServerContext } from '../src/blocky/server-context';
 import { createToolboxConfig, toolboxConfig } from '../src/blocky/toolboxes';
 
@@ -24,6 +24,19 @@ afterEach(() => {
 function text(value: string) {
   return { block: { type: 'text_literal', fields: { VALUE: value } } };
 }
+
+test('workspace centers block bounds horizontally and aligns the top at different zoom levels', () => {
+  const offsets: number[][] = [];
+  const preview = {
+    getMetrics: () => ({ viewWidth: 800 }),
+    getTopBlocks: () => [{}],
+    getBlocksBoundingBox: () => ({ left: -100, right: 300, top: 50 }),
+    getScale: () => 1.5,
+    scroll: (x: number, y: number) => offsets.push([x, y]),
+  } as unknown as Blockly.WorkspaceSvg;
+  centerWorkspace(preview);
+  expect(offsets).toEqual([[250, -51]]);
+});
 
 test('dynamic hex file passes the computed byte count and data to the runtime', async () => {
   const state = { blocks: { languageVersion: 0, blocks: [{ type: 'start_block', next: { block: {

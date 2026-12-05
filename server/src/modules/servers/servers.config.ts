@@ -14,7 +14,7 @@ const dropdownOptionSchema = z.object({
 }).strict();
 
 export const serverConfigFieldSchema = z.discriminatedUnion('type', [
-  z.object({ key: keySchema, type: z.enum(['text', 'number', 'boolean', 'json']) }).strict(),
+  z.object({ key: keySchema, type: z.enum(['text', 'number', 'boolean', 'json', 'library-file']) }).strict(),
   z.object({
     key: keySchema,
     type: z.literal('dropdown'),
@@ -82,6 +82,49 @@ export function resolveServerConfigFields(
   return fields ?? inferServerConfigFields(config);
 }
 
+export function parseLibraryFileIdFromUrl(value: string, apiPrefix: string): number | undefined {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return;
+    const prefix = `${apiPrefix.replace(/\/+$/, '')}/library-files/`;
+    if (!url.pathname.startsWith(prefix)) return;
+    const match = /^(\d+)\/download$/.exec(url.pathname.slice(prefix.length));
+    const id = match ? Number(match[1]) : NaN;
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  } catch {
+    return;
+  }
+}
+
+export function libraryFileDownloadUrl(fileId: number, apiPrefix: string, appUrl: string): string {
+  return new URL(`${apiPrefix.replace(/\/+$/, '')}/library-files/${fileId}/download`, appUrl).toString();
+}
+
+export function canonicalizeLibraryFileConfigValues(
+  config: Record<string, unknown> | null | undefined,
+  fields: ServerConfigField[],
+  previous: Record<string, unknown> | null | undefined,
+  attachedFileIds: Set<number>,
+  apiPrefix: string,
+  appUrl: string,
+): Record<string, unknown> | null | undefined {
+  if (config == null) return config;
+  const result = Object.fromEntries(Object.entries(config));
+  for (const field of fields) {
+    if (field.type !== 'library-file' || !Object.hasOwn(result, field.key)) continue;
+    const value = result[field.key];
+    if (previous != null && Object.hasOwn(previous, field.key) && value === previous[field.key]) continue;
+    const fileId = typeof value === 'string' ? parseLibraryFileIdFromUrl(value, apiPrefix) : undefined;
+    if (fileId === undefined || !attachedFileIds.has(fileId)) {
+      throw new ValidationError('Invalid server config', {
+        serverConfig: ['Choose a library file attached to this server.'],
+      });
+    }
+    result[field.key] = libraryFileDownloadUrl(fileId, apiPrefix, appUrl);
+  }
+  return result;
+}
+
 function structurallyEqual(left: unknown, right: unknown, depth = 0): boolean {
   if (left === right) return true;
   if (depth > SERVER_CONFIG_MAX_DEPTH) return false;
@@ -110,7 +153,9 @@ export function validateServerConfigValues(
     const valid = field.type === 'dropdown' ? field.options.some((option) => option.value === value)
       : field.type === 'text' ? typeof value === 'string'
       : field.type === 'number' ? typeof value === 'number' && Number.isFinite(value)
-        : field.type === 'boolean' ? typeof value === 'boolean' : isServerConfigJson(value);
+        : field.type === 'boolean' ? typeof value === 'boolean'
+          : field.type === 'library-file' ? typeof value === 'string' && value.length > 0 && value.length <= 8192
+            : isServerConfigJson(value);
     if (!valid) {
       throw new ValidationError('Invalid server config', {
         serverConfig: [field.type === 'dropdown'

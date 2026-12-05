@@ -3,6 +3,7 @@ import { compileScript, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, effectScope, nextTick, reactive, ref, watch } from 'vue';
 import { configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields } from '../src/utils/server-config';
 import type { ServerConfigField } from '../src/api/servers';
+import type { LibraryFileAttachment } from '../src/api/library-files';
 
 // Exercise the actual Detail editor, including Vue's synchronous prop watcher.
 const source = await Bun.file(new URL('../src/components/ServerConfiguration.vue', import.meta.url)).text();
@@ -11,12 +12,16 @@ const compiled = compileScript(descriptor, { id: 'server-detail-config', genDefa
 const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content)
   .replace(/^import .*? from .*?;?\s*$/gm, '');
 
-function editor(config: Record<string, unknown> | null, fields: ServerConfigField[] | null, responseDelay?: Promise<void>) {
-  const props = reactive({ server: { id: 7, serverConfig: config, serverConfigFields: fields, status: 'stopped' } });
+function editor(config: Record<string, unknown> | null, fields: ServerConfigField[] | null, responseDelay?: Promise<void>, attachedLibraryFiles: LibraryFileAttachment[] = []) {
+  const props = reactive({
+    server: { id: 7, serverConfig: config, serverConfigFields: fields, status: 'stopped' },
+    attachedLibraryFiles,
+    canUseRestrictedLibraryFiles: false,
+  });
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
   let fail = false;
   const component = new Function(
-    '_defineComponent', 'computed', 'nextTick', 'ref', 'watch', 'useServersStore', 'FormField',
+    '_defineComponent', 'computed', 'nextTick', 'ref', 'watch', 'useServersStore', 'FormField', 'api', 'window',
     'configFingerprint', 'formatConfigValue', 'parseConfigValue', 'resolveConfigFields',
     `${javascript}\nreturn component;`,
   )(
@@ -27,7 +32,8 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
       if (responseDelay) await responseDelay;
       // The real store replaces current with the PATCH response (or a WS echo).
       props.server = { ...props.server, serverConfig };
-    } }), {}, configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields,
+    } }), {}, { defaults: { baseURL: '/api/v1' } }, { location: { origin: 'http://lan.example' } },
+    configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields,
   );
   const scope = effectScope();
   const state = scope.run(() => component.setup(props, { expose() {} }));
@@ -47,6 +53,32 @@ test('dropdown selections keep typed values distinct and replace an obsolete cho
       await form.state.save();
       expect(form.updates.at(-1)?.payload.serverConfig).toEqual({ Mode: value });
     }
+  } finally { form.scope.stop(); }
+});
+
+test('library-file selector lists attached files and saves an absolute download URL', async () => {
+  const file: LibraryFileAttachment = {
+    id: 7, name: 'Tools', description: 'Utilities', originalFilename: 'tools.zip', os: 'any', size: 12,
+  };
+  const url = 'http://lan.example/api/v1/library-files/7/download';
+  const form = editor({}, [{ key: 'tools', type: 'library-file' }], undefined, [file]);
+  try {
+    expect(form.state.fieldOptions(form.row('tools'))).toEqual([
+      { value: '', label: 'Choose a library file' },
+      { value: url, label: 'Tools (tools.zip)' },
+    ]);
+    form.row('tools').raw = url;
+    await form.state.save();
+    expect(form.updates.at(-1)?.payload.serverConfig).toEqual({ tools: url });
+  } finally { form.scope.stop(); }
+});
+
+test('library-file selector keeps a missing attachment unavailable instead of substituting another file', () => {
+  const form = editor({ tools: 'http://source.example/api/v1/library-files/99/download' },
+    [{ key: 'tools', type: 'library-file' }], undefined, []);
+  try {
+    expect(form.state.fieldOptions(form.row('tools'))).toEqual([{ value: '', label: 'Choose a library file' }]);
+    expect(form.state.validation.value[0].error).toBeTruthy();
   } finally { form.scope.stop(); }
 });
 

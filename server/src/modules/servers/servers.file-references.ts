@@ -3,15 +3,24 @@ import { generateHeadlessCode } from '@/modules/mcp/blockly-compiler';
 
 const libraryReference = z.object({ sourceId: z.number().int().positive().safe(), entry: z.string().max(255) }).strict();
 const configReference = z.object({ name: z.string().min(1).max(255), sourceUrl: z.string().min(1).max(8192), entry: z.string().max(255) }).strict();
+const serverConfigLibraryReference = z.object({
+  key: z.string().min(1).max(255),
+  sourceId: z.number().int().positive().safe(),
+  sourceUrl: z.string().min(1).max(8192),
+  entry: z.string().max(255),
+}).strict();
 
 export const fileReferencesSchema = z.object({
   version: z.literal(1),
   libraryFiles: z.array(libraryReference).max(256),
   configs: z.array(configReference).max(1000),
+  serverConfigLibraryFiles: z.array(serverConfigLibraryReference).max(100).optional(),
 }).strict().superRefine((references, context) => {
   for (const values of [references.libraryFiles.map(item => item.sourceId), references.libraryFiles.map(item => item.entry), references.configs.map(item => item.entry), references.configs.map(item => item.sourceUrl)]) {
     if (new Set<string | number>(values).size !== values.length) context.addIssue({ code: 'custom', message: 'Duplicate file reference' });
   }
+  const keys = references.serverConfigLibraryFiles?.map(item => item.key) ?? [];
+  if (new Set(keys).size !== keys.length) context.addIssue({ code: 'custom', message: 'Duplicate server config file reference' });
 });
 
 export type FileReferences = z.infer<typeof fileReferencesSchema>;

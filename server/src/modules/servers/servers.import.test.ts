@@ -18,8 +18,10 @@ import {
   serverConfigUrlToPath,
 } from '../../middleware/upload';
 import { BadRequestError } from '../../shared/errors';
+import { env } from '@/config';
 import { generateHeadlessCode } from '../mcp/blockly-compiler';
 import { LIBRARY_FILES_DIR } from '../library-files/library-files.storage';
+import { libraryFileDownloadUrl } from './servers.config';
 import type { ServerConfigField } from './servers.config';
 
 // importServerFromPath writes rows through the db singleton. Swap it for an
@@ -131,7 +133,12 @@ describe('importServerFromPath', () => {
       [operation, generateHeadlessCode(workspace, sourceContext, operation)],
       [`${operation}Blockly`, workspace],
     ]));
-    const [original] = await db.insert(servers).values({ name: 'Portable', gameId: GAME_ID, ...scripts }).returning();
+    const sourceLibraryUrl = new URL(`${env.API_PREFIX}/library-files/${file!.id}/download`, 'http://source.example').toString();
+    const libraryConfigFields: ServerConfigField[] = [{ key: 'tools', type: 'library-file' }];
+    const [original] = await db.insert(servers).values({
+      name: 'Portable', gameId: GAME_ID, ...scripts,
+      serverConfig: { tools: sourceLibraryUrl }, serverConfigFields: libraryConfigFields,
+    }).returning();
     await db.insert(serverLibraryFiles).values({ serverId: original!.id, libraryFileId: file!.id });
     const [config] = await db.insert(serverConfigs).values({
       serverId: original!.id, name: 'Server Config', filename: 'server.cfg', path: configPath,
@@ -151,6 +158,7 @@ describe('importServerFromPath', () => {
     expect(manifest.fileReferences).toEqual({
       version: 1,
       libraryFiles: [{ sourceId: file!.id, entry }],
+      serverConfigLibraryFiles: [{ key: 'tools', sourceId: file!.id, sourceUrl: sourceLibraryUrl, entry }],
       configs: [{ name: 'Server Config', sourceUrl: configUrl, entry: 'configs/server.cfg' }],
     });
     expect(zip.getEntry(entry)!.getData()).toEqual(libraryBytes);
@@ -161,6 +169,7 @@ describe('importServerFromPath', () => {
     expect(imported.sourceRepoId).toBe(42);
     expect(imported.sourceServerId).toBe(String(original!.id));
     expect(imported.agentId).toBeNull();
+    expect(imported.serverConfigFields).toEqual(libraryConfigFields);
     const importedReviews = db.select().from(serverScriptReviews).where(eq(serverScriptReviews.serverId, imported.id)).all();
     expect(importedReviews).toHaveLength(5);
     expect(importedReviews.every(review => !review.needsReview && !!review.reviewedRevision)).toBe(true);
@@ -174,6 +183,9 @@ describe('importServerFromPath', () => {
     expect(importedConfig!.id).not.toBe(config!.id);
     expect(importedConfig!.url).not.toBe(configUrl);
     expect(importedFile!.id).not.toBe(file!.id);
+    expect(imported.serverConfig).toEqual({
+      tools: libraryFileDownloadUrl(importedFile!.id, env.API_PREFIX, env.APP_URL),
+    });
     expect(importedFile!.storedFilename).not.toBe(storedFilename);
     expect(fs.readFileSync(importedConfigPath)).toEqual(CONFIG_BYTES);
     expect(fs.readFileSync(importedLibraryPath).equals(libraryBytes)).toBe(true);
@@ -257,6 +269,38 @@ describe('importServerFromPath', () => {
       expect(await db.select().from(serverLibraryFiles)).toHaveLength(0);
       expect(listDir(LIBRARY_FILES_DIR)).toEqual(librariesBefore);
       expect(listDir(SERVER_CONFIG_UPLOAD_DIR)).toEqual(configsBefore);
+    }
+  });
+
+  it('rejects library-file config values without an exact portable mapping', async () => {
+    const libraryBytes = buildZip({ 'tools.txt': 'portable tools' });
+    const entry = `library-files/${crypto.randomUUID()}.zip`;
+    const sourceUrl = `http://source.example${env.API_PREFIX}/library-files/7/download`;
+    const libraryReference = { sourceId: 7, entry };
+    const manifest = {
+      name: 'Unmapped config', gameId: GAME_ID,
+      serverConfig: { tools: sourceUrl },
+      serverConfigFields: [{ key: 'tools', type: 'library-file' }],
+      libraryFiles: { version: 1, items: [{ path: entry, name: 'Tools', description: 'Portable tools', os: 'any', originalFilename: 'tools.zip', size: libraryBytes.length }] },
+    };
+    const cases = [
+      { fileReferences: undefined },
+      { fileReferences: {
+        version: 1, libraryFiles: [libraryReference], configs: [],
+        serverConfigLibraryFiles: [{ key: 'tools', sourceId: 7, sourceUrl: `${env.APP_URL}${env.API_PREFIX}/library-files/8/download`, entry }],
+      } },
+    ];
+    const filesBefore = listDir(LIBRARY_FILES_DIR);
+    for (const extra of cases) {
+      const zipPath = writeZip('unmapped-server-config.zip', {
+        'game-server.json': JSON.stringify({ ...manifest, ...extra }),
+        [entry]: libraryBytes,
+      });
+      await expect(importServerFromPath(zipPath)).rejects.toThrow('Server configuration library file references do not match the manifest');
+      expect(await db.select().from(servers)).toHaveLength(0);
+      expect(await db.select().from(libraryFiles)).toHaveLength(0);
+      expect(await db.select().from(serverLibraryFiles)).toHaveLength(0);
+      expect(listDir(LIBRARY_FILES_DIR)).toEqual(filesBefore);
     }
   });
 

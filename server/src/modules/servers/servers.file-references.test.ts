@@ -27,6 +27,13 @@ describe('portable Blockly references', () => {
     expect(fileReferencesSchema.safeParse({ version: 1, configs: [], libraryFiles: [{ sourceId: 7, entry: 'a' }, { sourceId: 7, entry: 'b' }] }).success).toBe(false);
   });
 
+  it('accepts legacy mappings and validates unique server config file references', () => {
+    expect(fileReferencesSchema.safeParse({ version: 1, libraryFiles: [], configs: [] }).success).toBe(true);
+    const reference = { key: 'tools', sourceId: 7, sourceUrl: 'http://source.example/api/v1/library-files/7/download', entry: 'library-files/tools.zip' };
+    expect(fileReferencesSchema.safeParse({ version: 1, libraryFiles: [{ sourceId: 7, entry: reference.entry }], configs: [], serverConfigLibraryFiles: [reference] }).success).toBe(true);
+    expect(fileReferencesSchema.safeParse({ version: 1, libraryFiles: [{ sourceId: 7, entry: reference.entry }], configs: [], serverConfigLibraryFiles: [reference, reference] }).success).toBe(false);
+  });
+
   it('flags code-only downloads for manual review', () => {
     for (const state of [null, {}]) {
       expect(remapBlocklyReferences('play', 'await downloadServerConfig("old");', state, {}, {}, new Map()).review).toBe(true);

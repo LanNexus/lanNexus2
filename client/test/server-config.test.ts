@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields, validateConfigFields,
+  configFingerprint, configTypeOptions, formatConfigValue, parseConfigValue, resolveConfigFields, validateConfigFields,
 } from '../src/utils/server-config';
 
 test('legacy inference distinguishes JSON null and falsy primitive types from explicit no fields', () => {
@@ -30,6 +30,14 @@ test('typed parsing preserves nonblank text whitespace, zero, false and JSON nul
   expect(parseConfigValue('boolean', 'false')).toEqual({ value: false });
   expect(parseConfigValue('json', 'null')).toEqual({ value: null });
   expect(parseConfigValue('json', '[false,0,"",null]')).toEqual({ value: [false, 0, '', null] });
+});
+
+test('library-file values must match one of the attached-file URL options', () => {
+  const url = 'http://lan.example/api/v1/library-files/7/download';
+  const options = [{ name: 'Tools', value: url }];
+  expect(parseConfigValue('library-file', url, options)).toEqual({ value: url });
+  expect(parseConfigValue('library-file', 'http://other.example/file.zip', options).error).toBeTruthy();
+  expect(configTypeOptions.some(option => option.value === 'library-file')).toBe(true);
 });
 
 test.each(['', ' ', 'NaN', 'Infinity', '-Infinity', '1e309', '0x10', '01', '+1', '.5', '1.', '1,000'])(

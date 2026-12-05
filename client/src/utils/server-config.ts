@@ -10,6 +10,7 @@ export const configTypeOptions = [
   ...dropdownValueTypes,
   { value: 'json', label: 'JSON (advanced)' },
   { value: 'dropdown', label: 'Dropdown' },
+  { value: 'library-file', label: 'File Library' },
 ];
 
 export interface DropdownOptionDraft {
@@ -48,15 +49,17 @@ export function validateConfigFields(fields: Pick<ServerConfigField, 'key'>[]): 
 }
 
 export function formatConfigValue(type: ServerConfigValueType, value: unknown): string {
-  if (type === 'text' && typeof value === 'string') return value;
+  if ((type === 'text' || type === 'library-file') && typeof value === 'string') return value;
   // Preserve mismatched saved values visibly instead of silently coercing them.
   return JSON.stringify(value, null, 2) ?? '';
 }
 
 export function parseConfigValue(type: ServerConfigValueType, raw: string, options?: ServerConfigOption[]): { value?: unknown; error?: string } {
-  if (type === 'dropdown') {
-    const option = options?.find(({ value }) => formatConfigValue('dropdown', value) === raw);
-    return option ? { value: option.value } : { error: 'Choose one of the listed options.' };
+  if (type === 'dropdown' || type === 'library-file') {
+    const option = options?.find(({ value }) => type === 'library-file'
+      ? typeof value === 'string' && value === raw
+      : formatConfigValue('dropdown', value) === raw);
+    return option ? { value: option.value } : { error: type === 'library-file' ? 'Choose an attached library file.' : 'Choose one of the listed options.' };
   }
   if (type === 'text') return raw.trim() ? { value: raw } : { error: 'Enter a value.' };
   if (type === 'boolean') {

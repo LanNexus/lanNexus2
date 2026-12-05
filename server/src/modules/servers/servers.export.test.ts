@@ -111,7 +111,7 @@ describe('exportServer', () => {
     expect(manifest.steamAppId).toBe('1234567890');
     expect(manifest.configs).toEqual([]);
     expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
-    expect(manifest.fileReferences).toEqual({ version: 1, libraryFiles: [], configs: [] });
+    expect(manifest.fileReferences).toEqual({ version: 1, libraryFiles: [], configs: [], serverConfigLibraryFiles: [] });
   });
 
   it('includes the archive and config files', async () => {

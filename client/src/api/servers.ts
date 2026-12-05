@@ -57,7 +57,7 @@ export async function sendRconCommand(id: number, command: string) {
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping';
 export type ServerInstallStatus = 'idle' | 'installing' | 'failed';
 export type ServerConfigScalarType = 'text' | 'number' | 'boolean';
-export type ServerConfigValueType = ServerConfigScalarType | 'json' | 'dropdown';
+export type ServerConfigValueType = ServerConfigScalarType | 'json' | 'dropdown' | 'library-file';
 export interface ServerConfigOption {
   name: string;
   value: string | number | boolean;

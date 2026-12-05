@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   SERVER_CONFIG_MAX_DEPTH, isServerConfigJson, resolveServerConfigFields,
+  canonicalizeLibraryFileConfigValues, libraryFileDownloadUrl, parseLibraryFileIdFromUrl,
   serverConfigFieldsSchema, serverConfigSchema, validateServerConfigValues,
 } from './servers.config';
 import type { ServerConfigField } from './servers.config';
@@ -42,9 +43,30 @@ describe('server configuration definitions', () => {
       [{ name: 'First', value: 0 }, { name: 'Second', value: 0 }],
     ]) expect(serverConfigFieldsSchema.safeParse([{ ...field, options }]).success).toBe(false);
   });
+
+  it('accepts the library-file field without dropdown options', () => {
+    const fields = [{ key: 'tools', type: 'library-file' as const }];
+    expect(serverConfigFieldsSchema.parse(fields)).toEqual(fields);
+  });
 });
 
 describe('runtime configuration validation', () => {
+  it('canonicalizes only attached library file selections to the configured app URL', () => {
+    const fields: ServerConfigField[] = [{ key: 'tools', type: 'library-file' }];
+    const sourceUrl = 'http://browser.example/api/v1/library-files/7/download';
+    expect(parseLibraryFileIdFromUrl(sourceUrl, '/api/v1')).toBe(7);
+    expect(parseLibraryFileIdFromUrl('http://browser.example/api/v1/library-files/7/download?x=1', '/api/v1')).toBeUndefined();
+    expect(canonicalizeLibraryFileConfigValues({ tools: sourceUrl }, fields, undefined, new Set([7]), '/api/v1', 'http://configured.example:3000'))
+      .toEqual({ tools: 'http://configured.example:3000/api/v1/library-files/7/download' });
+    expect(libraryFileDownloadUrl(42, '/api/v1', 'http://configured.example:3000'))
+      .toBe('http://configured.example:3000/api/v1/library-files/42/download');
+    expect(() => canonicalizeLibraryFileConfigValues({ tools: sourceUrl }, fields, undefined, new Set(), '/api/v1', 'http://configured.example'))
+      .toThrow();
+    expect(canonicalizeLibraryFileConfigValues({ tools: 'http://old.example/api/v1/library-files/7/download' }, fields,
+      { tools: 'http://old.example/api/v1/library-files/7/download' }, new Set(), '/api/v1', 'http://configured.example'))
+      .toEqual({ tools: 'http://old.example/api/v1/library-files/7/download' });
+  });
+
   it('requires changed dropdown values to match an option without coercion', () => {
     const fields: ServerConfigField[] = [{ key: 'Mode', type: 'dropdown', options: [
       { name: 'Free-for-all', value: 0 }, { name: 'Disabled', value: false },

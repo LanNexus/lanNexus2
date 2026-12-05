@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import type { Server, ServerConfigField } from '../api/servers';
+import type { Server, ServerConfigField, ServerConfigOption } from '../api/servers';
+import { api } from '../api/axios';
+import type { LibraryFileAttachment } from '../api/library-files';
 import { useServersStore } from '../stores/servers';
 import FormField from './FormField.vue';
 import { booleanOptions, configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields } from '../utils/server-config';
 
-const props = defineProps<{ server: Server }>();
+const props = withDefaults(defineProps<{
+  server: Server;
+  attachedLibraryFiles?: LibraryFileAttachment[];
+  canUseRestrictedLibraryFiles?: boolean;
+}>(), { attachedLibraryFiles: () => [], canUseRestrictedLibraryFiles: false });
 const store = useServersStore();
 type ValueRow = ServerConfigField & { id: number; raw: string };
 const rows = ref<ValueRow[]>([]);
@@ -59,16 +65,48 @@ watch(source, (value) => {
   else reset();
 }, { immediate: true, flush: 'sync' });
 
-const validation = computed(() => rows.value.map((row) =>
-  parseConfigValue(row.type, row.raw, row.type === 'dropdown' ? row.options : undefined)));
+const validation = computed(() => rows.value.map((row) => parseConfigValue(
+  row.type,
+  row.raw,
+  row.type === 'dropdown' ? row.options : row.type === 'library-file' ? libraryFileOptions(row) : undefined,
+)));
 
 function fieldOptions(row: ValueRow) {
   if (row.type === 'boolean') return booleanOptions;
+  if (row.type === 'library-file') {
+    return [
+      { value: '', label: 'Choose a library file' },
+      ...libraryFileOptions(row).map(({ name, value }) => ({ value, label: name })),
+    ];
+  }
   if (row.type !== 'dropdown') return undefined;
   return [
     { value: '', label: 'Choose an option' },
     ...row.options.map(({ name, value }) => ({ label: name, value: formatConfigValue('dropdown', value) })),
   ];
+}
+
+function libraryFileOptions(row: ValueRow): ServerConfigOption[] {
+  return props.attachedLibraryFiles
+    .filter((file) => props.canUseRestrictedLibraryFiles || file.notForDistribution !== true)
+    .map((file) => ({
+      name: `${file.name} (${file.originalFilename})`,
+      value: selectedLibraryFileUrl(row.raw, file.id) ?? libraryFileUrl(file),
+    }));
+}
+
+function libraryFileUrl(file: LibraryFileAttachment): string {
+  const path = file.downloadUrl ?? `${api.defaults.baseURL}/library-files/${file.id}/download`;
+  return new URL(path, window.location.origin).toString();
+}
+
+function selectedLibraryFileUrl(value: string, fileId: number): string | undefined {
+  try {
+    const url = new URL(value);
+    return url.pathname.endsWith(`/library-files/${fileId}/download`) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function save() {
@@ -127,14 +165,14 @@ async function save() {
           :id="`runtime-config-${row.id}-value`"
           :name="`serverConfig[${row.id}]`"
           :label="row.key"
-          :variant="row.type === 'boolean' || row.type === 'dropdown' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
+          :variant="row.type === 'boolean' || row.type === 'dropdown' || row.type === 'library-file' ? 'select' : row.type === 'json' ? 'textarea' : 'input'"
           :type="row.type === 'number' ? 'number' : 'text'"
           :step="row.type === 'number' ? 'any' : undefined"
           :rows="4"
           :options="fieldOptions(row)"
           horizontal
           required
-          :error="attempted || (row.type === 'dropdown' && row.raw) ? validation[row.id]?.error : undefined"
+          :error="attempted || ((row.type === 'dropdown' || row.type === 'library-file') && row.raw) ? validation[row.id]?.error : undefined"
         />
       </fieldset>
       <div class="flex flex-wrap items-center gap-2">

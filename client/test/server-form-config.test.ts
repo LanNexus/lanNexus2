@@ -23,6 +23,16 @@ test('dropdown editor renders inside its field row', () => {
   expect(template.code).not.toMatch(/_ctx\.(row|option)\b/);
 });
 
+test('library-file appears as a field type and saves as a simple definition', async () => {
+  const form = editor();
+  const row = { id: 1, key: 'tools', type: 'text', options: [] as never[] };
+  form.state.configRows.value.push(row);
+  form.state.changeConfigType(row, 'library-file');
+  await form.state.save();
+  expect(configTypeOptions.some(option => option.value === 'library-file')).toBe(true);
+  expect(form.updates.at(-1)?.payload.serverConfigFields).toEqual([{ key: 'tools', type: 'library-file' }]);
+});
+
 function editor(config: Record<string, unknown> | null = null, fields: ServerConfigField[] | null = null) {
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
   const creates: Record<string, unknown>[] = [];

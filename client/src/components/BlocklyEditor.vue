@@ -7,6 +7,7 @@ import {
   generateCode,
   loadFromJSON,
   resizeWorkspace,
+  scheduleCenter,
   createToolboxConfig,
   createBlocklyTheme,
   setWorkspaceServerContext,
@@ -22,6 +23,7 @@ const props = withDefaults(
     code?: string;
     disabled?: boolean;
     readOnly?: boolean;
+    visible?: boolean;
     fullscreen?: boolean;
     editorType?: EditorType;
     operation?: ScriptOperation;
@@ -33,6 +35,7 @@ const props = withDefaults(
   }>(),
   {
     code: '',
+    visible: true,
     editorType: 'both',
     includeGameKey: false,
     serverConfigs: () => [],
@@ -110,10 +113,13 @@ function onChange(event: Blockly.Events.Abstract) {
   emit('change', result.code, result.state);
 }
 
-watch(() => props.fullscreen, async () => {
+watch(() => [props.fullscreen, props.visible], async () => {
   Blockly.hideChaff();
   await nextTick();
-  if (workspace && !disposed) resizeWorkspace(workspace);
+  if (workspace && !disposed && props.visible) {
+    if (props.readOnly && props.fullscreen) scheduleCenter(workspace);
+    else resizeWorkspace(workspace);
+  }
 });
 
 watch(() => [props.serverConfigs, props.serverConfigFields, props.serverLibraryFiles], () => {
