@@ -4,6 +4,8 @@ import { computed, defineComponent, nextTick, reactive, ref, watch } from 'vue';
 import { configFingerprint, configTypeOptions, parseDropdownOptions, resolveConfigFields, validateConfigFields } from '../src/utils/server-config';
 import type { ServerConfigField } from '../src/api/servers';
 import { formatBytes } from '../src/utils/format';
+import { buildServerUpdatePayload, hasServerUpdateChanges, scriptOperations } from '../src/utils/server-update-diff';
+import type { ServerFormSnapshot } from '../src/utils/server-update-diff';
 
 const source = await Bun.file(new URL('../src/views/ServerFormView.vue', import.meta.url)).text();
 const { descriptor } = parse(source);
@@ -66,10 +68,12 @@ function editor(config: Record<string, unknown> | null = null, fields: ServerCon
   });
   const deps = {
     _defineComponent: defineComponent, ref, computed, onMounted: () => {}, onUnmounted: () => {}, watch, nextTick,
+    onBeforeRouteLeave: () => {}, onBeforeRouteUpdate: () => {},
     useRouter: () => ({ push() {}, replace() {} }), useRoute: () => route,
     useServersStore: () => store, useAuthStore: () => ({ user: { role: 'admin' } }),
     listGames: () => {}, listAgents: () => {}, PageLayout: {}, FormField: {}, RunScripts: {}, LibraryFileAttachments: {}, RconSettings: {}, ServerScriptReview: {},
     configTypeOptions, parseDropdownOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes, confirm: () => controls.confirm,
+    buildServerUpdatePayload, hasServerUpdateChanges, scriptOperations,
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const state = component.setup({}, { expose() {} });
@@ -257,9 +261,8 @@ test('Edit infers legacy field definitions but never sends runtime values on sav
   const config = { text: '', count: 0, enabled: false, advanced: null, array: [1] };
   const form = editor(config);
   await form.state.save();
-  expect(form.updates[0]?.id).toBe(7);
-  expect(form.updates[0]?.payload.serverConfigFields).toEqual([{ key: 'text', type: 'text' }, { key: 'count', type: 'number' }, { key: 'enabled', type: 'boolean' }, { key: 'advanced', type: 'json' }, { key: 'array', type: 'json' }]);
-  expect(form.updates[0]!.payload).not.toHaveProperty('serverConfig');
+  expect(form.updates).toEqual([]);
+  expect(form.state.configRows.value.map(({ key, type }) => ({ key, type }))).toEqual([{ key: 'text', type: 'text' }, { key: 'count', type: 'number' }, { key: 'enabled', type: 'boolean' }, { key: 'advanced', type: 'json' }, { key: 'array', type: 'json' }]);
   expect(config).toEqual({ text: '', count: 0, enabled: false, advanced: null, array: [1] });
 });
 
@@ -267,8 +270,8 @@ test('explicit empty definitions do not resurrect fields from runtime values', a
   const form = editor({ retained: 42 }, []);
   expect(form.state.configRows.value).toEqual([]);
   await form.state.save();
-  expect(form.updates[0]?.payload.serverConfigFields).toEqual([]);
-  expect(form.updates[0]?.payload).not.toHaveProperty('serverConfig');
+  expect(form.updates).toEqual([]);
+  expect(form.state.configRows.value).toEqual([]);
 });
 
 test('renaming, retyping and removing definitions changes definitions only', async () => {
@@ -354,6 +357,6 @@ test('server form keeps file management but no longer embeds a contents editor',
   expect(template).not.toContain('fileDraft');
   expect(template).not.toContain('saveFileContents');
   expect(source).not.toContain('getServerConfigContent');
-  expect(source).not.toContain('onBeforeRouteLeave');
-  expect(source).not.toContain('onBeforeRouteUpdate');
+  expect(source).toContain('onBeforeRouteLeave');
+  expect(source).toContain('onBeforeRouteUpdate');
 });

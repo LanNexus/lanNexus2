@@ -3,6 +3,7 @@ import { compileScript, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, nextTick, ref, watch } from 'vue';
 import { configFingerprint, configTypeOptions, resolveConfigFields, validateConfigFields } from '../src/utils/server-config';
 import { formatBytes } from '../src/utils/format';
+import { buildServerUpdatePayload, hasServerUpdateChanges, scriptOperations as serverScriptOperations } from '../src/utils/server-update-diff';
 
 const source = await Bun.file(new URL('../src/views/ServerFormView.vue', import.meta.url)).text();
 const { descriptor } = parse(source);
@@ -16,8 +17,10 @@ function editor() {
   const component = new Function(
     '_defineComponent', 'ref', 'computed', 'onMounted', 'onUnmounted', 'watch', 'nextTick',
     'useRouter', 'useRoute', 'useServersStore', 'useAuthStore',
+    'onBeforeRouteLeave', 'onBeforeRouteUpdate',
     'listGames', 'listAgents', 'PageLayout', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'RconSettings', 'ServerScriptReview',
     'configTypeOptions', 'resolveConfigFields', 'validateConfigFields', 'configFingerprint', 'formatBytes',
+    'buildServerUpdatePayload', 'hasServerUpdateChanges', 'scriptOperations',
     `${javascript}\nreturn component;`,
   )(
     defineComponent, ref, computed, () => {}, () => {}, watch, nextTick,
@@ -27,8 +30,10 @@ function editor() {
       payload = JSON.parse(JSON.stringify(value));
     } }),
     () => ({ user: { role: 'admin' } }),
+    () => {}, () => {},
     () => {}, () => {}, {}, {}, {}, {}, {}, {},
     configTypeOptions, resolveConfigFields, validateConfigFields, configFingerprint, formatBytes,
+    buildServerUpdatePayload, hasServerUpdateChanges, serverScriptOperations,
   );
   const state = component.setup({}, { expose() {} });
   state.applyServer({
@@ -62,11 +67,9 @@ test('saving unchanged scripts preserves actual saved JavaScript and workspaces'
   const form = editor();
   const workspaces = JSON.parse(JSON.stringify(form.state.blockly.value));
   await form.state.save();
-  for (const operation of operations) {
-    expect(form.payload()[operation]).toBe(`${operation}();`);
-    expect(form.payload()[`${operation}Blockly`]).toEqual(workspaces[operation]);
-  }
-});
+  expect(form.payload()).toEqual({});
+  expect(form.state.blockly.value).toEqual(workspaces);
+ });
 
 test('repair rejects a dirty operation and retains other script drafts', async () => {
   const form = editor();

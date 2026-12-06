@@ -139,11 +139,48 @@ async function save() {
     }
     reset();
     saved.value = true;
+    // A running server keeps its current values until it restarts.
+    const current = store.current?.id === id ? store.current : latestServer.value;
+    if (current.status === 'running' && current.agentId != null) {
+      restartServerId = id;
+      restartPrompt.value = true;
+    }
   } catch {
     error.value = 'Failed to save configuration. Your changes have been kept; try again.';
   } finally {
     saving.value = false;
     expectedSource = null;
+  }
+}
+
+const restartPrompt = ref(false);
+const restarting = ref(false);
+const restartDialog = ref<HTMLDialogElement | null>(null);
+let restartServerId: number | null = null;
+
+watch(restartPrompt, async (open) => {
+  if (!open) return;
+  await nextTick();
+  restartDialog.value?.showModal();
+});
+
+function dismissRestart() {
+  if (restarting.value) return;
+  restartPrompt.value = false;
+  restartServerId = null;
+}
+
+async function confirmRestart() {
+  if (restarting.value || restartServerId === null) return;
+  restarting.value = true;
+  try {
+    await store.restartServer(restartServerId);
+  } catch {
+    error.value = 'Configuration saved, but the restart request failed. Try Restart from the server controls.';
+  } finally {
+    restarting.value = false;
+    restartServerId = null;
+    restartPrompt.value = false;
   }
 }
 </script>
@@ -185,4 +222,30 @@ async function save() {
       </div>
     </form>
   </section>
+
+  <Teleport to="body">
+    <dialog
+      v-if="restartPrompt"
+      ref="restartDialog"
+      class="modal"
+      aria-labelledby="restart-config-title"
+      aria-describedby="restart-config-description"
+      @cancel.prevent="dismissRestart"
+    >
+      <div class="modal-box max-w-md">
+        <h3 id="restart-config-title" class="font-bold text-lg">Restart server?</h3>
+        <p id="restart-config-description" class="mt-3">
+          Configuration saved. The running server keeps its current values until it restarts.
+          Restart now to apply the new values?
+        </p>
+        <div class="modal-action">
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="restarting" @click="dismissRestart">Not now</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="restarting" @click="confirmRestart">
+            <span v-if="restarting" class="loading loading-spinner loading-xs"></span>
+            Restart server
+          </button>
+        </div>
+      </div>
+    </dialog>
+  </Teleport>
 </template>

@@ -31,11 +31,15 @@ function text(node: ElementNode): string {
 }
 
 test('staff tabs retain their panels and restrict diagnostics and RCON settings to admins', () => {
-  const tablist = detailElements.find((node) => attribute(node, 'role') === 'tablist');
-  expect(tablist && directive(tablist, 'on', 'keydown')).toBe('navigateTabs');
+  const tablist = detailElements.find((node) => attribute(node, 'class')?.includes('tabs-boxed'));
+  expect(tablist).toBeTruthy();
+  const radios = elements(tablist!.children).filter((node) => node.tag === 'input' && attribute(node, 'type') === 'radio');
+  expect(radios).toHaveLength(6);
+  expect(radios.every((radio) => attribute(radio, 'name') === 'server-detail-tabs')).toBe(true);
   for (const name of ['overview', 'configuration', 'files', 'console', 'diagnostics', 'management']) {
     const panel = detailElements.find((node) => attribute(node, 'id') === `server-panel-${name}`)!;
     expect(attribute(panel, 'role')).toBe('tabpanel');
+    expect(attribute(panel, 'class')).toContain('tab-content');
     expect(directive(panel, 'show')).toBe(`activeTab === '${name}'`);
     expect(attribute(panel, 'aria-labelledby')).toBe(`server-tab-${name}`);
   }
@@ -110,11 +114,12 @@ test('live status lives in overview and refreshes automatically while running', 
   const overview = detailElements.find((node) => attribute(node, 'id') === 'server-panel-overview')!;
   const diagnostics = detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!;
   const isQueryButton = (node: ElementNode) => node.tag === 'button' && text(node) === 'Query Status';
+  // The query button stays inside Overview, inline in the Queried grid row.
+  const controls = detailElements.find((node) => attribute(node, 'aria-label') === 'Server controls')!;
   expect(elements(overview.children).some(isQueryButton)).toBe(true);
+  expect(elements(controls.children).some(isQueryButton)).toBe(false);
   expect(elements(diagnostics.children).some(isQueryButton)).toBe(false);
-  // The live query controls sit at the top of the single Overview card.
-  const overviewChildren = overview.children.filter((node) => node.type === NodeTypes.ELEMENT) as ElementNode[];
-  expect(elements([overviewChildren[0]!]).some(isQueryButton)).toBe(true);
+  expect(template).toContain('formatDateTime(liveStatus?.queriedAt ?? null)');
   // Polling is gated on the overview tab, page visibility, and a running server.
   expect(source).toContain("activeTab.value === 'overview' && pageVisible.value && canAutoQueryStatus.value");
   expect(source).toContain("server.value?.status === 'running'");

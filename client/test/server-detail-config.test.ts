@@ -14,12 +14,14 @@ const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.c
 
 function editor(config: Record<string, unknown> | null, fields: ServerConfigField[] | null, responseDelay?: Promise<void>, attachedLibraryFiles: LibraryFileAttachment[] = []) {
   const props = reactive({
-    server: { id: 7, serverConfig: config, serverConfigFields: fields, status: 'stopped' },
+    server: { id: 7, serverConfig: config, serverConfigFields: fields, status: 'stopped', agentId: null as number | null },
     attachedLibraryFiles,
     canUseRestrictedLibraryFiles: false,
   });
   const updates: { id: number; payload: Record<string, unknown> }[] = [];
+  const restarts: number[] = [];
   let fail = false;
+  let restartFail = false;
   const component = new Function(
     '_defineComponent', 'computed', 'nextTick', 'ref', 'watch', 'useServersStore', 'FormField', 'api', 'window',
     'configFingerprint', 'formatConfigValue', 'parseConfigValue', 'resolveConfigFields',
@@ -32,13 +34,16 @@ function editor(config: Record<string, unknown> | null, fields: ServerConfigFiel
       if (responseDelay) await responseDelay;
       // The real store replaces current with the PATCH response (or a WS echo).
       props.server = { ...props.server, serverConfig };
+    }, async restartServer(id: number) {
+      if (restartFail) throw new Error('Restart unavailable');
+      restarts.push(id);
     } }), {}, { defaults: { baseURL: '/api/v1' } }, { location: { origin: 'http://lan.example' } },
     configFingerprint, formatConfigValue, parseConfigValue, resolveConfigFields,
   );
   const scope = effectScope();
   const state = scope.run(() => component.setup(props, { expose() {} }));
   const row = (key: string) => state.rows.value.find((entry: { key: string }) => entry.key === key);
-  return { props, state, updates, row, scope, fail(value: boolean) { fail = value; } };
+  return { props, state, updates, restarts, row, scope, fail(value: boolean) { fail = value; }, failRestart(value: boolean) { restartFail = value; } };
 }
 
 test('dropdown selections keep typed values distinct and replace an obsolete choice only when selected', async () => {
@@ -251,6 +256,51 @@ test('failed PATCH retains edits for retry and matching save echoes do not produ
     expect(form.updates[0]?.payload).toEqual({ serverConfig: { title: 'draft' } });
     expect(form.state.conflict.value).toBe(false);
     expect(form.state.dirty.value).toBe(false);
+  } finally { form.scope.stop(); }
+});
+
+test('saving a running assigned server opens a restart modal; declining or stopping skips it', async () => {
+  const form = editor({ title: 'old' }, [{ key: 'title', type: 'text' }]);
+  try {
+    form.props.server = { ...form.props.server, status: 'running', agentId: 3 };
+    form.row('title').raw = 'new';
+    await form.state.save();
+    expect(form.state.saved.value).toBe(true);
+    expect(form.state.restartPrompt.value).toBe(true);
+    expect(form.restarts).toEqual([]);
+    await form.state.confirmRestart();
+    expect(form.restarts).toEqual([7]);
+    expect(form.state.restartPrompt.value).toBe(false);
+
+    form.row('title').raw = 'newer';
+    await form.state.save();
+    expect(form.state.restartPrompt.value).toBe(true);
+    form.state.dismissRestart();
+    expect(form.state.restartPrompt.value).toBe(false);
+    expect(form.restarts).toEqual([7]);
+
+    form.props.server = { ...form.props.server, status: 'stopped' };
+    form.row('title').raw = 'stopped edit';
+    await form.state.save();
+    expect(form.state.restartPrompt.value).toBe(false);
+    expect(form.restarts).toEqual([7]);
+  } finally { form.scope.stop(); }
+});
+
+test('a failed restart after saving keeps the saved configuration and reports the failure', async () => {
+  const form = editor({ title: 'old' }, [{ key: 'title', type: 'text' }]);
+  try {
+    form.props.server = { ...form.props.server, status: 'running', agentId: 3 };
+    form.failRestart(true);
+    form.row('title').raw = 'new';
+    await form.state.save();
+    expect(form.state.restartPrompt.value).toBe(true);
+    await form.state.confirmRestart();
+    expect(form.updates).toHaveLength(1);
+    expect(form.state.saved.value).toBe(true);
+    expect(form.state.dirty.value).toBe(false);
+    expect(form.state.restartPrompt.value).toBe(false);
+    expect(form.state.error.value).toContain('restart');
   } finally { form.scope.stop(); }
 });
 

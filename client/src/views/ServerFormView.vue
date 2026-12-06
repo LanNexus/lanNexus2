@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
-import { useRouter, useRoute } from 'vue-router';
+import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
 import { listGames } from '../api/games';
@@ -19,6 +19,8 @@ import type { ServerConfigField, ServerConfigValueType } from '../api/servers';
 import { formatBytes } from '../utils/format';
 import ServerScriptReview from '../components/ServerScriptReview.vue';
 import type { ScriptReviewItem } from '../api/servers';
+import { buildServerUpdatePayload, hasServerUpdateChanges, scriptOperations } from '../utils/server-update-diff';
+import type { ServerFormSnapshot, ScriptOperationKey } from '../utils/server-update-diff';
 
 const router = useRouter();
 const route = useRoute();
@@ -29,6 +31,25 @@ const isEdit = computed(() => route.name === 'server-edit');
 const formError = ref('');
 const loading = ref(false);
 const saving = ref(false);
+let navigatingAfterSave = false;
+
+type EditTab = 'general' | 'installation' | 'connection' | 'configuration' | 'files' | 'scripts';
+const activeTab = ref<EditTab>('general');
+const editTabs = computed<{ key: EditTab; label: string }[]>(() => [
+  { key: 'general', label: 'General' },
+  { key: 'installation', label: 'Installation' },
+  { key: 'connection', label: 'Connection' },
+  { key: 'configuration', label: 'Configuration' },
+  ...(isEdit.value ? [{ key: 'files' as const, label: 'Files' }] : []),
+  { key: 'scripts', label: 'Scripts' },
+]);
+
+// The detail page links to /servers/:id/edit#config-files-title.
+function applyHashTab(hash = route.hash) {
+  if (hash !== '#config-files-title') return;
+  activeTab.value = 'configuration';
+  nextTick(() => document.getElementById('config-files-title')?.scrollIntoView({ block: 'start' }));
+}
 
 const games = ref<Game[]>([]);
 const agents = ref<Agent[]>([]);
@@ -200,7 +221,77 @@ const selectedGame = computed(() => games.value.find((game) => game.id === form.
 const previousGame = ref<Game | null>(null);
 const suppressGamePrefill = ref(false);
 
+// Diff-based saving: only fields that changed since the loaded baseline are
+// sent, so a concurrent editor's changes to untouched fields survive.
+function draftConfigFields(): ServerConfigField[] {
+  return configRows.value.map(({ key, type }, index) => type === 'dropdown'
+    ? { key, type, options: dropdowns.value[index]?.options ?? [] }
+    : { key, type });
+}
+
+function currentSnapshot(fields: ServerConfigField[] = draftConfigFields()): ServerFormSnapshot {
+  return {
+    name: form.value.name.trim(),
+    description: form.value.description.trim(),
+    gameId: form.value.gameId,
+    agentId: form.value.agentId ? Number(form.value.agentId) : null,
+    steamAppId: installSource.value === 'steamcmd' ? form.value.steamAppId : null,
+    executable: form.value.executable.trim(),
+    gamedigType: form.value.gamedigType.trim() || null,
+    queryPort: form.value.queryPort ? Number(form.value.queryPort) : null,
+    serverPort: form.value.serverPort ? Number(form.value.serverPort) : null,
+    maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : null,
+    autoStart: form.value.autoStart,
+    configFields: fields,
+    configFieldsFingerprint: configDraft.value,
+    scripts: { ...scripts.value } as Record<ScriptOperationKey, string>,
+    blockly: { ...blockly.value } as Record<ScriptOperationKey, BlocklyState>,
+  };
+}
+
+function emptyBaseline(): ServerFormSnapshot {
+  return {
+    name: '',
+    description: '',
+    gameId: '',
+    agentId: null,
+    steamAppId: null,
+    executable: '',
+    gamedigType: null,
+    queryPort: null,
+    serverPort: null,
+    maxPlayers: null,
+    autoStart: false,
+    configFields: [],
+    configFieldsFingerprint: configFingerprint([]),
+    scripts: { install: '', uninstall: '', play: '', stop: '', query: '' },
+    blockly: { install: {}, uninstall: {}, play: {}, stop: {}, query: {} },
+  };
+}
+const baselineSnapshot = ref<ServerFormSnapshot>(emptyBaseline());
+
+// configBaseline tracks the live definitions baseline (it resets when a remote
+// change arrives while the draft is clean), so use it for the config diff.
+const updatePayload = computed(() => buildServerUpdatePayload(
+  { ...baselineSnapshot.value, configFieldsFingerprint: configBaseline.value },
+  currentSnapshot(),
+));
+const formDirty = computed(() => hasServerUpdateChanges(updatePayload.value)
+  || (!isEdit.value && pendingArchive.value !== null));
+const tabDirty = computed<Record<EditTab, boolean>>(() => {
+  const keys = new Set(Object.keys(updatePayload.value));
+  return {
+    general: ['name', 'description', 'gameId', 'agentId'].some((key) => keys.has(key)),
+    installation: keys.has('steamAppId') || (!isEdit.value && pendingArchive.value !== null),
+    connection: ['executable', 'gamedigType', 'queryPort', 'serverPort', 'maxPlayers', 'autoStart'].some((key) => keys.has(key)),
+    configuration: keys.has('serverConfigFields'),
+    files: false,
+    scripts: scriptOperations.some((operation) => keys.has(operation)),
+  };
+});
+
 function resetLocalState() {
+  navigatingAfterSave = false;
   scriptReviewUncertain.value = false;
   scriptReviewBusy.value = false;
   attachedLibraryFiles.value = [];
@@ -209,6 +300,8 @@ function resetLocalState() {
   savedDescription = '';
   scripts.value = emptyScripts();
   blockly.value = emptyBlockly();
+  baselineSnapshot.value = emptyBaseline();
+  activeTab.value = 'general';
   configFileName.value = '';
   configFileDescription.value = '';
   configFile.value = null;
@@ -307,6 +400,8 @@ function applyServer(server: ServerDetail) {
   installSource.value = server.steamAppId != null ? 'steamcmd' : 'zip';
   steamAppIdError.value = '';
   previousGame.value = games.value.find((game) => game.id === server.gameId) ?? null;
+  // The refs now mirror the loaded server; snapshot them as the diff baseline.
+  baselineSnapshot.value = currentSnapshot();
   const generation = routeGeneration.value;
   nextTick(() => {
     if (generation === routeGeneration.value) suppressGamePrefill.value = false;
@@ -494,34 +589,6 @@ async function save() {
   }
 
   const description = form.value.description.trim();
-  const payload: CreateServerPayload = {
-    name,
-    description: description === savedDescription ? undefined : description || null,
-    gameId: form.value.gameId,
-    agentId: form.value.agentId ? Number(form.value.agentId) : null,
-    steamAppId: installSource.value === 'steamcmd' ? form.value.steamAppId : null,
-    executable: form.value.executable.trim() || undefined,
-    gamedigType: form.value.gamedigType.trim() || null,
-    queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
-    serverPort: form.value.serverPort ? Number(form.value.serverPort) : undefined,
-    maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : undefined,
-    autoStart: form.value.autoStart,
-    serverConfigFields: fields,
-    // Send null (not undefined) when a script is cleared, so the partial
-    // update persists NULL instead of leaving the stored script unchanged.
-    install: scripts.value.install || null,
-    uninstall: scripts.value.uninstall || null,
-    play: scripts.value.play || null,
-    stop: scripts.value.stop || null,
-    query: scripts.value.query || null,
-    // Empty objects explicitly clear saved workspaces on partial updates.
-    installBlockly: blockly.value.install,
-    uninstallBlockly: blockly.value.uninstall,
-    playBlockly: blockly.value.play,
-    stopBlockly: blockly.value.stop,
-    queryBlockly: blockly.value.query,
-  };
-
   saving.value = true;
   try {
     if (isEdit.value) {
@@ -530,11 +597,54 @@ async function save() {
         formError.value = 'Invalid server id.';
         return;
       }
-      await store.updateServer(id, payload);
+      // Partial PATCH: only fields changed since load are sent, so a
+      // concurrent editor's changes to untouched fields are preserved.
+      const payload = buildServerUpdatePayload(
+        { ...baselineSnapshot.value, configFieldsFingerprint: configBaseline.value },
+        currentSnapshot(fields),
+      );
+      if (hasServerUpdateChanges(payload)) {
+        await store.updateServer(id, payload);
+      }
       if (generation !== routeGeneration.value) return;
+      baselineSnapshot.value = currentSnapshot(fields);
+      // Advance the config baselines so the saved draft is the new clean state.
+      configBaseline.value = configDraft.value;
+      if (store.current?.id === id) {
+        configSourceBaseline.value = configFingerprint([store.current.serverConfigFields ?? null, store.current.serverConfig]);
+      }
+      navigatingAfterSave = true;
       router.push(`/servers/${id}`);
       return;
     }
+
+    const payload: CreateServerPayload = {
+      name,
+      description: description === savedDescription ? undefined : description || null,
+      gameId: form.value.gameId,
+      agentId: form.value.agentId ? Number(form.value.agentId) : null,
+      steamAppId: installSource.value === 'steamcmd' ? form.value.steamAppId : null,
+      executable: form.value.executable.trim() || undefined,
+      gamedigType: form.value.gamedigType.trim() || null,
+      queryPort: form.value.queryPort ? Number(form.value.queryPort) : undefined,
+      serverPort: form.value.serverPort ? Number(form.value.serverPort) : undefined,
+      maxPlayers: form.value.maxPlayers ? Number(form.value.maxPlayers) : undefined,
+      autoStart: form.value.autoStart,
+      serverConfigFields: fields,
+      // Send null (not undefined) when a script is cleared, so the partial
+      // update persists NULL instead of leaving the stored script unchanged.
+      install: scripts.value.install || null,
+      uninstall: scripts.value.uninstall || null,
+      play: scripts.value.play || null,
+      stop: scripts.value.stop || null,
+      query: scripts.value.query || null,
+      // Empty objects explicitly clear saved workspaces on partial updates.
+      installBlockly: blockly.value.install,
+      uninstallBlockly: blockly.value.uninstall,
+      playBlockly: blockly.value.play,
+      stopBlockly: blockly.value.stop,
+      queryBlockly: blockly.value.query,
+    };
 
     let serverId = createdServerId.value;
     if (serverId === null) {
@@ -564,6 +674,10 @@ async function save() {
       }
     }
 
+    baselineSnapshot.value = currentSnapshot(fields);
+    configBaseline.value = configDraft.value;
+    pendingArchive.value = null;
+    navigatingAfterSave = true;
     router.push(`/servers/${serverId}`);
   } catch (e: any) {
     if (generation !== routeGeneration.value) return;
@@ -573,12 +687,46 @@ async function save() {
   }
 }
 
+function confirmDiscard(): boolean {
+  if (navigatingAfterSave) return true;
+  return !formDirty.value || confirm('Discard unsaved changes?');
+}
+
+function cancelForm() {
+  if (saving.value) return;
+  if (!confirmDiscard()) return;
+  navigatingAfterSave = true;
+  router.push(isEdit.value ? `/servers/${route.params.id}` : '/servers');
+}
+
+onBeforeRouteLeave(() => {
+  if (navigatingAfterSave) return true;
+  if (saving.value) return false;
+  return confirmDiscard();
+});
+// Create and edit reuse this component; guard param/name changes too.
+onBeforeRouteUpdate((to, from) => {
+  if (navigatingAfterSave) return true;
+  if (saving.value) return false;
+  if (to.name === from.name && to.params.id === from.params.id) {
+    applyHashTab(to.hash);
+    return true;
+  }
+  return confirmDiscard();
+});
+function guardUnload(event: BeforeUnloadEvent) {
+  if (!formDirty.value && !saving.value) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+
 onMounted(async () => {
   if (auth.user?.role !== 'admin') {
     router.replace(auth.user ? '/' : '/login');
     return;
   }
 
+  window.addEventListener('beforeunload', guardUnload);
   const generation = routeGeneration.value;
   loading.value = true;
   try {
@@ -588,6 +736,7 @@ onMounted(async () => {
   } finally {
     if (generation === routeGeneration.value) loading.value = false;
   }
+  if (generation === routeGeneration.value) applyHashTab();
 });
 
 // Create and edit share this component. Invalidate old work before resetting
@@ -605,6 +754,7 @@ watch(
     } finally {
       if (generation === routeGeneration.value) loading.value = false;
     }
+    if (generation === routeGeneration.value) applyHashTab();
   },
   { flush: 'sync' },
 );
@@ -612,6 +762,7 @@ watch(
 onUnmounted(() => {
   routeGeneration.value++;
   releaseDetailRead();
+  window.removeEventListener('beforeunload', guardUnload);
 });
 </script>
 
@@ -619,20 +770,20 @@ onUnmounted(() => {
   <PageLayout :loading="loading">
     <template #title>{{ isEdit ? 'Edit Server' : 'New Server' }}</template>
 
-    <template #actions>
-      <router-link
-        :to="isEdit ? `/servers/${route.params.id}` : '/servers'"
-        class="btn btn-sm btn-ghost"
-      >
-        Cancel
-      </router-link>
-    </template>
-
-    <div v-if="formError" class="alert alert-error text-sm py-2 mb-4">
-      {{ formError }}
-    </div>
-
     <form :key="routeGeneration" @submit.prevent="save" class="flex flex-col gap-6">
+      <div class="tabs tabs-boxed w-full grid-cols-none flex-nowrap overflow-x-auto">
+        <input
+          id="server-edit-tab-general"
+          v-model="activeTab"
+          type="radio"
+          name="server-edit-tabs"
+          value="general"
+          autocomplete="off"
+          class="tab min-w-max flex-1 whitespace-nowrap"
+          :aria-label="tabDirty.general ? 'General (unsaved changes)' : 'General'"
+        />
+        <!-- General -->
+        <div v-show="activeTab === 'general'" id="server-edit-panel-general" role="tabpanel" aria-labelledby="server-edit-tab-general" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <!-- Basic Info -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -680,7 +831,20 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+      </div>
 
+      <input
+        id="server-edit-tab-installation"
+        v-model="activeTab"
+        type="radio"
+        name="server-edit-tabs"
+        value="installation"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        :aria-label="tabDirty.installation ? 'Installation (unsaved changes)' : 'Installation'"
+      />
+      <!-- Installation -->
+      <div v-show="activeTab === 'installation'" id="server-edit-panel-installation" role="tabpanel" aria-labelledby="server-edit-tab-installation" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <!-- Archive -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -763,8 +927,20 @@ onUnmounted(() => {
           </span>
         </div>
       </div>
+      </div>
 
+      <input
+        id="server-edit-tab-connection"
+        v-model="activeTab"
+        type="radio"
+        name="server-edit-tabs"
+        value="connection"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        :aria-label="tabDirty.connection ? 'Connection (unsaved changes)' : 'Connection'"
+      />
       <!-- Connection -->
+      <div v-show="activeTab === 'connection'" id="server-edit-panel-connection" role="tabpanel" aria-labelledby="server-edit-tab-connection" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
           <h2 class="card-title">Connection</h2>
@@ -822,7 +998,20 @@ onUnmounted(() => {
           </label>
         </div>
       </div>
+      </div>
 
+      <input
+        id="server-edit-tab-configuration"
+        v-model="activeTab"
+        type="radio"
+        name="server-edit-tabs"
+        value="configuration"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        :aria-label="tabDirty.configuration ? 'Configuration (unsaved changes)' : 'Configuration'"
+      />
+      <!-- Configuration -->
+      <div v-show="activeTab === 'configuration'" id="server-edit-panel-configuration" role="tabpanel" aria-labelledby="server-edit-tab-configuration" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <!-- Server Config -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -962,7 +1151,21 @@ onUnmounted(() => {
           </template>
         </div>
       </section>
+      </div>
 
+      <input
+        id="server-edit-tab-files"
+        v-if="isEdit"
+        v-model="activeTab"
+        type="radio"
+        name="server-edit-tabs"
+        value="files"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        aria-label="Files"
+      />
+      <!-- Files -->
+      <div v-if="isEdit" v-show="activeTab === 'files'" id="server-edit-panel-files" role="tabpanel" aria-labelledby="server-edit-tab-files" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <LibraryFileAttachments
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
         :key="`files-${routeGeneration}`"
@@ -971,7 +1174,20 @@ onUnmounted(() => {
         :disabled="fileActionsBusy || archiveUploading || loading"
         @update:attached="attachedLibraryFiles = $event"
       />
+      </div>
 
+      <input
+        id="server-edit-tab-scripts"
+        v-model="activeTab"
+        type="radio"
+        name="server-edit-tabs"
+        value="scripts"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        :aria-label="tabDirty.scripts ? 'Scripts (unsaved changes)' : 'Scripts'"
+      />
+      <!-- Scripts -->
+      <div v-show="activeTab === 'scripts'" id="server-edit-panel-scripts" role="tabpanel" aria-labelledby="server-edit-tab-scripts" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
       <ServerScriptReview
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
         :key="`script-review-${routeGeneration}`"
@@ -1014,19 +1230,21 @@ onUnmounted(() => {
         @change="scripts = $event"
         @update:blockly="blockly = $event"
       />
+      </div>
+      </div>
 
-      <!-- Actions -->
-      <div class="flex gap-2">
-        <button type="submit" class="btn btn-primary" :disabled="fileActionsBusy || scriptReviewBusy || scriptReviewUncertain">
-          <span v-if="saving" class="loading loading-spinner loading-sm"></span>
-          {{ isEdit ? 'Save Changes' : 'Create Server' }}
-        </button>
-        <router-link
-          :to="isEdit ? `/servers/${route.params.id}` : '/servers'"
-          class="btn btn-ghost"
-        >
-          Cancel
-        </router-link>
+      <!-- Sticky save bar: always visible below the tab panels. -->
+      <div class="sticky bottom-0 z-30 flex flex-col gap-2 border-t border-base-300 bg-base-100/95 px-4 py-3 backdrop-blur">
+        <div v-if="formError" role="alert" class="alert alert-error text-sm py-2">{{ formError }}</div>
+        <div class="flex flex-wrap items-center gap-3">
+          <span v-if="formDirty" class="text-xs opacity-70">Unsaved changes</span>
+          <div class="flex-1"></div>
+          <button type="submit" class="btn btn-primary" :disabled="fileActionsBusy || scriptReviewBusy || scriptReviewUncertain">
+            <span v-if="saving" class="loading loading-spinner loading-sm"></span>
+            {{ isEdit ? 'Save Changes' : 'Create Server' }}
+          </button>
+          <button type="button" class="btn btn-ghost" :disabled="saving" @click="cancelForm">Cancel</button>
+        </div>
       </div>
     </form>
   </PageLayout>

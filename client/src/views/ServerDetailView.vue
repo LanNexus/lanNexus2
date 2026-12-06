@@ -40,22 +40,6 @@ const detailTabs = computed<{ key: DetailTab; label: string }[]>(() => [
   ...(isAdmin.value ? [{ key: 'diagnostics' as const, label: 'Diagnostics' }] : []),
 ]);
 
-function navigateTabs(event: KeyboardEvent) {
-  const tabs = detailTabs.value;
-  const current = tabs.findIndex((tab) => tab.key === activeTab.value);
-  let index = current;
-  if (event.key === 'ArrowRight') index = (current + 1) % tabs.length;
-  else if (event.key === 'ArrowLeft') index = (current - 1 + tabs.length) % tabs.length;
-  else if (event.key === 'Home') index = 0;
-  else if (event.key === 'End') index = tabs.length - 1;
-  else return;
-  event.preventDefault();
-  const tab = tabs[index];
-  if (!tab) return;
-  activeTab.value = tab.key;
-  (event.currentTarget as HTMLElement).querySelector<HTMLElement>(`#server-tab-${tab.key}`)?.focus();
-}
-
 async function configureRcon() {
   if (!isAdmin.value || server.value?.id !== parseId()) return;
   const id = server.value.id;
@@ -542,55 +526,26 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div role="tablist" aria-label="Server sections" class="tabs tabs-bordered flex w-full flex-nowrap overflow-x-auto mb-4" @keydown="navigateTabs">
-        <button
-          v-for="tab in detailTabs"
-          :id="`server-tab-${tab.key}`"
-          :key="tab.key"
-          type="button"
-          role="tab"
+      <div class="tabs tabs-boxed w-full grid-cols-none flex-nowrap overflow-x-auto mb-4">
+        <input
+          id="server-tab-overview"
+          v-model="activeTab"
+          type="radio"
+          name="server-detail-tabs"
+          value="overview"
+          autocomplete="off"
           class="tab min-w-max flex-1 whitespace-nowrap"
-          :class="{ 'tab-active': activeTab === tab.key }"
-          :aria-selected="activeTab === tab.key"
-          :aria-controls="`server-panel-${tab.key}`"
-          :tabindex="activeTab === tab.key ? 0 : -1"
-          @click="activeTab = tab.key"
-        >{{ tab.label }}</button>
-      </div>
-
-      <div id="server-panel-overview" v-show="activeTab === 'overview'" role="tabpanel" aria-labelledby="server-tab-overview">
-      <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
-        <!-- Live query controls; the query values merge into the details grid below. -->
-        <div v-if="isAdmin && gamedigType" class="mb-4">
-          <div class="flex flex-wrap items-center justify-end gap-3">
-            <div v-if="liveStatus" class="flex flex-wrap items-center gap-2 mr-auto">
-              <span
-                class="badge"
-                :class="liveStatus.online ? 'badge-success' : 'badge-error'"
-              >
-                {{ liveStatus.online ? 'Online' : 'Offline' }}
-              </span>
-              <span class="text-sm font-medium">
-                {{ liveStatus.name || 'Unknown server' }}
-              </span>
-            </div>
-            <button class="btn btn-sm relative" :disabled="statusLoading" @click="queryStatus">
-              <span class="inline-flex items-center gap-2" :class="{ invisible: statusLoading }">
-                <RefreshCw :size="16" />
-                Query Status
-              </span>
-              <span v-if="statusLoading" class="loading loading-spinner loading-xs absolute inset-0 m-auto" aria-label="Querying status"></span>
-            </button>
-          </div>
-
-          <div v-if="statusError" class="alert alert-error text-sm py-2 mt-3">
-            {{ statusError }}
-          </div>
-
-          <p v-if="!liveStatus && !statusError && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mt-3">
-            Live status refreshes automatically once the server is running.
-          </p>
+          aria-label="Overview"
+        />
+        <div id="server-panel-overview" v-show="activeTab === 'overview'" role="tabpanel" aria-labelledby="server-tab-overview" class="tab-content bg-base-100 p-6">
+        <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
+        <!-- Live query feedback; the query values merge into the details grid below. -->
+        <div v-if="isAdmin && gamedigType && statusError" class="alert alert-error text-sm py-2 mb-4">
+          {{ statusError }}
         </div>
+        <p v-else-if="isAdmin && gamedigType && !liveStatus && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mb-4">
+          Live status refreshes automatically once the server is running.
+        </p>
 
         <p v-if="server.description" class="text-sm opacity-70 mb-4 whitespace-pre-wrap break-words">
           {{ server.description }}
@@ -632,6 +587,25 @@ onUnmounted(() => {
               </router-link>
               <span v-else>-</span>
             </dd>
+          </div>
+          <div v-if="isAdmin && gamedigType" class="flex justify-between gap-4">
+            <dt class="opacity-60 text-sm">Queried</dt>
+            <dd class="font-medium text-sm flex items-center gap-2">
+              {{ formatDateTime(liveStatus?.queriedAt ?? null) }}
+              <button class="btn btn-xs btn-outline relative" :disabled="statusLoading" @click="queryStatus">
+                <span class="inline-flex items-center gap-1" :class="{ invisible: statusLoading }">
+                  <RefreshCw :size="12" />
+                  Query Status
+                </span>
+                <span v-if="statusLoading" class="loading loading-spinner loading-xs absolute inset-0 m-auto" aria-label="Querying status"></span>
+              </button>
+            </dd>
+          </div>
+          <!-- Keeps Agent in the right column when the Queried row is hidden. -->
+          <div v-else class="hidden md:block" aria-hidden="true"></div>
+          <div class="flex justify-between gap-4">
+            <dt class="opacity-60 text-sm">Executable</dt>
+            <dd class="font-mono text-sm">{{ server.executable || '-' }}</dd>
           </div>
           <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">Agent</dt>
@@ -700,10 +674,6 @@ onUnmounted(() => {
             </dd>
           </div>
           <div class="flex justify-between gap-4">
-            <dt class="opacity-60 text-sm">Executable</dt>
-            <dd class="font-mono text-sm">{{ server.executable || '-' }}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
             <dt class="opacity-60 text-sm">SteamCMD App ID</dt>
             <dd class="font-mono text-sm">{{ server.steamAppId || '-' }}</dd>
           </div>
@@ -754,10 +724,6 @@ onUnmounted(() => {
               <dt class="opacity-60 text-sm">Connect</dt>
               <dd class="font-mono text-sm">{{ liveStatus.connect }}</dd>
             </div>
-            <div class="flex justify-between gap-4">
-              <dt class="opacity-60 text-sm">Queried</dt>
-              <dd class="font-medium text-sm">{{ formatDateTime(liveStatus.queriedAt) }}</dd>
-            </div>
           </template>
         </dl>
 
@@ -784,10 +750,19 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-
       </div>
 
-      <div id="server-panel-configuration" v-show="activeTab === 'configuration'" role="tabpanel" aria-labelledby="server-tab-configuration">
+      <input
+        id="server-tab-configuration"
+        v-model="activeTab"
+        type="radio"
+        name="server-detail-tabs"
+        value="configuration"
+        autocomplete="off"
+        class="tab min-w-max flex-1 whitespace-nowrap"
+        aria-label="Configuration"
+      />
+      <div id="server-panel-configuration" v-show="activeTab === 'configuration'" role="tabpanel" aria-labelledby="server-tab-configuration" class="tab-content bg-base-100 p-6">
 
       <ServerConfiguration
         :key="server.id"
@@ -850,7 +825,8 @@ onUnmounted(() => {
       </section>
       </div>
 
-      <div v-if="isAdmin" id="server-panel-management" v-show="activeTab === 'management'" role="tabpanel" aria-labelledby="server-tab-management">
+      <input id="server-tab-management" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="management" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Management" />
+      <div v-if="isAdmin" id="server-panel-management" v-show="activeTab === 'management'" role="tabpanel" aria-labelledby="server-tab-management" class="tab-content bg-base-100 p-6">
         <section class="bg-base-100 rounded-lg p-6 shadow mb-6" aria-labelledby="server-management-heading">
           <h2 id="server-management-heading" class="text-lg font-semibold mb-4">Server management</h2>
           <div class="flex flex-wrap gap-2">
@@ -876,11 +852,13 @@ onUnmounted(() => {
         </section>
       </div>
 
-      <div id="server-panel-console" v-show="activeTab === 'console'" role="tabpanel" aria-labelledby="server-tab-console">
+      <input id="server-tab-console" v-model="activeTab" type="radio" name="server-detail-tabs" value="console" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Console" />
+      <div id="server-panel-console" v-show="activeTab === 'console'" role="tabpanel" aria-labelledby="server-tab-console" class="tab-content bg-base-100 p-6">
       <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" ref="rconConsole" :server="server" :is-admin="isAdmin" @configure="configureRcon" />
       </div>
 
-      <div id="server-panel-files" v-show="activeTab === 'files'" role="tabpanel" aria-labelledby="server-tab-files">
+      <input id="server-tab-files" v-model="activeTab" type="radio" name="server-detail-tabs" value="files" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Files" />
+      <div id="server-panel-files" v-show="activeTab === 'files'" role="tabpanel" aria-labelledby="server-tab-files" class="tab-content bg-base-100 p-6">
       <LibraryFileAttachments
         v-if="server.id === parseId()"
         :target="{ kind: 'server', id: server.id }"
@@ -891,7 +869,8 @@ onUnmounted(() => {
       />
       </div>
 
-      <div v-if="isAdmin" id="server-panel-diagnostics" v-show="activeTab === 'diagnostics'" role="tabpanel" aria-labelledby="server-tab-diagnostics">
+      <input id="server-tab-diagnostics" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="diagnostics" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Diagnostics" />
+      <div v-if="isAdmin" id="server-panel-diagnostics" v-show="activeTab === 'diagnostics'" role="tabpanel" aria-labelledby="server-tab-diagnostics" class="tab-content bg-base-100 p-6">
       <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
 
       <RunScriptPreviews
@@ -903,6 +882,7 @@ onUnmounted(() => {
         :server-library-files="attachedLibraryFiles"
         show-agent-defaults
       />
+      </div>
       </div>
     </template>
 
