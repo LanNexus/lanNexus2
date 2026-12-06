@@ -109,9 +109,12 @@ test('stopping waits for agent confirmation', () => {
 test('live status lives in overview and refreshes automatically while running', () => {
   const overview = detailElements.find((node) => attribute(node, 'id') === 'server-panel-overview')!;
   const diagnostics = detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!;
-  const isLiveStatusTitle = (node: ElementNode) => node.tag === 'h2' && text(node) === 'Live Status';
-  expect(elements(overview.children).some(isLiveStatusTitle)).toBe(true);
-  expect(elements(diagnostics.children).some(isLiveStatusTitle)).toBe(false);
+  const isQueryButton = (node: ElementNode) => node.tag === 'button' && text(node) === 'Query Status';
+  expect(elements(overview.children).some(isQueryButton)).toBe(true);
+  expect(elements(diagnostics.children).some(isQueryButton)).toBe(false);
+  // The live query controls sit at the top of the single Overview card.
+  const overviewChildren = overview.children.filter((node) => node.type === NodeTypes.ELEMENT) as ElementNode[];
+  expect(elements([overviewChildren[0]!]).some(isQueryButton)).toBe(true);
   // Polling is gated on the overview tab, page visibility, and a running server.
   expect(source).toContain("activeTab.value === 'overview' && pageVisible.value && canAutoQueryStatus.value");
   expect(source).toContain("server.value?.status === 'running'");
@@ -119,6 +122,19 @@ test('live status lives in overview and refreshes automatically while running', 
   expect(source).toContain('stopLiveStatusPolling');
   // Stale live data is dropped when the server stops.
   expect(source).toContain('store.invalidateLiveStatus()');
+  // Live and stored data share one card and one players value; no duplicate rows.
+  expect(source).toContain('playersDisplay');
+  expect(source).not.toContain('Current Players');
+  expect(source).not.toContain('Max Players');
+  const overviewCards = overview.children.filter((node) => node.type === NodeTypes.ELEMENT);
+  expect(overviewCards).toHaveLength(1);
+});
+
+test('live players render as an avatar grid with best-effort profile matching', () => {
+  expect(template).toContain('grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4');
+  expect(source).toContain('playerAvatar(player.name)');
+  expect(source).toContain('getGameSessions(gameId, true)');
+  expect(source).toContain("getAvatarUrl(match?.avatarOptions || { seed: name || 'player' }, 'svg')");
 });
 
 test('diagnostics lists server logs above the script previews', () => {

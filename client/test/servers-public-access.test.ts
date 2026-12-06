@@ -18,7 +18,8 @@ function directive(node: ElementNode, name: string, argument?: string): string |
 function elements(nodes: TemplateChildNode[], adminOnly = false): { node: ElementNode; adminOnly: boolean }[] {
   return nodes.flatMap((node) => {
     if (node.type !== NodeTypes.ELEMENT) return [];
-    const guarded = adminOnly || directive(node, 'if') === 'isAdmin';
+    const guard = directive(node, 'if');
+    const guarded = adminOnly || (guard !== undefined && guard.split('&&').some((part) => part.trim() === 'isAdmin'));
     return [{ node, adminOnly: guarded }, ...elements(node.children, guarded)];
   });
 }
