@@ -106,6 +106,28 @@ test('stopping waits for agent confirmation', () => {
   expect(template).toContain('Stop requested. Waiting for the agent to confirm the process has stopped.');
 });
 
+test('live status lives in overview and refreshes automatically while running', () => {
+  const overview = detailElements.find((node) => attribute(node, 'id') === 'server-panel-overview')!;
+  const diagnostics = detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!;
+  const isLiveStatusTitle = (node: ElementNode) => node.tag === 'h2' && text(node) === 'Live Status';
+  expect(elements(overview.children).some(isLiveStatusTitle)).toBe(true);
+  expect(elements(diagnostics.children).some(isLiveStatusTitle)).toBe(false);
+  // Polling is gated on the overview tab, page visibility, and a running server.
+  expect(source).toContain("activeTab.value === 'overview' && pageVisible.value && canAutoQueryStatus.value");
+  expect(source).toContain("server.value?.status === 'running'");
+  expect(source).toContain('setInterval');
+  expect(source).toContain('stopLiveStatusPolling');
+  // Stale live data is dropped when the server stops.
+  expect(source).toContain('store.invalidateLiveStatus()');
+});
+
+test('diagnostics lists server logs above the script previews', () => {
+  const diagnostics = detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!;
+  const tags = diagnostics.children.filter((node) => node.type === NodeTypes.ELEMENT).map((node) => (node as ElementNode).tag);
+  expect(tags.indexOf('ServerLogs')).toBeGreaterThanOrEqual(0);
+  expect(tags.indexOf('ServerLogs')).toBeLessThan(tags.indexOf('RunScriptPreviews'));
+});
+
 test.each([
   ['start', 'start'], ['stop', 'stop'], ['restart', 'restart'],
   ['install', 'installation'], ['uninstall', 'installation'], ['reinstall', 'reinstall'],

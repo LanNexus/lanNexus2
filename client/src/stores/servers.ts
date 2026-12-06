@@ -379,6 +379,7 @@ export const useServersStore = defineStore('servers', () => {
     deleteConfig,
     saveConfigContent,
     fetchLiveStatus,
+    invalidateLiveStatus,
     installServer,
     uninstallServer,
     startServer,

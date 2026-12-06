@@ -284,6 +284,47 @@ async function queryStatus() {
   }
 }
 
+// Live status auto-refresh. The API caches GameDig queries for 10 seconds,
+// so polling at the same cadence keeps Overview current without extra probes.
+const LIVE_STATUS_REFRESH_MS = 10_000;
+const pageVisible = ref(document.visibilityState !== 'hidden');
+let liveStatusTimer: ReturnType<typeof setInterval> | null = null;
+
+const canAutoQueryStatus = computed(() =>
+  isAdmin.value && !!gamedigType.value && !!server.value?.agent?.ip &&
+  server.value?.id === parseId() && server.value?.status === 'running');
+
+const liveStatusPolling = computed(() =>
+  activeTab.value === 'overview' && pageVisible.value && canAutoQueryStatus.value);
+
+function stopLiveStatusPolling() {
+  if (liveStatusTimer !== null) {
+    clearInterval(liveStatusTimer);
+    liveStatusTimer = null;
+  }
+}
+
+watch(liveStatusPolling, (active) => {
+  stopLiveStatusPolling();
+  if (!active) return;
+  if (!statusLoading.value) void queryStatus();
+  liveStatusTimer = setInterval(() => {
+    if (!statusLoading.value) void queryStatus();
+  }, LIVE_STATUS_REFRESH_MS);
+}, { immediate: true });
+
+// A stopped server cannot answer queries; drop stale live data.
+watch(() => server.value?.status, (status, previous) => {
+  if (status === 'stopped' && previous !== undefined && previous !== 'stopped') {
+    store.invalidateLiveStatus();
+    statusError.value = '';
+  }
+});
+
+function onVisibilityChange() {
+  pageVisible.value = document.visibilityState !== 'hidden';
+}
+
 async function runLifecycle(action: 'install' | 'uninstall' | 'reinstall' | 'start' | 'stop' | 'restart') {
   if (!showStaffDetails.value || agentEditor.value?.saving) return;
   const id = parseId();
@@ -361,6 +402,7 @@ async function handleClone() {
 }
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', onVisibilityChange);
   await loadServer();
 });
 
@@ -379,6 +421,8 @@ watch(
 );
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  stopLiveStatusPolling();
   agentEditor.value = null;
   store.clearCurrent();
   store.clearConfigs();
@@ -442,7 +486,7 @@ onUnmounted(() => {
               </span>
             </div>
           </div>
-          <section class="border-t border-base-300 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 lg:shrink-0" aria-label="Server controls">
+          <section class="border-t border-base-300 pt-4 lg:border-t-0 lg:pt-0 lg:shrink-0" aria-label="Server controls">
             <div class="flex flex-wrap gap-2 lg:justify-end" role="group" aria-label="Lifecycle controls">
               <button v-if="server.installStatus === 'installing'" class="btn btn-outline" disabled>Installing...</button>
               <button v-else-if="server.status === 'stopping'" class="btn btn-outline" disabled>Stopping...</button>
@@ -629,6 +673,110 @@ onUnmounted(() => {
         </dl>
       </div>
 
+      <!-- Live Status -->
+      <div v-if="isAdmin" class="card bg-base-100 shadow-md mb-6">
+        <div class="card-body">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="card-title">Live Status</h2>
+              <p class="text-sm opacity-60">
+                {{ gamedigType ? 'Queried over the game network protocol. Refreshes automatically while the server is running and this tab is visible.' : 'Network status is unavailable without GameDig. The status badge tracks the server process.' }}
+              </p>
+            </div>
+            <button v-if="gamedigType" class="btn btn-sm relative" :disabled="statusLoading" @click="queryStatus">
+              <span class="inline-flex items-center gap-2" :class="{ invisible: statusLoading }">
+                <RefreshCw :size="16" />
+                Query Status
+              </span>
+              <span v-if="statusLoading" class="loading loading-spinner loading-xs absolute inset-0 m-auto" aria-label="Querying status"></span>
+            </button>
+          </div>
+
+          <div v-if="gamedigType && statusError" class="alert alert-error text-sm py-2 mt-3">
+            {{ statusError }}
+          </div>
+
+          <p v-if="gamedigType && !liveStatus && !statusError && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mt-3">
+            Live status refreshes automatically once the server is running.
+          </p>
+
+          <div v-if="gamedigType && liveStatus" class="mt-4">
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+              <span
+                class="badge"
+                :class="liveStatus.online ? 'badge-success' : 'badge-error'"
+              >
+                {{ liveStatus.online ? 'Online' : 'Offline' }}
+              </span>
+              <span class="text-sm font-medium">
+                {{ liveStatus.name || 'Unknown server' }}
+              </span>
+            </div>
+
+            <dl class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div>
+                <dt class="opacity-60 text-xs">Map</dt>
+                <dd class="font-medium">{{ liveStatus.map || '-' }}</dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Players</dt>
+                <dd class="font-medium">
+                  {{ liveStatus.playerCount }}/{{ liveStatus.maxPlayers }}
+                </dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Ping</dt>
+                <dd class="font-medium">{{ liveStatus.ping }} ms</dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Version</dt>
+                <dd class="font-medium">{{ liveStatus.version || '-' }}</dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Host</dt>
+                <dd class="font-medium font-mono">
+                  {{ liveStatus.host
+                  }}<template v-if="liveStatus.port">:{{ liveStatus.port }}</template>
+                </dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Protocol</dt>
+                <dd class="font-medium">{{ liveStatus.type }}</dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Password</dt>
+                <dd class="font-medium">{{ liveStatus.password ? 'Yes' : 'No' }}</dd>
+              </div>
+              <div>
+                <dt class="opacity-60 text-xs">Queried</dt>
+                <dd class="font-medium">{{ formatDateTime(liveStatus.queriedAt) }}</dd>
+              </div>
+            </dl>
+
+            <div v-if="liveStatus.players.length" class="mt-4">
+              <h3 class="text-xs font-semibold opacity-50 uppercase tracking-wide mb-2">
+                Players
+              </h3>
+              <div class="flex flex-wrap gap-2">
+                <span
+                  v-for="(player, index) in liveStatus.players"
+                  :key="`${player.name}-${index}`"
+                  class="badge badge-sm"
+                >
+                  {{ player.name
+                  }}<template v-if="player.score != null"> · {{ player.score }}</template>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="liveStatus.connect" class="mt-4">
+              <span class="text-xs opacity-60 mr-2">Connect:</span>
+              <code class="text-sm font-mono">{{ liveStatus.connect }}</code>
+            </div>
+          </div>
+        </div>
+      </div>
+
       </div>
 
       <div id="server-panel-configuration" v-show="activeTab === 'configuration'" role="tabpanel" aria-labelledby="server-tab-configuration">
@@ -736,6 +884,8 @@ onUnmounted(() => {
       </div>
 
       <div v-if="isAdmin" id="server-panel-diagnostics" v-show="activeTab === 'diagnostics'" role="tabpanel" aria-labelledby="server-tab-diagnostics">
+      <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
+
       <RunScriptPreviews
         v-if="isAdmin"
         :key="server.id"
@@ -745,105 +895,6 @@ onUnmounted(() => {
         :server-library-files="attachedLibraryFiles"
         show-agent-defaults
       />
-
-      <!-- Live Status -->
-      <div v-if="isAdmin" class="card bg-base-100 shadow-md mb-6">
-        <div class="card-body">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="card-title">Live Status</h2>
-              <p class="text-sm opacity-60">
-                {{ gamedigType ? 'Query the running server over its network protocol.' : 'Network status is unavailable without GameDig. The status badge tracks the server process.' }}
-              </p>
-            </div>
-            <button v-if="gamedigType" class="btn btn-sm" :disabled="statusLoading" @click="queryStatus">
-              <span v-if="statusLoading" class="loading loading-spinner loading-xs"></span>
-              <RefreshCw :size="16" />
-              Query Status
-            </button>
-          </div>
-
-          <div v-if="gamedigType && statusError" class="alert alert-error text-sm py-2 mt-3">
-            {{ statusError }}
-          </div>
-
-          <div v-if="gamedigType && liveStatus" class="mt-4">
-            <div class="flex flex-wrap items-center gap-2 mb-3">
-              <span
-                class="badge"
-                :class="liveStatus.online ? 'badge-success' : 'badge-error'"
-              >
-                {{ liveStatus.online ? 'Online' : 'Offline' }}
-              </span>
-              <span class="text-sm font-medium">
-                {{ liveStatus.name || 'Unknown server' }}
-              </span>
-            </div>
-
-            <dl class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-              <div>
-                <dt class="opacity-60 text-xs">Map</dt>
-                <dd class="font-medium">{{ liveStatus.map || '-' }}</dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Players</dt>
-                <dd class="font-medium">
-                  {{ liveStatus.playerCount }}/{{ liveStatus.maxPlayers }}
-                </dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Ping</dt>
-                <dd class="font-medium">{{ liveStatus.ping }} ms</dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Version</dt>
-                <dd class="font-medium">{{ liveStatus.version || '-' }}</dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Host</dt>
-                <dd class="font-medium font-mono">
-                  {{ liveStatus.host
-                  }}<template v-if="liveStatus.port">:{{ liveStatus.port }}</template>
-                </dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Protocol</dt>
-                <dd class="font-medium">{{ liveStatus.type }}</dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Password</dt>
-                <dd class="font-medium">{{ liveStatus.password ? 'Yes' : 'No' }}</dd>
-              </div>
-              <div>
-                <dt class="opacity-60 text-xs">Queried</dt>
-                <dd class="font-medium">{{ formatDateTime(liveStatus.queriedAt) }}</dd>
-              </div>
-            </dl>
-
-            <div v-if="liveStatus.players.length" class="mt-4">
-              <h3 class="text-xs font-semibold opacity-50 uppercase tracking-wide mb-2">
-                Players
-              </h3>
-              <div class="flex flex-wrap gap-2">
-                <span
-                  v-for="(player, index) in liveStatus.players"
-                  :key="`${player.name}-${index}`"
-                  class="badge badge-sm"
-                >
-                  {{ player.name
-                  }}<template v-if="player.score != null"> · {{ player.score }}</template>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="liveStatus.connect" class="mt-4">
-              <span class="text-xs opacity-60 mr-2">Connect:</span>
-              <code class="text-sm font-mono">{{ liveStatus.connect }}</code>
-            </div>
-          </div>
-        </div>
-      </div>
-      <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
       </div>
     </template>
 
