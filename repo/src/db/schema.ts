@@ -54,6 +54,29 @@ export const CREATE_SERVER_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_servers_sha256 ON servers(sha256);',
 ];
 
+export const CREATE_REPOSITORY_REVISIONS_TABLES = [
+  `CREATE TABLE IF NOT EXISTS repository_items (
+    kind TEXT NOT NULL CHECK (kind IN ('game', 'server')),
+    item_id TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    PRIMARY KEY (kind, item_id),
+    UNIQUE (kind, item_id, generation)
+  );`,
+  `CREATE TABLE IF NOT EXISTS repository_revisions (
+    kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    manifest TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kind, item_id, generation, revision),
+    FOREIGN KEY (kind, item_id, generation)
+      REFERENCES repository_items(kind, item_id, generation) ON DELETE CASCADE
+  );`,
+];
+
 export interface GameRow {
   id: string;
   name: string;

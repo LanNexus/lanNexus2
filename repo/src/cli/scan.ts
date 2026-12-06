@@ -6,6 +6,7 @@ import { createIngestService } from '@/ingest/ingest.service';
 import { createServerIngestService } from '@/ingest/servers-ingest';
 import { createScanService } from '@/ingest/scan.service';
 import { createServerScanService } from '@/ingest/servers-scan';
+import { recoverRevisions } from '@/ingest/revision-recovery';
 import { logger } from '@/shared/logger';
 import { ProcessLock } from '@/shared/lock';
 
@@ -39,6 +40,7 @@ const prune = !process.argv.includes('--no-prune');
 let games;
 let servers;
 try {
+  await recoverRevisions(config, db);
   [games, servers] = await Promise.all([gameScan.run({ prune }), serverScan.run({ prune })]);
 } catch (err) {
   db.close();

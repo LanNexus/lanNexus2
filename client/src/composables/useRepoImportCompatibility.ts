@@ -1,5 +1,5 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue';
-import { getRepoImportCompatibility, type RepoImportCompatibility } from '../api/repos';
+import { getRepoImportCompatibility, type RepoImportCompatibility, type RepoRevisionSelection } from '../api/repos';
 
 type Item = { id: string; name: string; size: number };
 
@@ -8,10 +8,10 @@ export function useRepoImportCompatibility<T extends Item>(
   routeKey: () => string,
   session: () => string,
   kind: 'game' | 'server',
-  start: (repoId: number, item: T) => Promise<boolean>,
+  start: (repoId: number, item: T, selectedRevision?: RepoRevisionSelection) => Promise<boolean>,
   onStarted: (item: T) => void,
 ) {
-  const pending = ref<{ repoId: number; item: T; compatibility: RepoImportCompatibility } | null>(null);
+  const pending = ref<{ repoId: number; item: T; compatibility: RepoImportCompatibility; selectedRevision?: RepoRevisionSelection } | null>(null);
   const busyId = ref<string | null>(null);
   const error = ref('');
   let generation = 0;
@@ -25,10 +25,10 @@ export function useRepoImportCompatibility<T extends Item>(
   watch([repoId, routeKey, session], () => { cancel(); error.value = ''; }, { flush: 'sync' });
   onScopeDispose(cancel);
 
-  async function begin(id: number, item: T, request: number) {
+  async function begin(id: number, item: T, request: number, selectedRevision?: RepoRevisionSelection) {
     pending.value = null;
     try {
-      const started = await start(id, item);
+      const started = await start(id, item, selectedRevision);
       if (started && request === generation) onStarted(item);
     } catch (exception: any) {
       if (request === generation) {
@@ -39,19 +39,19 @@ export function useRepoImportCompatibility<T extends Item>(
     }
   }
 
-  async function check(item: T, selectedRepoId = repoId.value) {
+  async function check(item: T, selectedRepoId = repoId.value, selectedRevision?: RepoRevisionSelection) {
     if (busyId.value !== null) return;
     const id = selectedRepoId;
     const request = ++generation;
     busyId.value = item.id;
     error.value = '';
     try {
-      const compatibility = await getRepoImportCompatibility(id, kind, item.id);
+      const compatibility = await getRepoImportCompatibility(id, kind, item.id, selectedRevision);
       if (request !== generation) return;
       if (compatibility.status === 'compatible') {
-        await begin(id, item, request);
+        await begin(id, item, request, selectedRevision);
       } else {
-        pending.value = { repoId: id, item, compatibility };
+        pending.value = { repoId: id, item, compatibility, ...(selectedRevision ? { selectedRevision } : {}) };
       }
     } catch (exception: any) {
       if (request === generation) {
@@ -65,7 +65,7 @@ export function useRepoImportCompatibility<T extends Item>(
   async function confirm() {
     const selection = pending.value;
     if (!selection) return;
-    await begin(selection.repoId, selection.item as T, generation);
+    await begin(selection.repoId, selection.item as T, generation, selection.selectedRevision);
   }
 
   return { pending, busyId, error, check, confirm, cancel };

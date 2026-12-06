@@ -8,7 +8,7 @@ import { useRepoImportsStore } from '../stores/repo-imports';
 import { useAuthStore } from '../stores/auth';
 import { listGames } from '../api/games';
 import type { Game } from '../api/games';
-import type { RemoteGameSummary, RepoUploadJob } from '../api/repos';
+import type { RemoteGameSummary, RepoPublicationTarget, RepoUploadJob } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
@@ -16,6 +16,8 @@ import RepoCompatibilityWarning from '../components/RepoCompatibilityWarning.vue
 import { useRepoImportCompatibility } from '../composables/useRepoImportCompatibility';
 import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
 import RepoUploadProgress from '../components/RepoUploadProgress.vue';
+import RepoRevisionHistory from '../components/RepoRevisionHistory.vue';
+import RepoGameUpgradeMatches from '../components/RepoGameUpgradeMatches.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
@@ -52,16 +54,17 @@ const repoUploadJobs = computed(() => store.uploadJobs
 const visibleUploadJobs = computed(() => {
   const seen = new Set<string>();
   return repoUploadJobs.value.filter((job) => {
-    if (seen.has(job.gameId)) return false;
-    seen.add(job.gameId);
+    const key = job.target ? `target:${job.target.itemId}` : `game:${job.gameId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
     if (job.status === 'succeeded') {
-      return !remoteGames.value.some((game) => game.id === job.gameId);
+      return !remoteGames.value.some((game) => game.id === (job.target?.itemId ?? job.gameId));
     }
     return true;
   });
 });
 const visibleRemoteGames = computed(() => remoteGames.value.filter(
-  (game) => !visibleUploadJobs.value.some((job) => job.gameId === game.id),
+  (game) => !visibleUploadJobs.value.some((job) => !job.target && job.gameId === game.id),
 ));
 
 function uploadImage(job: Extract<RepoUploadJob, { kind: 'game' }>): string | null {
@@ -71,12 +74,13 @@ function uploadImage(job: Extract<RepoUploadJob, { kind: 'game' }>): string | nu
 }
 
 // Write access is gated on the repo having a stored upload token.
-const canWrite = computed(() => Boolean(repo.value?.hasAuthToken));
+const canWrite = computed(() => auth.user?.role === 'admin' && Boolean(repo.value?.hasAuthToken));
 
 // Details modal state
 const showDetails = ref(false);
 const detailsLoading = ref(false);
 const selectedGame = ref<RemoteGameSummary | null>(null);
+const history = ref<InstanceType<typeof RepoRevisionHistory> | null>(null);
 
 // Upload modal state. Local games are fetched directly from the API (not the
 // global games store) so this search never leaks into the Games page.
@@ -86,6 +90,8 @@ const uploadGames = ref<Game[]>([]);
 const uploadLoading = ref(false);
 const selectedLocalGame = ref<Game | null>(null);
 const uploadError = ref('');
+const uploadTarget = ref<RepoPublicationTarget | null>(null);
+const processedTargetJobs = new Set<string>();
 
 // Remove confirmation state
 const showRemove = ref(false);
@@ -170,6 +176,17 @@ async function openDetails(game: RemoteGameSummary) {
   }
 }
 
+async function refreshSelectedGame(refreshList = true) {
+  const id = repoId.value;
+  const game = selectedGame.value;
+  if (!game) return;
+  if (refreshList) await loadRemoteGames();
+  const detail = await store.fetchRemoteGame(id, game.id);
+  if (detail && id === repoId.value && showDetails.value && selectedGame.value?.id === game.id) {
+    selectedGame.value = { ...detail, size: detail.size || game.size };
+  }
+}
+
 function closeDetails() {
   cancelImport();
   showDetails.value = false;
@@ -179,7 +196,7 @@ function closeDetails() {
 const { pending: importWarning, busyId: importBusyId, error: importError,
   check: importSelected, confirm: confirmImport, cancel: cancelImport } = useRepoImportCompatibility<RemoteGameSummary>(
   repoId, () => String(route.params.id), () => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, 'game',
-  (id, game) => imports.start(id, 'game', game),
+  (id, game, revision) => imports.start(id, 'game', game, revision),
   (game) => { if (selectedGame.value?.id === game.id) closeDetails(); },
 );
 
@@ -198,7 +215,10 @@ async function loadLocalGames() {
     if (requestId !== uploadRequestId) return;
     uploadGames.value = result.items;
   } catch {
-    if (requestId === uploadRequestId) uploadGames.value = [];
+    if (requestId === uploadRequestId) {
+      uploadGames.value = [];
+      uploadError.value = 'Could not load local games.';
+    }
   } finally {
     if (requestId === uploadRequestId) uploadLoading.value = false;
   }
@@ -211,11 +231,12 @@ function onUploadSearchInput() {
   }, 300);
 }
 
-function openUpload() {
+function openUpload(target?: RepoPublicationTarget) {
   uploadSearch.value = '';
   uploadError.value = '';
   selectedLocalGame.value = null;
   uploadGames.value = [];
+  uploadTarget.value = target ?? null;
   showUpload.value = true;
   void loadLocalGames();
 }
@@ -225,6 +246,7 @@ function closeUpload() {
   selectedLocalGame.value = null;
   uploadError.value = '';
   uploadSearch.value = '';
+  uploadTarget.value = null;
   // Invalidate any in-flight search response so it cannot repopulate the list
   // after the modal closes.
   uploadRequestId += 1;
@@ -237,11 +259,16 @@ async function confirmUpload() {
   const id = repoId.value;
   uploadError.value = '';
   try {
-    await store.uploadGameToRepo(id, game.id);
+    await store.uploadGameToRepo(id, game.id, uploadTarget.value ?? undefined);
     if (id !== repoId.value || auth.user?.role !== 'admin') return;
     closeUpload();
   } catch (e: any) {
     if (id !== repoId.value || auth.user?.role !== 'admin') return;
+    if (e?.response?.status === 409 && uploadTarget.value) {
+      closeUpload();
+      void history.value?.refresh('The repository changed. History was refreshed; choose the target again.');
+      return;
+    }
     uploadError.value =
       e?.response?.data?.message ||
       'Could not confirm the upload was accepted. Check upload status and the repository before trying again.';
@@ -257,6 +284,20 @@ watch(
     }
   },
 );
+
+watch(repoUploadJobs, (jobs) => {
+  for (const job of jobs) {
+    if (!job.target || job.status === 'running' || processedTargetJobs.has(job.id)) continue;
+    if (job.target.itemId !== selectedGame.value?.id || !showDetails.value || !history.value) continue;
+    processedTargetJobs.add(job.id);
+    if (job.status === 'succeeded' || job.error?.code === 'CONFLICT') {
+      void history.value?.refresh(job.status === 'succeeded'
+        ? 'New version published.'
+        : 'The repository changed. History was refreshed; choose the target again.');
+      if (job.status === 'succeeded') void refreshSelectedGame(false);
+    }
+  }
+});
 
 watch(() => auth.user?.role, (role) => {
   if (role === 'admin') return;
@@ -354,7 +395,7 @@ onUnmounted(() => {
     <template #actions>
       <router-link to="/repos" class="btn btn-sm btn-ghost">Repositories</router-link>
       <router-link :to="`/repos/${repoId}/servers`" class="btn btn-sm btn-ghost">Servers</router-link>
-      <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload">
+      <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload()">
         <Upload :size="16" />
         Upload Game
       </button>
@@ -423,6 +464,7 @@ onUnmounted(() => {
           </figure>
           <div class="card-body p-4 flex flex-col gap-2 flex-1">
             <h3 class="font-semibold text-sm leading-snug line-clamp-2">{{ job.gameName }}</h3>
+            <p v-if="job.target" class="text-xs break-all">Target: {{ job.target.itemId }} (revision {{ job.target.expectedLatestRevision }})</p>
             <RepoUploadProgress :job="job" />
             <p v-if="job.status === 'succeeded'" class="text-xs opacity-70">
               Upload completed. The game is not in the current page or search results.
@@ -568,6 +610,13 @@ onUnmounted(() => {
             <p class="font-mono text-xs break-all">{{ selectedGame.sha256 }}</p>
           </div>
         </div>
+        <RepoRevisionHistory ref="history" :key="`${repoId}:${selectedGame.id}`" :repo-id="repoId"
+          kind="game" :item-id="selectedGame.id" :item-name="selectedGame.name" :can-write="canWrite"
+          :import-disabled="importBusyId !== null || imports.isImporting(repoId, 'game', selectedGame.id)"
+          @import="revision => importSelected(selectedGame!, repoId, revision)"
+          @publish="openUpload" @changed="refreshSelectedGame()" />
+        <RepoGameUpgradeMatches v-if="auth.user?.role === 'admin'" :key="`${repoId}:${selectedGame.id}`"
+          :repo-id="repoId" :item-id="selectedGame.id" />
       </template>
 
       <div v-if="importError" role="alert" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
@@ -595,18 +644,20 @@ onUnmounted(() => {
   <div v-if="showUpload" class="modal modal-open" @click.self="closeUpload">
     <div class="modal-box max-w-xl">
       <div class="flex items-start justify-between gap-4">
-        <h3 class="font-bold text-lg">Upload Game</h3>
+        <h3 class="font-bold text-lg">{{ uploadTarget ? 'Publish New Version' : 'Upload Game' }}</h3>
         <button class="btn btn-sm btn-ghost btn-square" aria-label="Close upload" @click="closeUpload">
           <X :size="16" />
         </button>
       </div>
       <p class="text-sm opacity-70 mt-1">
-        Choose a game from your local library to upload to this repository.
+        <template v-if="uploadTarget">Publish a local game to {{ selectedGame?.name }} ({{ uploadTarget.itemId }}), based on revision {{ uploadTarget.expectedLatestRevision }}.</template>
+        <template v-else>Choose a game from your local library to upload to this repository.</template>
       </p>
 
       <input
         v-model="uploadSearch"
         type="text"
+        aria-label="Search local games"
         placeholder="Search local games..."
         class="input input-bordered input-sm w-full mt-4"
         @input="onUploadSearchInput"
@@ -631,6 +682,7 @@ onUnmounted(() => {
                 : 'border-base-300 hover:bg-base-200'
             "
             :disabled="store.isUploading(repoId, game.id)"
+            :aria-pressed="selectedLocalGame?.id === game.id"
             @click="selectedLocalGame = game"
           >
             <span class="flex-1 min-w-0">
@@ -661,7 +713,7 @@ onUnmounted(() => {
             v-if="selectedLocalGame && store.isUploading(repoId, selectedLocalGame.id)"
             class="loading loading-spinner loading-xs"
           ></span>
-          Upload
+          {{ uploadTarget ? 'Publish version' : 'Upload' }}
         </button>
       </div>
     </div>

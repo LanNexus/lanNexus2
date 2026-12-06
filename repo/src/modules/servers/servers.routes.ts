@@ -4,6 +4,7 @@ import type { Database } from 'bun:sqlite';
 import type { ServerIngestService } from '@/ingest/servers-ingest';
 import { requireAuthToken } from '@/shared/auth';
 import { createServersController } from './servers.controller';
+import { createRevisionsController } from '../revisions.controller';
 
 export function createServersRouter(deps: {
   config: AppConfig;
@@ -12,9 +13,15 @@ export function createServersRouter(deps: {
 }) {
   const router = new Hono();
   const controller = createServersController(deps);
+  const revisions = createRevisionsController(deps.db, 'server', deps.config.REPO_SERVER_ZIPS_DIR);
   const writeAuth = requireAuthToken(deps.config.REPO_AUTH_TOKEN);
 
   router.get('/', controller.list);
+  router.get('/:id/versions', revisions.list);
+  router.post('/:id/versions', writeAuth, controller.upload);
+  router.get('/:id/versions/:generation/:revision/manifest', revisions.manifest);
+  router.get('/:id/versions/:generation/:revision/download', revisions.download);
+  router.post('/:id/versions/:generation/:revision/promote', writeAuth, controller.promote);
   router.get('/:id/manifest', controller.getManifest);
   router.get('/:id/download', controller.download);
   router.get('/:id', controller.get);

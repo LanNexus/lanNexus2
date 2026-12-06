@@ -3,6 +3,8 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { countAll, getGameById } from '@/db/games.repository';
+import { listRevisions } from '@/db/revisions.repository';
+import { revisionSnapshotPath } from '@/ingest/revision-snapshot';
 import {
   createTestContext,
   PUBLIC_URL,
@@ -94,6 +96,10 @@ describe('POST /games', () => {
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'new.png'))).toBe(true);
     expect(existsSync(path.join(ctx.config.REPO_IMAGES_DIR, 'game-1', 'old.png'))).toBe(false);
     expect(countAll(ctx.db)).toBe(1);
+    expect(listRevisions(ctx.db, 'game', 'game-1').map((revision) => revision.sha256))
+      .toEqual([sha256(v2), sha256(v1)]);
+    expect(readFileSync(revisionSnapshotPath(ctx.config.REPO_ZIPS_DIR, sha256(v1)))).toEqual(Buffer.from(v1));
+    expect(readFileSync(revisionSnapshotPath(ctx.config.REPO_ZIPS_DIR, sha256(v2)))).toEqual(Buffer.from(v2));
   });
 
   it('preserves created_at and ingested_at when re-ingesting changed bytes', async () => {
@@ -243,7 +249,8 @@ describe('POST /games', () => {
     expect(row?.name).toBe('Old Name');
     expect(row?.sha256).toBe(sha256(v1));
 
-    expect(readdirSync(ctx.config.REPO_ZIPS_DIR)).toEqual(['game-1.zip']);
+    expect(readdirSync(ctx.config.REPO_ZIPS_DIR).sort()).toEqual(['.revisions', 'game-1.zip']);
+    expect(listRevisions(ctx.db, 'game', 'game-1').map((revision) => revision.sha256)).toEqual([sha256(v1)]);
     expect(readdirSync(ctx.config.REPO_IMAGES_DIR)).toEqual(['game-1']);
   });
 });

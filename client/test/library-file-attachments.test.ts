@@ -4,7 +4,7 @@ import * as Vue from 'vue';
 import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { createPinia, setActivePinia } from 'pinia';
 import { api } from '../src/api/axios';
-import { attachLibraryFile, detachLibraryFile, listAttachedLibraryFiles, listLibraryFiles, type LibraryFileTarget } from '../src/api/library-files';
+import { attachLibraryFile, detachLibraryFile, libraryFileIconUrl, listAttachedLibraryFiles, listLibraryFiles, type LibraryFileTarget } from '../src/api/library-files';
 import { useAuthStore } from '../src/stores/auth';
 import { formatBytes } from '../src/utils/format';
 
@@ -21,7 +21,7 @@ function templateRender(source: string, bindings: any = {}) {
   const code = template.code.replace(/import \{([^}]+)\} from "vue"/g, (_, names: string) => {
     for (const name of names.split(',')) {
       const [original, alias] = name.trim().split(/\s+as\s+/);
-      deps[alias ?? original!] = (Vue as Record<string, unknown>)[original!];
+      deps[alias ?? original!] = original === 'resolveComponent' ? (name: string) => name : (Vue as Record<string, unknown>)[original!];
     }
     return '';
   }).replace('export function render', 'function render');
@@ -54,7 +54,7 @@ function transport() {
 
 // Real compiled setup/template, Pinia and API; only HTTP transport and lifecycle
 // registration are supplied by the harness, as in library-files.test.ts.
-function panel(options: { role?: string | null; editable?: boolean; disabled?: boolean; showDownloads?: boolean; target?: LibraryFileTarget } = {}) {
+function panel(options: { role?: string | null; editable?: boolean; disabled?: boolean; showDownloads?: boolean; target?: LibraryFileTarget; layout?: 'list' | 'grid' } = {}) {
   setActivePinia(createPinia());
   const auth = useAuthStore();
   const role = options.role === undefined ? 'admin' : options.role;
@@ -65,13 +65,14 @@ function panel(options: { role?: string | null; editable?: boolean; disabled?: b
     editable: options.editable ?? true,
     disabled: options.disabled ?? false,
     showDownloads: options.showDownloads ?? true,
+    layout: options.layout ?? 'list',
   });
   const unmounted: (() => void)[] = [];
   const deps = {
     _defineComponent: Vue.defineComponent, computed: Vue.computed, ref: Vue.ref, watch: Vue.watch,
     onUnmounted: (fn: () => void) => unmounted.push(fn),
-    useAuthStore, attachLibraryFile, detachLibraryFile, listAttachedLibraryFiles, listLibraryFiles, formatBytes,
-    FormField: {}, Pagination: {},
+    useAuthStore, attachLibraryFile, detachLibraryFile, libraryFileIconUrl, listAttachedLibraryFiles, listLibraryFiles, formatBytes,
+    FormField: {}, Pagination: {}, Download: {}, Eye: {}, FileArchive: {},
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const scope = Vue.effectScope();
@@ -123,6 +124,30 @@ test('non-distribution files display names and descriptions without a download l
   expect(tree.some(node => node.type === 'p' && node.children === entry.name)).toBe(true);
   expect(tree.some(node => node.type === 'p' && node.children === entry.description)).toBe(true);
   expect(tree.some(node => node.type === 'span' && node.children === 'Not for Distribution')).toBe(true);
+});
+
+test('server grid links admins to archive browsing and uses the library preview with a fallback', async () => {
+  const view = panel({ role: 'admin', editable: false, layout: 'grid', target: { kind: 'server', id: 7 } });
+  await settle();
+  let tree = nodes(view.tree());
+  expect(tree.find(node => node.props?.['aria-label'] === 'Browse LAN tools')?.props.to).toEqual({
+    name: 'file-view', params: { id: 1 }, query: { server: '7' },
+  });
+  const image = tree.find(node => node.type === 'img');
+  expect(image?.props.src).toBe(libraryFileIconUrl(1));
+  image.props.onError();
+  tree = nodes(view.tree());
+  expect(tree.some(node => node.type === 'img')).toBe(false);
+  expect(tree.find(node => node.type === 'ul')?.props.class).toContain('sm:grid-cols-2');
+});
+
+test('server grid does not expose browse, previews or downloads for metadata-only attachments', async () => {
+  const view = panel({ role: 'moderator', editable: false, showDownloads: false, layout: 'grid', target: { kind: 'server', id: 7 } });
+  await settle();
+  view.state.attached.value = [{ ...entry, downloadUrl: undefined, notForDistribution: true }];
+  const tree = nodes(view.tree());
+  expect(tree.some(node => node.props?.['aria-label'] === 'Browse LAN tools')).toBe(false);
+  expect(tree.some(node => node.type === 'a' || node.type === 'img')).toBe(false);
 });
 
 test.each([null, 'user', 'moderator'])('editable flag never grants %s management access', async role => {
@@ -318,7 +343,7 @@ test('server form requires the loaded saved route target; detail remains readonl
   expect(await integration(detail, { server: { id: 7 }, parseId: () => 8, isAdmin: false })).toBeUndefined();
   for (const isAdmin of [false, true]) {
     const readonly = await integration(detail, { server: { id: 7 }, parseId: () => 7, isAdmin });
-    expect(readonly?.props).toMatchObject({ target: { kind: 'server', id: 7 }, 'show-downloads': isAdmin });
+    expect(readonly?.props).toMatchObject({ target: { kind: 'server', id: 7 }, 'show-downloads': isAdmin, layout: 'grid' });
     expect(readonly?.props.editable).toBeUndefined();
   }
 });

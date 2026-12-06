@@ -54,10 +54,12 @@ export interface ExportOptions {
   uploadsDir?: string;
   artworkPaths?: Partial<Record<typeof ARTWORK_FIELDS[number], string>>;
   libraryFiles?: PreparedLibraryFiles;
+  omitStatus?: boolean;
+  manifestId?: string;
 }
 
 /** Own admission and temporary artwork until the last ZIP consumer has finished. */
-export async function withPreparedGameExport<T>(game: Game, consume: (plan: GameExport, signal: AbortSignal) => Promise<T>, signal?: AbortSignal, existingLease?: TransferLease): Promise<T> {
+export async function withPreparedGameExport<T>(game: Game, consume: (plan: GameExport, signal: AbortSignal) => Promise<T>, signal?: AbortSignal, existingLease?: TransferLease, exportOptions: Pick<ExportOptions, 'omitStatus' | 'manifestId'> = {}): Promise<T> {
   const lease = existingLease ?? acquireTransferLease();
   assertTransferLease(lease);
   let directory: string | undefined;
@@ -81,7 +83,7 @@ export async function withPreparedGameExport<T>(game: Game, consume: (plan: Game
     const libraryFiles = await prepareLibraryFiles('game', game.id);
     try {
       cancel.throwIfAborted();
-      return await consume(exportGame(game, { artworkPaths, libraryFiles }), cancel);
+      return await consume(exportGame(game, { artworkPaths, libraryFiles, ...exportOptions }), cancel);
     } finally {
       await libraryFiles.release();
     }
@@ -97,8 +99,7 @@ export async function withPreparedGameExport<T>(game: Game, consume: (plan: Game
  * - images/*: image files
  * - archive/*: game archive file (if present)
  *
- * The export is dynamic — any new columns added to the games table
- * are automatically included in the manifest.
+ * The export is dynamic except for local pinned-revision provenance.
  */
 export function exportGame(game: Game, options: ExportOptions = {}): GameExport {
   const uploadsDir = options.uploadsDir ?? UPLOADS_DIR;
@@ -111,6 +112,9 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
   const manifest: Record<string, unknown> = { appVersion };
 
   for (const [key, value] of Object.entries(game)) {
+    if (options.omitStatus && key === 'status') continue;
+    if (key === 'sourceRepoGeneration' || key === 'sourceRevision' || key === 'sourceRevisionDigest') continue;
+
     const stagedPath = options.artworkPaths?.[key as typeof ARTWORK_FIELDS[number]];
     if (isLocalFileField(key, value) || stagedPath) {
       const url = value as string;
@@ -143,6 +147,7 @@ export function exportGame(game: Game, options: ExportOptions = {}): GameExport 
     }
   }
 
+  if (options.manifestId !== undefined) manifest.id = options.manifestId;
   const libraryFiles = options.libraryFiles ?? emptyLibraryFilesBundle();
   manifest.libraryFiles = libraryFiles.manifest;
   entries.push(...libraryFiles.entries);

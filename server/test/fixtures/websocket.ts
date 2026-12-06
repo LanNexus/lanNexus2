@@ -3,10 +3,11 @@ import express from 'express';
 import { WebSocket } from 'ws';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
-import { users } from '@/db/schema';
+import { games, servers, users } from '@/db/schema';
 import { createSession, invalidateSession } from '@/auth/session';
-import { initWebSocketServer } from '@/ws';
+import { broadcast, initWebSocketServer } from '@/ws';
 import { gamesRouter } from '@/modules/games/games.routes';
+import { ServerResource } from '@/modules/servers/servers.resource';
 import { errorHandler } from '@/middleware/error';
 import type { WSEvent } from '@/ws/events';
 
@@ -101,13 +102,34 @@ try {
     assert.deepEqual(browserEvent, desktopEvent);
     return desktopEvent;
   }
-  const created = await mutate('POST', '/', { name: 'Live game', type: 'archive', description: 'Initial' });
+  const created = await mutate('POST', '/', { name: 'Live game', type: 'archive', description: 'Initial', status: 'Published' });
   assert.equal(created.type, 'game:created');
+  assert.deepEqual([created.payload.sourceRepoGeneration, created.payload.sourceRevision, created.payload.sourceRevisionDigest], [null, null, null]);
   assert('id' in created.payload);
   const id = created.payload.id;
+  await db.update(games).set({ sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest' }).where(eq(games.id, id));
   const updated = await mutate('PATCH', `/${id}`, { name: 'Renamed live game', needsKey: true });
   assert.equal(updated.type, 'game:updated');
   assert('name' in updated.payload && updated.payload.name === 'Renamed live game');
+  assert.deepEqual([updated.payload.sourceRepoGeneration, updated.payload.sourceRevision, updated.payload.sourceRevisionDigest], ['generation', 7, 'digest']);
+
+  const [viewer] = await db.insert(users).values({ displayName: 'Viewer' }).returning();
+  assert(viewer);
+  const viewerSession = await createSession(viewer.id);
+  const viewerSocket = connect({ Cookie: `session=${viewerSession.token}` });
+  assert.equal((await nextEvent(viewerSocket)).type, 'connection:ready');
+  const [dedicated] = await db.insert(servers).values({ name: 'Server', gameId: id, sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest', play: 'secret', playBlockly: { secret: true } }).returning();
+  assert(dedicated);
+  const serverEvents = Promise.all([nextEvent(browser), nextEvent(client), nextEvent(viewerSocket)]);
+  broadcast({ type: 'server:created', payload: new ServerResource(dedicated).toArray() });
+  const [adminEvent, desktopEvent, viewerEvent] = await serverEvents;
+  assert.equal(adminEvent.type, 'server:created');
+  assert.equal(desktopEvent.type, 'server:created');
+  assert.equal(viewerEvent.type, 'server:created');
+  assert.deepEqual([viewerEvent.payload.sourceRepoGeneration, viewerEvent.payload.sourceRevision, viewerEvent.payload.sourceRevisionDigest], ['generation', 7, 'digest']);
+  assert.equal(adminEvent.payload.play, 'secret');
+  assert.equal(viewerEvent.payload.play, null);
+  assert.equal(viewerEvent.payload.playBlockly, null);
   const deleted = await mutate('DELETE', `/${id}`);
   assert.deepEqual(deleted, { type: 'game:deleted', payload: { id } });
 

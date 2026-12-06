@@ -44,6 +44,7 @@ export async function withResolvedLibraryFiles<Result>(
   files: ValidatedLibraryFile[],
   signal: AbortSignal,
   commit: (tx: Transaction, selections: LibraryFileSelections) => Result,
+  beforeCommit?: () => Promise<void>,
 ): Promise<{ value: Result; discarded: string[] }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const releases: Array<() => Promise<void>> = [];
@@ -110,6 +111,8 @@ export async function withResolvedLibraryFiles<Result>(
           canonical.set(key, prior);
         }
       }
+      signal.throwIfAborted();
+      await beforeCommit?.();
       signal.throwIfAborted();
       const value = db.transaction(tx => {
         for (const snapshot of snapshots.values()) {

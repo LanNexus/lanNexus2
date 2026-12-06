@@ -308,15 +308,15 @@ export async function importRepoGame(req: Request, res: Response) {
 /** Upload one of the local library's games to a registered repository. */
 export async function uploadRepoGame(req: Request, res: Response) {
   const { id } = req.params as unknown as { id: number };
-  const { gameId } = req.body as UploadRepoGameInput;
+  const { gameId, target } = req.body as UploadRepoGameInput;
   const repo = await findRepoOrFail(Number(id));
 
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
 
-  const releaseReservation = reserveRepoUpload(repo.id, game.id);
+  const releaseReservation = reserveRepoUpload(repo.id, game.id, 'game', target);
   try {
-    return await withTransferCancellation(req, res, signal => uploadLocalGameToRepo(repo, game, signal));
+    return await withTransferCancellation(req, res, signal => uploadLocalGameToRepo(repo, game, signal, { target }));
   } finally {
     releaseReservation();
   }

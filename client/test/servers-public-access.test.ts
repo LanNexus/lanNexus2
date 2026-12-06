@@ -77,9 +77,9 @@ test('server detail gives players connection information and reserves existing d
     expect(playerElements.some(({ node }) => directive(node, 'on', 'click') === handler)).toBe(false);
     expect(staffElements.filter(({ node }) => directive(node, 'on', 'click') === handler)).toHaveLength(1);
   }
-  expect(staff.children.some((node) => node.type === NodeTypes.ELEMENT && node.tag === 'section'
-    && node.props.some((prop) => prop.type === NodeTypes.ATTRIBUTE && prop.name === 'aria-labelledby'
-      && prop.value?.content === 'server-controls-heading'))).toBe(true);
+  expect(staffElements.some(({ node }) => node.tag === 'section'
+    && node.props.some((prop) => prop.type === NodeTypes.ATTRIBUTE && prop.name === 'aria-label'
+      && prop.value?.content === 'Server controls'))).toBe(true);
   for (const handler of ['handleExport', 'handleDelete', 'queryStatus']) {
     const controls = all.filter(({ node }) => directive(node, 'on', 'click') === handler);
     expect(controls).toHaveLength(1);

@@ -21,6 +21,9 @@ export const servers = sqliteTable('servers', {
   // purpose: deleting a repo must not mutate imported server history.
   sourceRepoId: integer('source_repo_id'),
   sourceServerId: text('source_server_id'),
+  sourceRepoGeneration: text('source_repo_generation'),
+  sourceRevision: integer('source_revision'),
+  sourceRevisionDigest: text('source_revision_digest'),
   archive: text('archive'),
   archiveChecksum: text('archive_checksum'),
   executable: text('executable'),

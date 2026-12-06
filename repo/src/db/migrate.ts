@@ -4,11 +4,13 @@ import {
   CREATE_INDEXES,
   CREATE_SERVERS_TABLE,
   CREATE_SERVER_INDEXES,
+  CREATE_REPOSITORY_REVISIONS_TABLES,
 } from './schema';
 
 const MIGRATIONS: Array<{ version: number; sql: string[] }> = [
   { version: 1, sql: [CREATE_GAMES_TABLE, ...CREATE_INDEXES] },
   { version: 2, sql: [CREATE_SERVERS_TABLE, ...CREATE_SERVER_INDEXES] },
+  { version: 3, sql: CREATE_REPOSITORY_REVISIONS_TABLES },
 ];
 
 /**

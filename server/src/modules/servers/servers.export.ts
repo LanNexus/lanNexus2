@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { RepoRevision } from '@/modules/repos/importer/revision-selection';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -47,6 +49,7 @@ export function exportServer(
   game: { id: string; name: string } | undefined,
   configs: ServerConfig[],
   libraryFiles: PreparedLibraryFiles = emptyLibraryFilesBundle(),
+  options: { omitStatus?: boolean; manifestId?: string } = {},
 ): ServerExport {
   const entries: ZipPlan['entries'] = [];
   const serverConfigLibraryFiles = resolveServerConfigFields(server.serverConfigFields, server.serverConfig)
@@ -87,6 +90,11 @@ export function exportServer(
       size: config.size,
     })),
   };
+  delete manifest.sourceRepoGeneration;
+  delete manifest.sourceRevision;
+  delete manifest.sourceRevisionDigest;
+  if (options.omitStatus) delete manifest.status;
+  if (options.manifestId !== undefined) manifest.id = options.manifestId;
   entries.push({ name: 'game-server.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
   entries.push(...libraryFiles.entries);
 
@@ -171,6 +179,8 @@ export interface ImportServerOptions {
   signal?: AbortSignal;
   lease?: TransferLease;
   expectedLibraryFiles?: LibraryFilesBundle;
+  expectedManifest?: unknown;
+  revision?: RepoRevision;
 }
 
 /**
@@ -218,6 +228,9 @@ export async function importServerFromPath(
       }
     });
     if (raw === undefined) throw new BadRequestError('Import zip is missing game-server.json');
+    if (opts.expectedManifest !== undefined && !isDeepStrictEqual(raw, opts.expectedManifest)) {
+      throw new BadRequestError('Embedded manifest does not match the selected revision');
+    }
 
     const parsed = serverManifestSchema.safeParse(raw);
     if (!parsed.success) {
@@ -323,6 +336,9 @@ export async function importServerFromPath(
           agentId,
           sourceRepoId: opts.sourceRepoId ?? null,
           sourceServerId: opts.sourceServerId ?? null,
+          sourceRepoGeneration: opts.revision?.generation ?? null,
+          sourceRevision: opts.revision?.revision ?? null,
+          sourceRevisionDigest: opts.revision?.sha256 ?? null,
           archive,
           archiveChecksum,
           executable: data.executable ?? null,

@@ -17,6 +17,9 @@ export interface SerializedGame {
   igdbId: string | null;
   sourceRepoId: number | null;
   sourceGameId: string | null;
+  sourceRepoGeneration: string | null;
+  sourceRevision: number | null;
+  sourceRevisionDigest: string | null;
   name: string;
   description: string | null;
   icon: string | null;
@@ -59,6 +62,9 @@ export interface SerializedServer {
   agentId: number | null;
   sourceRepoId: number | null;
   sourceServerId: string | null;
+  sourceRepoGeneration: string | null;
+  sourceRevision: number | null;
+  sourceRevisionDigest: string | null;
   archive: string | null;
   archiveChecksum: string | null;
   executable: string | null;

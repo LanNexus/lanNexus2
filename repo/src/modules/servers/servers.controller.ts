@@ -14,6 +14,8 @@ import { streamZip } from '../games/download';
 import { updateServerName } from './server-update';
 import { toDetail, toSummary } from './servers.resource';
 import { listServersSchema, updateServerSchema } from './servers.validation';
+import { parsePromotion } from '../promotion.validation';
+import { parsePublication } from '@/ingest/publication';
 
 export interface ServersControllerDeps {
   config: AppConfig;
@@ -75,7 +77,15 @@ export function createServersController(deps: ServersControllerDeps) {
     },
 
     async upload(c: Context) {
-      const result = await ingest.upload(c.req.raw);
+      const result = await ingest.upload(c.req.raw, c.req.param('id') ? parsePublication(c) : undefined);
+      const row = getServerById(db, result.id);
+      if (!row) throw new InternalError();
+      return c.json(toDetail(row, parseServerManifest(row.manifest), publicUrl), result.status);
+    },
+
+    async promote(c: Context) {
+      const input = await parsePromotion(c);
+      const result = await ingest.promote(input.id, input.generation, input.revision, input.expectedLatestRevision, c.req.raw.signal);
       const row = getServerById(db, result.id);
       if (!row) throw new InternalError();
       return c.json(toDetail(row, parseServerManifest(row.manifest), publicUrl), result.status);

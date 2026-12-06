@@ -30,6 +30,63 @@ function text(node: ElementNode): string {
     : child.type === NodeTypes.ELEMENT ? text(child) : '').join(' ').replace(/\s+/g, ' ').trim();
 }
 
+test('staff tabs retain their panels and restrict diagnostics and RCON settings to admins', () => {
+  const tablist = detailElements.find((node) => attribute(node, 'role') === 'tablist');
+  expect(tablist && directive(tablist, 'on', 'keydown')).toBe('navigateTabs');
+  for (const name of ['overview', 'configuration', 'files', 'console', 'diagnostics', 'management']) {
+    const panel = detailElements.find((node) => attribute(node, 'id') === `server-panel-${name}`)!;
+    expect(attribute(panel, 'role')).toBe('tabpanel');
+    expect(directive(panel, 'show')).toBe(`activeTab === '${name}'`);
+    expect(attribute(panel, 'aria-labelledby')).toBe(`server-tab-${name}`);
+  }
+  expect(directive(detailElements.find((node) => node.tag === 'RconSettings')!, 'if')).toBe('isAdmin && server.id === parseId()');
+  expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!, 'if')).toBe('isAdmin');
+  expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-panel-management')!, 'if')).toBe('isAdmin');
+  expect(source).toContain("activeTab.value = 'overview'");
+  expect(source).toContain('@configure="configureRcon"');
+  expect(source).toContain('@changed="rconSettingsChanged"');
+});
+
+test('lifecycle controls stay outside the tabs and deletion is isolated in management', () => {
+  const controls = detailElements.find((node) => attribute(node, 'aria-label') === 'Server controls')!;
+  for (const name of ['overview', 'configuration', 'files', 'console', 'diagnostics', 'management']) {
+    const panel = detailElements.find((node) => attribute(node, 'id') === `server-panel-${name}`)!;
+    expect(elements(panel.children)).not.toContain(controls);
+  }
+  const management = detailElements.find((node) => attribute(node, 'id') === 'server-panel-management')!;
+  const danger = elements(management.children).find((node) => attribute(node, 'aria-labelledby') === 'server-danger-heading')!;
+  expect(elements(danger.children).some((node) => directive(node, 'on', 'click') === 'handleDelete')).toBe(true);
+  expect(elements(management.children).some((node) => directive(node, 'on', 'click') === 'handleClone')).toBe(true);
+  expect(elements(management.children).some((node) => directive(node, 'on', 'click') === 'handleExport')).toBe(true);
+  expect(source).toContain('if (!confirm(`Delete server');
+});
+
+test('config files are listed in Configuration while library files remain in Files', () => {
+  const configuration = detailElements.find((node) => attribute(node, 'id') === 'server-panel-configuration')!;
+  const files = detailElements.find((node) => attribute(node, 'id') === 'server-panel-files')!;
+  const isConfigEdit = (node: ElementNode) => directive(node, 'bind', 'to')?.includes('server-config-edit');
+  expect(elements(configuration.children).filter(isConfigEdit)).toHaveLength(1);
+  expect(elements(files.children).filter(isConfigEdit)).toHaveLength(0);
+  expect(elements(files.children).some((node) => node.tag === 'LibraryFileAttachments')).toBe(true);
+});
+
+test('lifecycle actions are selected by installation and run state', () => {
+  const controls = detailElements.find((node) => attribute(node, 'aria-label') === 'Server controls')!;
+  const nodes = elements(controls.children);
+  expect(nodes.some((node) => directive(node, 'if') === "server.installStatus === 'installing'")).toBe(true);
+  expect(nodes.some((node) => directive(node, 'else-if') === "server.status === 'stopping'")).toBe(true);
+  const running = nodes.find((node) => directive(node, 'else-if') === "server.status === 'running' || server.status === 'starting'")!;
+  expect(elements(running.children).some((node) => directive(node, 'on', 'click') === "runLifecycle('stop')")).toBe(true);
+  expect(elements(running.children).some((node) => directive(node, 'if') === "server.status === 'running'" && directive(node, 'on', 'click') === "runLifecycle('restart')")).toBe(true);
+  const installed = nodes.find((node) => directive(node, 'else-if') === 'server.isInstalled')!;
+  expect(elements(installed.children).filter((node) => directive(node, 'on', 'click')?.startsWith('runLifecycle')).map((node) => text(node))).toEqual(['Start', 'Uninstall']);
+  expect(nodes.some((node) => directive(node, 'else') !== undefined)).toBe(false);
+  const install = nodes.find((node) => directive(node, 'on', 'click') === "runLifecycle('install')")!;
+  expect(install.props.some((prop) => prop.type === NodeTypes.DIRECTIVE && prop.name === 'else')).toBe(true);
+  const configuration = detailElements.find((node) => attribute(node, 'id') === 'server-panel-configuration')!;
+  expect(elements(configuration.children).some((node) => directive(node, 'on', 'click') === "runLifecycle('reinstall')")).toBe(true);
+});
+
 test('starting explains the query readiness gate and stop request on timeout', () => {
   const starting = template.slice(template.indexOf('<p v-if="server.status === \'starting\'"'), template.indexOf('<p v-else-if="server.status === \'running\'"'));
   expect(starting).toContain('v-if="server.gamedigType"');

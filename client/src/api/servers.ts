@@ -77,6 +77,9 @@ export interface Server {
   /** Provenance for servers imported from a remote repo. */
   sourceRepoId: number | null;
   sourceServerId: string | null;
+  sourceRepoGeneration: string | null;
+  sourceRevision: number | null;
+  sourceRevisionDigest: string | null;
   archive: string | null;
   archiveChecksum: string | null;
   steamAppId: string | null;

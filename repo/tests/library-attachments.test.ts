@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { readdirSync, watch } from 'node:fs';
+import { existsSync, readdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { unzipSync } from 'fflate';
 import { createIngestService } from '@/ingest/ingest.service';
@@ -93,8 +93,10 @@ for (const kind of ['games', 'servers'] as const) {
     function cleanStaging() {
       expect(readdirSync(ctx.config.REPO_TMP_DIR)).toEqual([]);
       for (const dir of [zipDir(), ctx.config.REPO_IMAGES_DIR]) {
-        expect(readdirSync(dir).filter((name) => name.startsWith('.'))).toEqual([]);
+        expect(readdirSync(dir).filter((name) => name.startsWith('.') && name !== '.revisions')).toEqual([]);
       }
+      const snapshots = path.join(zipDir(), '.revisions');
+      if (existsSync(snapshots)) expect(readdirSync(snapshots).filter((name) => name.startsWith('.stage-'))).toEqual([]);
     }
     beforeEach(() => { ctx = createTestContext(); });
     afterEach(() => ctx.cleanup());

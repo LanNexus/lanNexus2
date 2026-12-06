@@ -8,7 +8,7 @@ import { useRepoImportsStore } from '../stores/repo-imports';
 import { useAuthStore } from '../stores/auth';
 import { listServers } from '../api/servers';
 import type { Server as LocalServer } from '../api/servers';
-import type { RemoteServerSummary, RemoteServerDetail } from '../api/repos';
+import type { RemoteServerSummary, RemoteServerDetail, RepoPublicationTarget } from '../api/repos';
 import PageLayout from '../components/PageLayout.vue';
 import Pagination from '../components/Pagination.vue';
 import RepoImportProgress from '../components/RepoImportProgress.vue';
@@ -16,6 +16,7 @@ import RepoCompatibilityWarning from '../components/RepoCompatibilityWarning.vue
 import { useRepoImportCompatibility } from '../composables/useRepoImportCompatibility';
 import RepoUploadConnectionStatus from '../components/RepoUploadConnectionStatus.vue';
 import RepoUploadProgress from '../components/RepoUploadProgress.vue';
+import RepoRevisionHistory from '../components/RepoRevisionHistory.vue';
 import { formatBytes, formatDate } from '../utils/format';
 
 const router = useRouter();
@@ -45,12 +46,13 @@ const repoUploadJobs = computed(() => store.uploadJobs
     b.createdAt.localeCompare(a.createdAt)));
 
 // Write access is gated on the repo having a stored upload token.
-const canWrite = computed(() => Boolean(repo.value?.hasAuthToken));
+const canWrite = computed(() => auth.user?.role === 'admin' && Boolean(repo.value?.hasAuthToken));
 
 // Details modal state
 const showDetails = ref(false);
 const detailsLoading = ref(false);
 const selectedServer = ref<RemoteServerDetail | null>(null);
+const history = ref<InstanceType<typeof RepoRevisionHistory> | null>(null);
 
 // Upload modal state. Local servers are fetched directly from the API (not the
 // global servers store) so this search never leaks into the Servers page.
@@ -60,6 +62,8 @@ const uploadServers = ref<LocalServer[]>([]);
 const uploadLoading = ref(false);
 const selectedLocalServer = ref<LocalServer | null>(null);
 const uploadError = ref('');
+const uploadTarget = ref<RepoPublicationTarget | null>(null);
+const processedTargetJobs = new Set<string>();
 
 // Remove confirmation state
 const showRemove = ref(false);
@@ -135,6 +139,17 @@ async function openDetails(server: RemoteServerSummary) {
   }
 }
 
+async function refreshSelectedServer(refreshList = true) {
+  const id = repoId.value;
+  const server = selectedServer.value;
+  if (!server) return;
+  if (refreshList) await loadRemoteServers();
+  const detail = await store.fetchRemoteServer(id, server.id);
+  if (detail && id === repoId.value && showDetails.value && selectedServer.value?.id === server.id) {
+    selectedServer.value = { ...detail, size: detail.size || server.size };
+  }
+}
+
 function closeDetails() {
   cancelImport();
   showDetails.value = false;
@@ -144,7 +159,7 @@ function closeDetails() {
 const { pending: importWarning, busyId: importBusyId, error: importError,
   check: importSelected, confirm: confirmImport, cancel: cancelImport } = useRepoImportCompatibility<RemoteServerSummary>(
   repoId, () => String(route.params.id), () => `${auth.user?.id ?? ''}:${auth.user?.role ?? ''}`, 'server',
-  (id, server) => imports.start(id, 'server', server),
+  (id, server, revision) => imports.start(id, 'server', server, revision),
   (server) => { if (selectedServer.value?.id === server.id) closeDetails(); },
 );
 
@@ -163,7 +178,10 @@ async function loadLocalServers() {
     if (requestId !== uploadRequestId) return;
     uploadServers.value = result.items;
   } catch {
-    if (requestId === uploadRequestId) uploadServers.value = [];
+    if (requestId === uploadRequestId) {
+      uploadServers.value = [];
+      uploadError.value = 'Could not load local servers.';
+    }
   } finally {
     if (requestId === uploadRequestId) uploadLoading.value = false;
   }
@@ -176,11 +194,12 @@ function onUploadSearchInput() {
   }, 300);
 }
 
-function openUpload() {
+function openUpload(target?: RepoPublicationTarget) {
   uploadSearch.value = '';
   uploadError.value = '';
   selectedLocalServer.value = null;
   uploadServers.value = [];
+  uploadTarget.value = target ?? null;
   showUpload.value = true;
   void loadLocalServers();
 }
@@ -190,6 +209,7 @@ function closeUpload() {
   selectedLocalServer.value = null;
   uploadError.value = '';
   uploadSearch.value = '';
+  uploadTarget.value = null;
   // Invalidate any in-flight search response so it cannot repopulate the list
   // after the modal closes.
   uploadRequestId += 1;
@@ -202,11 +222,16 @@ async function confirmUpload() {
   if (!server || store.isUploadingServer(id, String(server.id))) return;
   uploadError.value = '';
   try {
-    const job = await store.uploadServerToRepo(id, String(server.id));
+    const job = await store.uploadServerToRepo(id, String(server.id), uploadTarget.value ?? undefined);
     if (!job || id !== repoId.value || selectedLocalServer.value?.id !== server.id) return;
     closeUpload();
   } catch (e: any) {
     if (id === repoId.value && selectedLocalServer.value?.id === server.id) {
+      if (e?.response?.status === 409 && uploadTarget.value) {
+        closeUpload();
+        void history.value?.refresh('The repository changed. History was refreshed; choose the target again.');
+        return;
+      }
       uploadError.value = e?.response?.data?.message ||
         'Could not confirm the upload was accepted. Check upload status before trying again.';
     }
@@ -219,6 +244,20 @@ watch(
     if (completed && completed !== previous && auth.user?.role === 'admin') void loadRemoteServers();
   },
 );
+
+watch(repoUploadJobs, (jobs) => {
+  for (const job of jobs) {
+    if (!job.target || job.status === 'running' || processedTargetJobs.has(job.id)) continue;
+    if (job.target.itemId !== selectedServer.value?.id || !showDetails.value || !history.value) continue;
+    processedTargetJobs.add(job.id);
+    if (job.status === 'succeeded' || job.error?.code === 'CONFLICT') {
+      void history.value?.refresh(job.status === 'succeeded'
+        ? 'New version published.'
+        : 'The repository changed. History was refreshed; choose the target again.');
+      if (job.status === 'succeeded') void refreshSelectedServer(false);
+    }
+  }
+});
 
 watch(() => auth.user?.role, (role) => {
   if (role === 'admin') return;
@@ -315,7 +354,7 @@ onUnmounted(() => {
     <template #actions>
       <router-link to="/repos" class="btn btn-sm btn-ghost">Repositories</router-link>
       <router-link :to="`/repos/${repoId}/games`" class="btn btn-sm btn-ghost">Games</router-link>
-      <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload">
+      <button v-if="canWrite" class="btn btn-sm btn-primary" @click="openUpload()">
         <Upload :size="16" />
         Upload Server
       </button>
@@ -340,6 +379,7 @@ onUnmounted(() => {
               Dismiss
             </button>
           </div>
+          <p v-if="job.target" class="text-xs break-all">Target: {{ job.target.itemId }} (revision {{ job.target.expectedLatestRevision }})</p>
           <RepoUploadProgress :job="job" />
         </div>
       </section>
@@ -548,6 +588,11 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+        <RepoRevisionHistory ref="history" :key="`${repoId}:${selectedServer.id}`" :repo-id="repoId"
+          kind="server" :item-id="selectedServer.id" :item-name="selectedServer.name" :can-write="canWrite"
+          :import-disabled="importBusyId !== null || imports.isImporting(repoId, 'server', selectedServer.id)"
+          @import="revision => importSelected(selectedServer!, repoId, revision)"
+          @publish="openUpload" @changed="refreshSelectedServer()" />
       </template>
 
       <div v-if="importError" role="alert" class="alert alert-error text-sm py-2 mt-4">{{ importError }}</div>
@@ -578,18 +623,20 @@ onUnmounted(() => {
   <div v-if="showUpload" class="modal modal-open" @click.self="closeUpload">
     <div class="modal-box max-w-xl">
       <div class="flex items-start justify-between gap-4">
-        <h3 class="font-bold text-lg">Upload Server</h3>
+        <h3 class="font-bold text-lg">{{ uploadTarget ? 'Publish New Version' : 'Upload Server' }}</h3>
         <button class="btn btn-sm btn-ghost btn-square" aria-label="Close upload" @click="closeUpload">
           <X :size="16" />
         </button>
       </div>
       <p class="text-sm opacity-70 mt-1">
-        Choose a server from your local library to upload to this repository.
+        <template v-if="uploadTarget">Publish a local server to {{ selectedServer?.name }} ({{ uploadTarget.itemId }}), based on revision {{ uploadTarget.expectedLatestRevision }}.</template>
+        <template v-else>Choose a server from your local library to upload to this repository.</template>
       </p>
 
       <input
         v-model="uploadSearch"
         type="text"
+        aria-label="Search local servers"
         placeholder="Search local servers..."
         class="input input-bordered input-sm w-full mt-4"
         @input="onUploadSearchInput"
@@ -613,6 +660,7 @@ onUnmounted(() => {
                 ? 'border-primary bg-primary/10'
                 : 'border-base-300 hover:bg-base-200'
             "
+            :aria-pressed="selectedLocalServer?.id === server.id"
             @click="selectedLocalServer = server"
           >
             <span class="flex-1 min-w-0">
@@ -647,7 +695,7 @@ onUnmounted(() => {
             v-if="selectedLocalServer && store.isUploadingServer(repoId, String(selectedLocalServer.id))"
             class="loading loading-spinner loading-xs"
           ></span>
-          Upload
+          {{ uploadTarget ? 'Publish version' : 'Upload' }}
         </button>
       </div>
     </div>

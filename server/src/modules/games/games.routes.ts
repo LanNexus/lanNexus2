@@ -29,6 +29,7 @@ import { listGameLibraryFiles, attachGameLibraryFile, detachGameLibraryFile } fr
 import { gameLibraryFilesParamsSchema, gameLibraryFileLinkParamsSchema } from '@/modules/library-files/library-file-links.validation';
 import { getGameServerConnection, listGameServersController, matchmakingRateLimit, noMatchmakingCache } from '@/modules/servers/servers.matchmaking.controller';
 import { matchmakingConnectionParamsSchema, matchmakingConnectionQuerySchema, matchmakingGameParamsSchema, matchmakingListQuerySchema } from '@/modules/servers/servers.matchmaking.validation';
+import { gameRepositoryUpgradeSchema, getGameRepositoryUpgrade, repositoryUpgradeNoStore, upgradeGameRepository } from '@/modules/repos/repository-upgrade';
 import {
   uploadImages,
   uploadGameArchive,
@@ -78,6 +79,8 @@ gamesRouter.post('/:id/get-or-start', authenticate, getOrStart);
 
 // Write operations (admin only)
 const adminOnly = authorize(role(ROLES.ADMIN));
+gamesRouter.get('/:id/repository-upgrade', repositoryUpgradeNoStore, authenticate, adminOnly, getGameRepositoryUpgrade);
+gamesRouter.post('/:id/repository-upgrade', repositoryUpgradeNoStore, authenticate, adminOnly, validate(gameRepositoryUpgradeSchema), upgradeGameRepository);
 
 const libraryFilesNoStore: RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');

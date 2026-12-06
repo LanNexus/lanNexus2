@@ -53,6 +53,7 @@ if (process.env.ARTWORK_ROUNDTRIP_CHILD !== '1') {
   const fixtureFetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     requests.push(url);
+    if (url === `${repoOrigin}/games/legacy/versions`) return new Response(null, { status: 404 });
     if (url === `${repoOrigin}/games/legacy/manifest`) return Response.json(manifest);
     if (url === `${repoOrigin}/games/legacy/download`) return new Response(new Uint8Array(zipBytes));
     if (url.startsWith(`${artworkOrigin}/`)) {
@@ -151,6 +152,7 @@ if (process.env.ARTWORK_ROUNDTRIP_CHILD !== '1') {
     await assertLocalImage(second.icon, png);
     await assertLocalImage(second.heroImage, gif);
     expect(requests).toEqual([
+      `${repoOrigin}/games/legacy/versions`,
       `${repoOrigin}/games/legacy/manifest`, `${repoOrigin}/games/legacy/download`,
     ]);
   });

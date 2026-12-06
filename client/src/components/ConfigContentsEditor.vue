@@ -30,26 +30,35 @@ let view: EditorView | undefined;
 let currentValue = props.modelValue;
 
 // CodeMirror owns its DOM, like Blockly: Vue owns only the adapter host and lifecycle.
+const dracula = {
+  background: '#1b1d26',
+  foreground: '#e6e6f0',
+  surface: '#242636',
+  muted: '#3b3f58',
+  primary: '#8b6bd9',
+  cyan: '#5ac8e6',
+  pink: '#ff5fa2',
+  comment: '#777b91',
+};
 const theme = EditorView.theme({
-  '&': { height: '100%', minHeight: '0', backgroundColor: 'oklch(var(--b1))', color: 'oklch(var(--bc))' },
-  '&.cm-focused': { outline: '2px solid oklch(var(--p))', outlineOffset: '2px' },
+  '&': { height: '100%', minHeight: '0', backgroundColor: dracula.background, color: dracula.foreground },
+  '&.cm-focused': { outline: `2px solid ${dracula.primary}`, outlineOffset: '2px' },
   '.cm-scroller': { overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.875rem' },
-  '.cm-content': { padding: '0.75rem 0', caretColor: 'oklch(var(--bc))' },
+  '.cm-content': { padding: '0.75rem 0', caretColor: dracula.foreground },
   '.cm-line': { padding: '0 0.75rem' },
-  '.cm-gutters': { backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc) / 0.7)', borderRight: '1px solid oklch(var(--b3))' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'oklch(var(--p) / 0.22)' },
-  '.cm-cursor': { borderLeftColor: 'oklch(var(--bc))' },
-  '.cm-tooltip.cm-tooltip-autocomplete': { backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc))', border: '1px solid oklch(var(--bc) / 0.35)' },
-  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'oklch(var(--p))', color: 'oklch(var(--pc))' },
+  '.cm-gutters': { backgroundColor: dracula.surface, color: dracula.comment, borderRight: `1px solid ${dracula.muted}` },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: dracula.muted },
+  '.cm-cursor': { borderLeftColor: dracula.foreground },
+  '.cm-tooltip.cm-tooltip-autocomplete': { backgroundColor: dracula.surface, color: dracula.foreground, border: `1px solid ${dracula.muted}` },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: dracula.primary, color: dracula.background },
   '.cm-completionDetail': { opacity: '1', fontStyle: 'normal', marginLeft: '0.75em' },
-});
+}, { dark: true });
 const highlighting = HighlightStyle.define([
-  { tag: [tags.string, tags.special(tags.string)], color: 'oklch(var(--bc))' },
-  // Mix with body text to keep light-theme accent tokens legible as small code text.
-  { tag: [tags.propertyName, tags.attributeName], color: 'color-mix(in oklch, oklch(var(--bc)) 60%, oklch(var(--p)))' },
-  { tag: [tags.keyword, tags.bool, tags.null, tags.tagName], color: 'color-mix(in oklch, oklch(var(--bc)) 60%, oklch(var(--s)))' },
-  { tag: [tags.number, tags.atom], color: 'color-mix(in oklch, oklch(var(--bc)) 60%, oklch(var(--a)))' },
-  { tag: tags.comment, color: 'oklch(var(--bc) / 0.7)', fontStyle: 'italic' },
+  { tag: [tags.string, tags.special(tags.string)], color: '#f1fa8c' },
+  { tag: [tags.propertyName, tags.attributeName], color: dracula.cyan },
+  { tag: [tags.keyword, tags.bool, tags.null, tags.tagName], color: dracula.pink },
+  { tag: [tags.number, tags.atom], color: dracula.primary },
+  { tag: tags.comment, color: dracula.comment, fontStyle: 'italic' },
 ]);
 function languageExtension(plain: boolean) {
   return plain ? [] : configEditorLanguageExtension(detectConfigEditorLanguage(props.filename));

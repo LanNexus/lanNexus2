@@ -23,6 +23,7 @@ import {
 import { remoteServerId, remoteServerManifestSchema } from './servers.manifest-map';
 import { acquireTransferLease } from '@/shared/utils/transfer-admission';
 import type { RepoImportOptions } from '@/modules/repos/importer/import-progress';
+import { selectRepoRevision, selectVerifiedRepoRevision } from './revision-selection';
 
 const MANIFEST_MAX_BYTES = 1_000_000;
 
@@ -55,10 +56,16 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
   const [repo] = await db.select().from(repos).where(eq(repos.id, repoId)).limit(1);
   if (!repo) throw new NotFoundError('Repository not found');
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
+  const itemUrl = `${baseUrl}/servers/${encodeURIComponent(remoteServerIdParam)}`;
+  const revisionOptions = { timeoutMs: env.REPO_HTTP_TIMEOUT_MS, denyPrivate: env.REPO_SSRF_DENY_PRIVATE, signal };
+  const revision = options?.selectedRevision
+    ? await selectVerifiedRepoRevision(itemUrl, revisionOptions, options.selectedRevision)
+    : await selectRepoRevision(itemUrl, revisionOptions);
+  const selectedUrl = revision ? `${itemUrl}/versions/${revision.generation}/${revision.revision}` : itemUrl;
 
   // 1. Fetch and validate the manifest (fail fast before downloading).
   const manifestResponse = await safeFetch(
-    `${baseUrl}/servers/${remoteServerIdParam}/manifest`,
+    `${selectedUrl}/manifest`,
     {
       timeoutMs: env.REPO_HTTP_TIMEOUT_MS,
       denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
@@ -106,7 +113,7 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lannexus-import-'));
     const tempZip = path.join(directory, 'export.zip');
     const downloadResponse = await safeFetch(
-      `${baseUrl}/servers/${remoteServerIdParam}/download`,
+      `${selectedUrl}/download`,
       {
         timeoutMs: env.REPO_IMPORT_TIMEOUT_MS,
         denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
@@ -129,9 +136,9 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
     }
 
     await streamResponseToFile(downloadResponse, tempZip, env.REPO_IMPORT_MAX_BYTES, options && {
-      listedBytes: options.listedBytes,
+      listedBytes: revision?.size ?? options.listedBytes,
       onProgress: download => options.onProgress({ phase: 'downloading', download }),
-    });
+    }, { signal, expected: revision ?? undefined });
     if (!isZipFile(tempZip)) {
       throw new BadRequestError('Repository did not return a valid ZIP archive');
     }
@@ -147,6 +154,8 @@ export async function importServerFromRepo(repoId: number, remoteServerIdParam: 
       signal,
       lease,
       expectedLibraryFiles: parsed.data.libraryFiles ?? { version: 1, items: [] },
+      expectedManifest: revision ? manifestJson : undefined,
+      revision: revision ?? undefined,
     });
 
     const resource = ServerResource.make(server);

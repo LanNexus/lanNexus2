@@ -125,12 +125,17 @@ export const navItems: NavItem[] = [
 
 /**
  * Build Vue Router routes from the nav items.
- * Every nav item is a leaf route; items with `nav: false` are still registered.
+ * Items with `nav: false` are still registered; the config editor is nested
+ * beneath server detail so the underlying page remains mounted.
  */
 export function buildRoutes(): RouteRecordRaw[] {
-  return navItems.map(({ path, name, component }) => ({
+  const editor = navItems.find((item) => item.name === 'server-config-edit')!;
+  return navItems.filter((item) => item.name !== 'server-config-edit').map(({ path, name, component }) => ({
     path,
     name,
     component,
+    ...(name === 'server-detail' ? {
+      children: [{ path: 'configs/:configId/edit', name: editor.name, component: editor.component }],
+    } : {}),
   })) as RouteRecordRaw[];
 }

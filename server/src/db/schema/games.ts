@@ -10,6 +10,9 @@ export const games = sqliteTable('games', {
   // purpose: deleting a repo must not mutate imported game history.
   sourceRepoId: integer('source_repo_id'),
   sourceGameId: text('source_game_id'),
+  sourceRepoGeneration: text('source_repo_generation'),
+  sourceRevision: integer('source_revision'),
+  sourceRevisionDigest: text('source_revision_digest'),
   name: text('name').notNull(),
   description: text('description'),
   icon: text('icon'),

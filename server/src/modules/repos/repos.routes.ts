@@ -5,7 +5,9 @@ import { authorize } from '../../shared/permissions/authorize';
 import { role, ROLES } from '../../shared/permissions';
 import { createRepoServerUploadJob, createRepoUploadJob, getRepoGameUploadJobs, getRepoUploadJobs } from '@/modules/repos/upload-jobs.controller';
 import { createRepoGameImportJob, createRepoServerImportJob, getRepoImportJobs } from '@/modules/repos/import-jobs.controller';
-import { checkGameCompatibility, checkServerCompatibility } from '@/modules/repos/repos.compatibility';
+import { checkGameCompatibility, checkServerCompatibility, compatibilityQuerySchema } from '@/modules/repos/repos.compatibility';
+import { listGameRevisions, listServerRevisions, getGameRevisionManifest, getServerRevisionManifest, promoteGameRevision, promoteServerRevision } from './repo-revisions.controller';
+import { gameRevisionListParamsSchema, serverRevisionListParamsSchema, gameRevisionParamsSchema, serverRevisionParamsSchema, revisionListQuerySchema, emptyRevisionQuerySchema, promoteRevisionSchema } from './repo-revisions.validation';
 import {
   createRepoSchema,
   updateRepoSchema,
@@ -135,7 +137,10 @@ reposRouter.get(
   validate(repoGameParamsSchema, 'params'),
   getRemoteGame,
 );
-reposRouter.get('/:id/games/:gameId/compatibility', authenticate, adminOnly, validate(repoGameParamsSchema, 'params'), checkGameCompatibility);
+reposRouter.get('/:id/games/:gameId/compatibility', authenticate, adminOnly, validate(repoGameParamsSchema, 'params'), validate(compatibilityQuerySchema, 'query'), checkGameCompatibility);
+reposRouter.get('/:id/games/:gameId/versions', authenticate, adminOnly, validate(gameRevisionListParamsSchema, 'params'), validate(revisionListQuerySchema, 'query'), listGameRevisions);
+reposRouter.get('/:id/games/:gameId/versions/:generation/:revision/manifest', authenticate, adminOnly, validate(gameRevisionParamsSchema, 'params'), validate(emptyRevisionQuerySchema, 'query'), getGameRevisionManifest);
+reposRouter.post('/:id/games/:gameId/versions/:generation/:revision/promote', authenticate, adminOnly, validate(gameRevisionParamsSchema, 'params'), validate(emptyRevisionQuerySchema, 'query'), validate(promoteRevisionSchema), promoteGameRevision);
 reposRouter.get(
   '/:id/games/:gameId/images/:file',
   authenticate,
@@ -199,7 +204,10 @@ reposRouter.get(
   validate(repoServerParamsSchema, 'params'),
   getRemoteServer,
 );
-reposRouter.get('/:id/servers/:serverId/compatibility', authenticate, adminOnly, validate(repoServerParamsSchema, 'params'), checkServerCompatibility);
+reposRouter.get('/:id/servers/:serverId/compatibility', authenticate, adminOnly, validate(repoServerParamsSchema, 'params'), validate(compatibilityQuerySchema, 'query'), checkServerCompatibility);
+reposRouter.get('/:id/servers/:serverId/versions', authenticate, adminOnly, validate(serverRevisionListParamsSchema, 'params'), validate(revisionListQuerySchema, 'query'), listServerRevisions);
+reposRouter.get('/:id/servers/:serverId/versions/:generation/:revision/manifest', authenticate, adminOnly, validate(serverRevisionParamsSchema, 'params'), validate(emptyRevisionQuerySchema, 'query'), getServerRevisionManifest);
+reposRouter.post('/:id/servers/:serverId/versions/:generation/:revision/promote', authenticate, adminOnly, validate(serverRevisionParamsSchema, 'params'), validate(emptyRevisionQuerySchema, 'query'), validate(promoteRevisionSchema), promoteServerRevision);
 reposRouter.post(
   '/:id/servers/:serverId/import',
   authenticate,

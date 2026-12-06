@@ -9,6 +9,7 @@ import PageLayout from '../components/PageLayout.vue';
 import GameKeys from '../components/GameKeys.vue';
 import LibraryFileAttachments from '../components/LibraryFileAttachments.vue';
 import RunScriptPreviews from '../components/RunScriptPreviews.vue';
+import GameRepositoryUpgrade from '../components/GameRepositoryUpgrade.vue';
 import type { PlaySession } from '../api/play-sessions';
 import { getAvatarUrl } from '../api/avatars';
 import type { Game } from '../api/games';
@@ -36,6 +37,7 @@ const deleting = ref(false);
 const actionLoading = ref(false);
 const exporting = ref(false);
 const now = ref(Date.now());
+const attachmentsRevision = ref(0);
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -71,6 +73,18 @@ async function handleDelete() {
 function openDeleteModal() {
   if (!isAdmin.value || !game.value) return;
   showDeleteModal.value = true;
+}
+
+async function refreshAfterUpgrade() {
+  const targetId = id.value;
+  const request = generation;
+  attachmentsRevision.value++;
+  try {
+    const result = await store.fetchGame(targetId);
+    if (request === generation && result?.id === targetId) loadedGame.value = result;
+  } catch {
+    if (request === generation) error.value = 'Upgrade completed, but the game could not be refreshed.';
+  }
 }
 
 async function handleExport() {
@@ -333,11 +347,14 @@ onUnmounted(() => {
 
       <LibraryFileAttachments
         v-if="game.id === route.params.id"
+        :key="`${game.id}:${attachmentsRevision}`"
         :target="{ kind: 'game', id: game.id }"
         class="mb-6"
       />
 
       <RunScriptPreviews :key="game.id" :record="game" include-join />
+
+      <GameRepositoryUpgrade v-if="isAdmin" :key="game.id" :game-id="game.id" :game-name="game.name" @changed="refreshAfterUpgrade" />
 
       <!-- Currently Playing -->
       <div v-if="activeSessions.length > 0" class="mb-6">

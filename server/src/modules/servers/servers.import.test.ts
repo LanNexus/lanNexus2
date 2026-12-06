@@ -99,6 +99,20 @@ describe('importServerFromPath', () => {
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
   });
 
+  it('does not trust pinned provenance supplied by a manifest', async () => {
+    const zipPath = writeZip('untrusted-provenance.zip', {
+      'game-server.json': JSON.stringify({
+        name: 'Imported server', gameId: GAME_ID,
+        sourceRepoGeneration: 'untrusted', sourceRevision: 7, sourceRevisionDigest: 'untrusted',
+      }),
+    });
+    const imported = await importServerFromPath(zipPath, { sourceRepoId: 42, sourceServerId: 'remote-server', agentIdMode: 'ignore' });
+    expect(imported).toMatchObject({
+      sourceRepoId: 42, sourceServerId: 'remote-server',
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
+    });
+  });
+
   it('rejects assigned imports with conflicting ports and permits distinct ports', async () => {
     const host = db.insert(agents).values({ name: 'Import host', os: 'linux', ip: '127.0.0.1' }).returning().get()!;
     db.insert(servers).values({ name: 'Existing', gameId: GAME_ID, agentId: host.id,

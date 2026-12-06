@@ -69,7 +69,8 @@ async function compileView(filename: string) {
   const deps: Record<string, unknown> = {
     ...Vue, ...Router, _defineComponent: Vue.defineComponent,
     useGamesStore, useAuthStore, usePlaySessionsStore, storeToRefs, getAvatarUrl,
-    PageLayout, GameForm, GameKeys, LibraryFileAttachments,
+    PageLayout, GameForm, GameKeys, LibraryFileAttachments, RunScriptPreviews: Vue.defineComponent({ setup: () => () => Vue.h('script-previews') }),
+    GameRepositoryUpgrade: Vue.defineComponent({ setup: () => () => Vue.h('game-repository-upgrade') }),
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const template = compileTemplate({ source: descriptor.template!.content, filename, id: filename, compilerOptions: { bindingMetadata: script.bindings, hoistStatic: false } });

@@ -1,10 +1,11 @@
 import { env } from '../../config';
 import type { Game, Repo } from '../../db/schema';
-import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
+import { AppError, BadRequestError, BadGatewayError, ConflictError, NotFoundError } from '../../shared/errors';
 import { withPreparedGameExport } from '../games/games.export';
 import { zipPlanBytes } from '@/shared/utils/zip-export';
 import { uploadZip, type UploadProgressOptions } from './multipart-upload';
 import type { TransferLease } from '@/shared/utils/transfer-admission';
+import { publicationRequest, type PublicationTarget } from './publication';
 import {
   normalizeBaseUrl,
   readJsonWithLimit,
@@ -38,15 +39,16 @@ export async function uploadLocalGameToRepo(
   repo: Repo,
   game: Game,
   signal?: AbortSignal,
-  options: UploadProgressOptions & { lease?: TransferLease } = {},
+  options: UploadProgressOptions & { lease?: TransferLease; target?: PublicationTarget } = {},
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
+  const request = publicationRequest(baseUrl, 'games', token, options.target);
 
   const response = await withPreparedGameExport(game, (plan, cancel) => {
     zipPlanBytes(plan);
-    return uploadZip(`${baseUrl}/games`, plan, authHeaders(token), cancel, true, options);
-  }, signal, options.lease).catch((err) => {
+    return uploadZip(request.url, plan, request.headers, cancel, true, options);
+  }, signal, options.lease, { omitStatus: true, manifestId: options.target?.itemId }).catch((err) => {
     // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
     // the real reason; only network failures are "unreachable".
     if (err instanceof AppError) throw err;
@@ -57,6 +59,10 @@ export async function uploadLocalGameToRepo(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     rejectToken();
+  }
+  if (response.status === 409) {
+    await response.body?.cancel().catch(() => {});
+    throw new ConflictError('Repository upload conflicts with the current version');
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
@@ -72,7 +78,7 @@ export async function uploadLocalGameToRepo(
     typeof data !== 'object' ||
     Array.isArray(data) ||
     typeof data.id !== 'string' ||
-    data.id !== game.id ||
+    data.id !== (options.target?.itemId ?? game.id) ||
     typeof data.name !== 'string'
   ) {
     throw new BadGatewayError('Repository returned an invalid upload response');

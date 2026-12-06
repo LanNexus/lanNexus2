@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { publicationTargetSchema } from './publication';
+import { repoRevisionSelectionSchema } from './importer/revision-selection';
 
 /**
  * Repo base URL: http(s) only, no credentials, no query/hash. Trailing slashes
@@ -60,10 +62,12 @@ export const updateRepoSchema = createRepoSchema.partial();
 /** Body for uploading a local game to a registered repository. */
 export const uploadRepoGameSchema = z.object({
   gameId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'Invalid game id'),
+  target: publicationTargetSchema.optional(),
 });
 
 export const startRepoImportSchema = z.object({
   listedBytes: z.number().int().positive().safe().optional(),
+  selectedRevision: repoRevisionSelectionSchema.optional(),
 }).default({});
 
 export const listReposSchema = z.object({

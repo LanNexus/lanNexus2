@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
 import { deleteServer, getAllServerIds } from '@/db/servers.repository';
+import { deleteRevisions } from '@/db/revisions.repository';
 import { logger } from '@/shared/logger';
 import type { ServerIngestService } from './servers-ingest';
 import { MANIFEST_MAX_BYTES } from './servers-ingest';
@@ -120,7 +121,10 @@ export class ServerScanService {
         if (seen.has(id)) continue;
         try {
           await rm(path.join(config.REPO_SERVER_ZIPS_DIR, `${id}.zip`), { force: true });
-          deleteServer(db, id);
+          db.transaction(() => {
+            deleteServer(db, id);
+            deleteRevisions(db, 'server', id);
+          })();
           summary.pruned += 1;
         } catch (err) {
           summary.errors += 1;

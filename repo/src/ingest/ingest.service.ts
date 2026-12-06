@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
 import { deleteGame, getGameById, upsertGame } from '@/db/games.repository';
+import { deleteRevisions, getLatestRevision, recordRevision } from '@/db/revisions.repository';
 import { NotFoundError, ValidationError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { isValidId } from './paths';
@@ -14,6 +15,9 @@ import { hashFile } from './hash';
 import { KeyedMutex } from './keyed-mutex';
 import { acquireIngest } from './admission';
 import { stageUpload } from './stage-upload';
+import { retainRevisionSnapshot, revisionSnapshotPath } from './revision-snapshot';
+import { checkPromotion, resolvePromotion, type Promotion } from './promotion';
+import { checkPublication, type Publication } from './publication';
 
 export interface IngestResult {
   status: 200 | 201;
@@ -70,7 +74,7 @@ export class IngestService {
    * Stream a multipart upload to a temp file, then run it through the ingest
    * pipeline. The temp directory is always cleaned up.
    */
-  async upload(request: Request): Promise<IngestResult> {
+  async upload(request: Request, publication?: Publication): Promise<IngestResult> {
     const release = acquireIngest();
     const tmpDir = path.join(this.deps.config.REPO_TMP_DIR, `req-${randomUUID()}`);
     try {
@@ -81,7 +85,7 @@ export class IngestService {
       );
       request.signal.throwIfAborted();
       return await this.ingestAccepted(uploaded.filePath, {
-        zipInPlace: false, owned: true, signal: request.signal,
+        zipInPlace: false, owned: true, signal: request.signal, publication,
       });
     } finally {
       await cleanupQuietly(tmpDir, { recursive: true });
@@ -103,9 +107,21 @@ export class IngestService {
     }
   }
 
+  async promote(id: string, generation: string, revision: number, expectedLatestRevision: number, signal?: AbortSignal): Promise<IngestResult> {
+    const release = acquireIngest();
+    try {
+      const promotion = resolvePromotion(this.deps.db, 'game', id, generation, revision, expectedLatestRevision);
+      return await this.ingestAccepted(revisionSnapshotPath(this.deps.config.REPO_ZIPS_DIR, promotion.target.sha256), {
+        zipInPlace: false, owned: false, signal, promotion,
+      });
+    } finally {
+      release();
+    }
+  }
+
   private async ingestAccepted(
     filePath: string,
-    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal },
+    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal; promotion?: Promotion; publication?: Publication },
   ): Promise<IngestResult> {
     const { signal } = options;
     signal?.throwIfAborted();
@@ -135,16 +151,36 @@ export class IngestService {
 
       // Serialize per id and re-check idempotency inside the lock so two
       // concurrent uploads of the same content cannot both report 201.
-      return await this.runExclusive(manifest.id, async () => {
+      return await this.runExclusive(options.publication?.id ?? options.promotion?.id ?? manifest.id, async () => {
         signal?.throwIfAborted();
+        if (options.publication) checkPublication(this.deps.db, 'game', options.publication, manifest.id);
+        if (options.promotion) checkPromotion(this.deps.db, 'game', options.promotion, manifest.id, sha256, size);
         const existing = getGameById(this.deps.db, manifest.id);
-        if (existing && existing.sha256 === sha256) {
-          const finalZipPath = path.join(this.deps.config.REPO_ZIPS_DIR, `${manifest.id}.zip`);
+        const zipDirectory = this.deps.config.REPO_ZIPS_DIR;
+        const finalZipPath = path.join(zipDirectory, `${manifest.id}.zip`);
+        let previous = existing && !getLatestRevision(this.deps.db, 'game', manifest.id)
+          ? existing : null;
+        if (previous) {
+          const previousSource = previous.sha256 === sha256 ? filePath : finalZipPath;
+          const snapshot = await retainRevisionSnapshot(zipDirectory, previousSource, previous, signal);
+          const embedded = await readManifest(snapshot, this.zipLimits, signal);
+          if (!embedded || parseManifest(embedded.toString('utf8')).id !== manifest.id) {
+            throw new ValidationError('Legacy game snapshot has an invalid manifest');
+          }
+          previous = { ...previous, manifest: embedded.toString('utf8') };
+        }
+        await retainRevisionSnapshot(zipDirectory, filePath, { sha256, size }, signal);
+        if (!options.promotion && existing && existing.sha256 === sha256) {
           // If the archive was removed behind our back, re-ingest rather than
           // reporting a false 200.
           const exists = await pathExists(finalZipPath);
           signal?.throwIfAborted();
           if (exists) {
+            if (options.publication) checkPublication(this.deps.db, 'game', options.publication, manifest.id);
+            if (previous) recordRevision(this.deps.db, {
+              kind: 'game', itemId: manifest.id, sha256: previous.sha256,
+              size: previous.size, manifest: previous.manifest,
+            });
             return {
               status: 200 as const,
               id: manifest.id,
@@ -156,7 +192,7 @@ export class IngestService {
           }
         }
 
-        return this.store(filePath, manifest, rawManifest, sha256, size, options, stagedImagesDir);
+        return this.store(filePath, manifest, rawManifest, sha256, size, options, stagedImagesDir, previous);
       });
     } finally {
       await cleanupQuietly(stagedImagesDir, { recursive: true });
@@ -173,7 +209,10 @@ export class IngestService {
       const { config, db } = this.deps;
       await rm(path.join(config.REPO_ZIPS_DIR, `${id}.zip`), { force: true });
       await rm(path.join(config.REPO_IMAGES_DIR, id), { recursive: true, force: true });
-      deleteGame(db, id);
+      db.transaction(() => {
+        deleteGame(db, id);
+        deleteRevisions(db, 'game', id);
+      })();
     });
   }
 
@@ -183,8 +222,9 @@ export class IngestService {
     rawManifest: string,
     sha256: string,
     size: number,
-    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal },
+    options: { zipInPlace: boolean; owned?: boolean; signal?: AbortSignal; promotion?: Promotion; publication?: Publication },
     stagedImagesDir: string,
+    previous: ReturnType<typeof getGameById> | null,
   ): Promise<IngestResult> {
     const { config, db } = this.deps;
     const { signal } = options;
@@ -240,6 +280,13 @@ export class IngestService {
       const existing = getGameById(db, id);
       const now = new Date().toISOString();
       signal?.throwIfAborted();
+      db.transaction(() => {
+      if (options.publication) checkPublication(db, 'game', options.publication, id);
+      if (previous) recordRevision(db, {
+        kind: 'game', itemId: id, sha256: previous.sha256,
+        size: previous.size, manifest: previous.manifest,
+      });
+      recordRevision(db, { kind: 'game', itemId: id, sha256, size, manifest: rawManifest }, { force: !!options.promotion });
       upsertGame(db, {
         id,
         name: manifest.name,
@@ -264,6 +311,7 @@ export class IngestService {
         createdAt: existing?.created_at ?? now,
         ingestedAt: existing?.ingested_at ?? now,
       });
+      })();
     } catch (err) {
       try {
         if (imagesInstalled) {

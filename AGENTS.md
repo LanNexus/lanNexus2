@@ -364,10 +364,21 @@ staged size. Each measured phase can report an ETA. Finalizing waits for the
 repository to confirm the upload.
 
 Admission is immediate against the shared two-transfer limit (`503` when full),
-with active uploads deduplicated by repository, kind, and local ID. There is no queue or automatic
+with active uploads deduplicated by repository, kind, local ID, and publication target. There is no queue or automatic
 retry. Up to 100 jobs are retained in process memory. An API restart loses job
 history and does not resume uploads; the remote commit may be uncertain, so
 check the repository before retrying.
+
+Both synchronous and job upload bodies optionally accept `target: { itemId,
+generation, expectedLatestRevision }` to publish a new version of an existing
+repo item. `itemId` is a 1-64 character repository ID using letters, digits,
+underscore or hyphen; `generation` is a lowercase UUIDv4; the revision is a
+positive safe integer. The generated ZIP manifest uses `itemId`, while local IDs,
+attachments and records remain unchanged. The repo checks the generation and
+latest revision atomically. An upstream `409` becomes a synchronous conflict or
+a failed job with `error.code: "CONFLICT"` and `outcomeUnknown: false`. Jobs
+include their target in snapshots and events. Omitting `target` retains normal
+upload behavior. Publication has no web client controls yet.
 
 The synchronous `/games/upload` and `/servers/upload` endpoints still return
 the remote detail. Upload progress does not change streaming, temporary-disk
@@ -375,8 +386,28 @@ requirements, size caps, or deadlines.
 
 ### Import flow
 
-1. Fetch and validate `GET {baseUrl}/games/{id}/manifest` (Zod, 1 MB cap); the manifest id must match the requested game.
-2. Download `GET {baseUrl}/games/{id}/download` to a temp zip (size cap) and verify the ZIP magic bytes.
+Game and server repo imports first request the revision list. A list 404 falls
+back to the legacy endpoints, with revision provenance null. Other list errors
+fail the import. When a revision is available, both synchronous and background
+imports pin its generation, revision, SHA-256 and size, fetch only its immutable
+manifest and download, verify the streamed bytes and compare the complete
+embedded JSON manifest before committing provenance with the imported record
+and attachments. A later revision 404 fails rather than falling back. The
+initial 404 cannot distinguish an old repo from a missing item; the legacy
+manifest request still checks whether that item exists.
+
+The admin history UI can start a background import with `selectedRevision`:
+`{ generation, revision, sha256, size }`. Compatibility preflight accepts the
+same fields as query parameters and checks the selected immutable manifest.
+Both preflight and job compare the selection with the current generation and
+canonical history in at most two list requests; they never fall back to latest
+or legacy for a selected revision. Job snapshots and events include the
+selection. Identical running selections deduplicate; a different selection or
+an ordinary import of the same item conflicts until the active job finishes.
+Synchronous imports remain latest-only.
+
+1. Fetch and validate the selected revision manifest, or legacy `GET {baseUrl}/games/{id}/manifest` (Zod, 1 MB cap); the manifest id must match the requested game.
+2. Download the corresponding revision ZIP, or legacy `GET {baseUrl}/games/{id}/download`, to a temp zip (size cap) and verify the ZIP magic bytes.
 3. Stream-extract `images/*` and `archive/*` entries with `yauzl`; all other entries are ignored and nothing is buffered in memory.
 4. Insert a fresh `games` row with a new UUID, mapping remote file names to local upload URLs.
 5. On any failure, delete the partially written files and the temp zip.
@@ -942,12 +973,13 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 
 ### Client
 
-- **RCON:** Admins configure protocol, port, and write-only password on an existing server's Edit page; moderators and admins send commands on its detail page. `server_rcon` stores the password as plaintext separately from `servers`, so public REST/WS payloads, clones, exports and imports do not include it. Settings save independently of the server form. RCON must be enabled by the game and is unrelated to the GameDig query port. The controller connects directly to the assigned online agent's stored IP and configured TCP port; no request-supplied host is accepted. RCON is unencrypted and requires a trusted network or secure tunnel. Existing config files can independently expose the same password. `/servers/:id/rcon/settings` is admin-only; `/rcon/status` and `/rcon/commands` require moderator or admin. Requests are no-store; command output is browser-local, not persisted or broadcast. Commands require running status, an online agent, validated IP and configured credentials, are limited to one per server/four process-wide and 60 per session/minute, and are never automatically retried. A failed response may still mean the command ran.
+- **RCON:** Admins configure protocol, port, and write-only password in the Configuration tab on an existing server's detail page; moderators and admins send commands in its Console tab. `server_rcon` stores the password as plaintext separately from `servers`, so public REST/WS payloads, clones, exports and imports do not include it. Settings save independently of the server form and refresh console status. RCON must be enabled by the game and is unrelated to the GameDig query port. The controller connects directly to the assigned online agent's stored IP and configured TCP port; no request-supplied host is accepted. RCON is unencrypted and requires a trusted network or secure tunnel. Existing config files can independently expose the same password. `/servers/:id/rcon/settings` is admin-only; `/rcon/status` and `/rcon/commands` require moderator or admin. Requests are no-store; command output is browser-local, not persisted or broadcast. Commands require running status, an online agent, validated IP and configured credentials, are limited to one per server/four process-wide and 60 per session/minute, and are never automatically retried. A failed response may still mean the command ran.
 - `server/src/modules/servers/rcon/protocols.ts` contains the typed allowlisted adapter registry; the initial `source-minecraft` adapter uses pinned `rcon-client` 5.0.0. `server/patches/rcon-client@5.0.0.patch` enforces a 2 MiB per-connection receive limit before buffering; retain and test this limit when updating the package. Source commands are limited to 1014 UTF-8 bytes. The library detects Source during authentication. The known upstream Source connection-close race can duplicate commands; multiple clients can also mix vanilla Minecraft responses. Fake-protocol tests do not establish compatibility with every game. Future adapters must preserve shared authorization, target and concurrency restrictions and implement bounded reads, deadlines, cleanup, validation and uncertain-execution errors.
 - `client/src/api/servers.ts` — typed API functions, including lifecycle triggers and export/import.
 - `client/src/stores/servers.ts` — `useServersStore()` with list/detail state and WebSocket subscriptions.
 - `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, lifecycle buttons, live status). Config uploads belong on the existing server's Edit page, not detail.
-- **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to the separate `/servers/:id/configs/:configId/edit` page, not an embedded editor or upload/delete controls. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The page move changes no APIs or schema.
+- The staff server detail view keeps state-dependent lifecycle controls beside the server title above Overview, Configuration, Files, Console, and admin-only Diagnostics and Management tabs. Config files and Reinstall are in Configuration; library attachments are in Files. Management contains edit, clone, export, and a separate delete danger zone. Deletion does not stop or uninstall the agent instance. Panels stay mounted while switching to preserve drafts and console history; the public view remains separate.
+- **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to a fullscreen modal at `/servers/:id/configs/:configId/edit`, not upload/delete controls. The nested route keeps server detail mounted and retains direct links and navigation guards. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The modal changes no APIs or schema.
 - Typing `{{` in the config file editor suggests the six built-in agent template values and saved/declared Server Configuration fields. Unique field aliases are uppercase with whitespace replaced by hyphens; ambiguous aliases use exact names. The updated agent expands these in UTF-8 files only when `downloadServerConfig` runs, using its command snapshot. Built-ins take precedence; non-string configuration values use JSON text, and empty values remain unexpanded. No format-specific escaping is applied. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md).
 - The dedicated config contents editor fills the viewport with a compact toolbar and a single CodeMirror scrolling area. Do not add a second page scrollbar; background page scrolling must be restored when leaving the editor.
 - The "Servers" entry lives in the main navigation in `client/src/config/navigation.ts`. Players and guests see the name, description, and copyable address on detail. Moderators can manage lifecycle and update config values and existing text files. Create/edit, script previews, export, and config upload/delete remain admin-only.
@@ -1334,7 +1366,10 @@ links are preserved. Public files are not secret storage.
 
 Admins link existing library files from the **Files** section on an existing
 game or server's **Edit** page; create the record first. One library file can
-be linked to many games and servers. Detail pages offer downloads. Attach and
+be linked to many games and servers. The server detail Files tab uses a grid;
+admins can browse ZIP contents in the File Library archive viewer and return to
+the same server tab. Moderators see attachment metadata without browse or
+download actions there. Attach and
 detach changes take effect immediately, independently of **Save** / **Save Changes**.
 Detaching removes only the association, not the library entry or bytes, and
 does not revoke public download access.

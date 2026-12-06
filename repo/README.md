@@ -19,9 +19,8 @@ bun run dev
 
 The server listens on `http://localhost:4000` by default.
 
-On first run, an empty games table triggers a scan of `REPO_ZIPS_DIR` and an
-empty servers table triggers a scan of `REPO_SERVER_ZIPS_DIR`, so a fresh clone
-with archives already on disk is immediately usable.
+Archives already on disk are not indexed automatically. With the server
+stopped, run `bun run scan --no-prune` to explicitly import them.
 
 ## Optional Docker setup (repo only)
 
@@ -109,6 +108,73 @@ bun run dev
 The scan must run in its own process, with the server stopped, so it can take
 the lock.
 
+## Revision storage in progress
+
+Game and server uploads and scans retain verified ZIP snapshots in the hidden
+`.revisions` directory under the corresponding ZIP directory. Existing items
+are backfilled when they are scanned or uploaded; backfill fails if the old ZIP
+does not match its catalog digest. Snapshots are separate copies, so provision
+disk space for the current ZIP, retained snapshots, and temporary staging.
+
+Before listening or running a CLI scan, the service holds its process lock and
+restores each catalog item's latest committed revision from its retained ZIP,
+verifying its SHA-256, size, manifest and bounded ZIP entries. Game images are
+reconstructed from that ZIP; an administrator-uploaded icon is preserved from
+the current image directory or a matching ingest backup. Catalog metadata is
+not rewritten. Rows without revisions are left alone. Missing or corrupt latest
+snapshots, unavailable or conflicting edited icons, and recovery errors stop
+startup or the scan; restore the required files from a trusted backup before
+retrying. Older revisions are not required. Recovery does not discover or
+publish orphan files. Explicit scans still import on-disk ZIPs and can prune
+legacy rows; review files before running them.
+
+Ingest retains interrupted backups under `.bak-*`; recovery retains replaced
+files under `.recovery-backup-*`. Interrupted work can also leave `.stage-*` or
+`.recovery-*` files. There is no automatic cleanup. Inspect these
+with all writers stopped and retain backups needed for edited icons before
+removing anything. Startup requires enough disk for a staged ZIP and images and
+may take time proportional to the latest snapshots. The lock only coordinates
+writers using the same lock path and PID namespace; external changes are not
+protected. The synchronous `createApp` factory does not acquire a lock or run
+recovery; embedded callers must acquire the same exclusive lock and await
+`recoverRevisions` before accepting requests. Recovery uses filesystem renames
+but does not fsync files and directories, so it does not guarantee durability
+across power loss or storage failure.
+
+The public JSON API offers `GET /games/:id/versions` and
+`GET /servers/:id/versions` (up to 100 newest first, with `nextBefore` for the
+`before` query parameter). Each returned generation and revision identifies a
+snapshot at `/:id/versions/:generation/:revision/manifest` and
+`/:id/versions/:generation/:revision/download` under the appropriate resource.
+Bearer-authenticated JSON writes can promote either kind with
+`POST /games/:id/versions/:generation/:revision/promote` or the corresponding
+`/servers` path and body `{ "expectedLatestRevision": 2 }`. The generation and
+latest revision must still match or the request returns `409`. Promotion
+validates the retained ZIP and publishes its unchanged bytes as a new revision,
+even when it is already current; the response matches an upload (`201`). It
+shares upload admission, cancellation, and disk staging requirements.
+
+To publish a new ZIP to a specifically selected existing item, send multipart
+field `file` to `POST /games/:id/versions` or `POST /servers/:id/versions` with
+the write bearer token, `X-Repo-Generation` (the lowercase UUID returned by the
+versions list), and `X-Repo-Expected-Revision` (a positive decimal revision).
+The embedded manifest ID must match `:id`. A missing item returns `404`; a
+changed generation or latest revision returns `409`, including after deletion
+and recreation. Malformed headers or a mismatched manifest return `400`.
+Matching current bytes return `200` without adding a revision; changed bytes
+return `201`. Re-read the versions list before retrying a conflict. The endpoint
+uses the same validation, limits, admission, cancellation, and staging as the
+existing uploads, which remain unchanged and can still create or replace items.
+The precondition and commit are coordinated by the existing process-local per-ID
+lock; external writers that bypass the service lock are not coordinated.
+
+The main application's revision browsing, historical imports, rollback, and
+local upgrade support are not available yet. Snapshot files are shared by digest and are not removed
+when items are deleted or an ingest fails; there is currently no garbage
+collector. Do not remove them while the service is running, and do not rely on
+this incomplete feature as a backup. Keep independent backups of the complete
+repository storage.
+
 ## Configuration
 
 All configuration comes from environment variables. Relative storage paths are
@@ -126,7 +192,7 @@ missing or invalid.
 | `REPO_TMP_DIR` | `./tmp` | Scratch directory for uploads and staged ingest files. |
 | `REPO_PUBLIC_URL` | `http://localhost:4000` | Public base URL used to build absolute image and download URLs in API responses. Must be a full http(s) URL; trailing slashes are stripped. When unset, derived from `APP_URL` on port 4000. Also the expected host for same-origin admin form submissions. |
 | `REPO_CORS_ORIGIN` | _(unset)_ | When set, enables CORS for exactly this origin. When empty, CORS is disabled. |
-| `REPO_AUTH_TOKEN` | _(unset)_ | When set, JSON write endpoints (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`, `PATCH /servers/:id`, `DELETE /servers/:id`) require `Authorization: Bearer <token>`, and the admin UI (`/`, `/games/:id/edit`, `POST /games/:id`) requires HTTP Basic auth with the same token. JSON API reads stay public. When empty, both the JSON writes and the admin surface are open. |
+| `REPO_AUTH_TOKEN` | _(unset)_ | When set, JSON writes (including game and server version promotion) require `Authorization: Bearer <token>`, and the admin UI (`/`, `/games/:id/edit`, `POST /games/:id`) requires HTTP Basic auth with the same token. JSON API reads stay public. When empty, both the JSON writes and the admin surface are open. |
 | `REPO_MAX_UPLOAD_BYTES` | `68719476736` | Maximum uploaded outer export ZIP size (64 GiB); enforced while streaming to temporary storage. The listener allows an additional 1 MiB for multipart framing. |
 | `REPO_ZIP_MAX_ENTRY_BYTES` | `536870912` | Maximum decompressed size of a selected outer ZIP entry, including each library attachment/image (512 MiB); manifests have a separate 1,000,000-byte cap. |
 | `REPO_ZIP_MAX_TOTAL_BYTES` | `2147483648` | Maximum combined decompressed size across selected metadata, images, and library attachments in a single pass (2 GiB). Library ZIP contents are not recursively extracted; nested installation archives are not decompressed. |
@@ -254,7 +320,7 @@ the scan exits if that lock is already held.
 
 JSON API reads are public. When `REPO_AUTH_TOKEN` is set, the write endpoints
 (`POST /games`, `PATCH /games/:id`, `DELETE /games/:id`, `POST /servers`,
-`PATCH /servers/:id`, `DELETE /servers/:id`) require an
+`PATCH /servers/:id`, `DELETE /servers/:id`, and both version promotion routes) require an
 `Authorization: Bearer <token>` header; requests with a missing or invalid token
 receive `401` with `{ "message": "Invalid or missing auth token", "code": "UNAUTHORIZED" }`.
 The admin UI is separate: when a token is configured, its routes (`/`,

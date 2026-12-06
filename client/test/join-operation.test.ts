@@ -25,7 +25,7 @@ describe('Join workspace validation', () => {
     });
 });
 
-test('Join toolbox contains only Run, Agent, and Vars categories without acquisition', () => {
+test('game toolboxes omit server acquisition while retaining connection variables', () => {
     for (const editorType of ['game', 'both'] as const) {
         const config = createToolboxConfig({ editorType, operation: 'join' });
         const categories = (config as { contents: Array<{ name: string }> }).contents;
@@ -38,10 +38,12 @@ test('Join toolbox contains only Run, Agent, and Vars categories without acquisi
         }
     }
     const playToolbox = JSON.stringify(createToolboxConfig({ editorType: 'game', operation: 'play' }));
-    expect(playToolbox).toContain('get_or_start_server');
+    expect(playToolbox).not.toContain('get_or_start_server');
     expect(playToolbox).toContain('"name":"File"');
     expect(playToolbox).toContain('"name":"Text"');
-    expect(JSON.stringify(createToolboxConfig({ editorType: 'both', operation: 'play' }))).toContain('run_command');
+    const combinedPlayToolbox = JSON.stringify(createToolboxConfig({ editorType: 'both', operation: 'play' }));
+    expect(combinedPlayToolbox).toContain('run_command');
+    expect(combinedPlayToolbox).not.toContain('get_or_start_server');
     expect(JSON.stringify(getHeadlessBlockCatalog('game', 'join'))).not.toContain('get_or_start_server');
 });
 

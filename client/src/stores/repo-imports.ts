@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { onScopeDispose, ref, watch } from 'vue';
-import { listRepoImports, startRepoImport, type RepoImportJob, type RepoImportUpdate } from '../api/repos';
+import { listRepoImports, startRepoImport, type RepoImportJob, type RepoImportUpdate, type RepoRevisionSelection } from '../api/repos';
 import { wsService } from '../services/websocket';
 import { useAuthStore } from './auth';
 
@@ -90,7 +90,7 @@ export const useRepoImportsStore = defineStore('repoImports', () => {
     );
   }
 
-  async function start(repoId: number, kind: RepoImportJob['kind'], item: { id: string; size: number }) {
+  async function start(repoId: number, kind: RepoImportJob['kind'], item: { id: string; size: number }, selectedRevision?: RepoRevisionSelection) {
     const { id: remoteId, size } = item;
     if (auth.user?.role !== 'admin' || isImporting(repoId, kind, remoteId)) return false;
     const key = `${repoId}:${kind}:${remoteId}`;
@@ -98,7 +98,7 @@ export const useRepoImportsStore = defineStore('repoImports', () => {
     const session = authGeneration;
     pending.value.add(key);
     try {
-      const update = await startRepoImport(repoId, kind, remoteId, size);
+      const update = await startRepoImport(repoId, kind, remoteId, selectedRevision?.size ?? size, selectedRevision);
       if (session !== authGeneration) return false;
       if (generation === instanceGeneration || update.instanceId === instanceId) onUpdate(update);
       else void refresh();

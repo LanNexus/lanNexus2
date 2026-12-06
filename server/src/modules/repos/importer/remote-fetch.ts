@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import path from 'node:path';
@@ -287,7 +288,7 @@ export async function streamResponseToFile(
     onProgress: (progress: RepoDownloadProgress) => void;
     listedBytes?: number;
   },
-  options?: { signal?: AbortSignal; sourceLabel?: string },
+  options?: { signal?: AbortSignal; sourceLabel?: string; expected?: { sha256: string; size: number } },
 ): Promise<void> {
   const label = options?.sourceLabel ?? 'Repository';
   if (!response.body) {
@@ -301,6 +302,11 @@ export async function streamResponseToFile(
   }
 
   let written = 0;
+  const hash = options?.expected ? createHash('sha256') : undefined;
+  if (options?.expected && options.expected.size > maxBytes) {
+    await response.body.cancel().catch(() => {});
+    throw new BadRequestError(`${label} response exceeds the maximum allowed size`);
+  }
   const disk = await statfs(path.dirname(destination));
   if (contentLength > disk.bavail * disk.bsize) {
     await response.body.cancel().catch(() => {});
@@ -313,7 +319,7 @@ export async function streamResponseToFile(
   const unencodedLength = !encoding || encoding.toLowerCase() === 'identity' ? contentLength : 0;
   // A listing may be stale, so its size is only a progress hint. Transfer
   // limits still use the actual response headers and bytes read.
-  const total = [archiveSize, unencodedLength, progress?.listedBytes].find(
+  const total = [options?.expected?.size, archiveSize, unencodedLength, progress?.listedBytes].find(
     size => size !== undefined && Number.isSafeInteger(size) && size > 0 && size <= maxBytes,
   );
   const started = performance.now();
@@ -332,10 +338,11 @@ export async function streamResponseToFile(
   if (progress) report(started);
   const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     written += chunk.length;
-    if (written > maxBytes) {
+    if (written > maxBytes || (options?.expected && written > options.expected.size)) {
       callback(new BadRequestError(`${label} response exceeds the maximum allowed size`));
       return;
     }
+    hash?.update(chunk);
     if (progress) {
       const now = performance.now();
       if (now - lastReport >= 500) report(now);
@@ -344,6 +351,9 @@ export async function streamResponseToFile(
   } });
   await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), counter,
     createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal: options?.signal });
+  if (options?.expected && (written !== options.expected.size || hash!.digest('hex') !== options.expected.sha256)) {
+    throw new BadRequestError(`${label} archive does not match the selected revision`);
+  }
 }
 
 export interface RepoHealth {

@@ -99,15 +99,15 @@ export async function getRemoteServer(req: Request) {
 /** Upload one of the local library's servers to a registered repository. */
 export async function uploadRepoServer(req: Request, res: Response) {
   const { id } = req.params as unknown as { id: number };
-  const { serverId } = req.body as UploadRepoServerInput;
+  const { serverId, target } = req.body as UploadRepoServerInput;
   const repo = await findRepoOrFail(Number(id));
 
   const localId = parseServerId(serverId);
-  const releaseReservation = reserveRepoUpload(repo.id, String(localId), 'server');
+  const releaseReservation = reserveRepoUpload(repo.id, String(localId), 'server', target);
   try {
     const { server, game, configs, libraryFiles } = await loadServerForExport(localId);
     try {
-      return await withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles));
+      return await withTransferCancellation(req, res, signal => uploadLocalServerToRepo(repo, server, game, configs, signal, libraryFiles, { target }));
     } finally {
       await libraryFiles.release();
     }

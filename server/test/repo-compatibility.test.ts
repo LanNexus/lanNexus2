@@ -46,12 +46,12 @@ if (process.env.REPO_COMPATIBILITY_TEST_CHILD !== '1') {
     expect(major).toBeGreaterThan(0);
 
     let remoteRequests: string[] = [];
-    let remoteResponse: () => Response = () => new Response(null, { status: 404 });
+    let remoteResponse: (request: Request) => Response = () => new Response(null, { status: 404 });
     const remote = Bun.serve({
       hostname: '127.0.0.1', port: 0,
       fetch(request) {
         remoteRequests.push(new URL(request.url).pathname);
-        return remoteResponse();
+        return remoteResponse(request);
       },
     });
     const server = createApp().listen(0, '127.0.0.1');
@@ -104,6 +104,33 @@ if (process.env.REPO_COMPATIBILITY_TEST_CHILD !== '1') {
           expect(await response.json()).toEqual({ sourceVersion: version.returned, localVersion, status: version.status });
           expect(remoteRequests.at(-1)).toBe(expectedRemotePath);
         }
+
+        const generation = 'c0c6d9ab-737b-420e-b7f2-4aeb9ce77b34';
+        const selected = { generation, revision: 1, sha256: 'a'.repeat(64), size: 123 };
+        let currentGeneration = generation;
+        let latest = 2;
+        remoteResponse = request => {
+          const url = new URL(request.url);
+          if (url.pathname.endsWith('/versions')) {
+            const number = url.searchParams.has('before') ? 1 : latest++;
+            return Response.json({ items: [{ ...selected, generation: currentGeneration, revision: number, createdAt: '2026-12-06T00:00:00.000Z' }], nextBefore: null });
+          }
+          return Response.json({ id: kind === 'servers' ? 42 : itemId,
+            appVersion: url.pathname.includes('/versions/') ? `${major! - 1}.0.0` : localVersion });
+        };
+        const query = new URLSearchParams(Object.entries(selected).map(([key, value]) => [key, String(value)])).toString();
+        remoteRequests = [];
+        const historical = await api(`${path}?${query}`, admin);
+        expect(historical.status).toBe(200);
+        expect(await historical.json()).toMatchObject({ status: 'too_old', sourceVersion: `${major! - 1}.0.0` });
+        expect(remoteRequests).toEqual([`/${kind}/${itemId}/versions`, `/${kind}/${itemId}/versions`, `/${kind}/${itemId}/versions/${generation}/1/manifest`]);
+        currentGeneration = '0d1b14b9-e06a-430e-8e80-c2a48f088eaa';
+        remoteRequests = [];
+        expect((await api(`${path}?${query}`, admin)).status).toBe(409);
+        expect(remoteRequests).toEqual([`/${kind}/${itemId}/versions`]);
+        remoteRequests = [];
+        expect((await api(`${path}?generation=${generation}`, admin)).status).toBe(400);
+        expect(remoteRequests).toEqual([]);
 
         const manifestPrefix = JSON.stringify({ id: itemId }).slice(0, -1) + ',"padding":"';
         const manifestSuffix = '"}';

@@ -9,14 +9,14 @@ export async function getRepoImportJobs(_req: Request, res: Response) {
 
 export async function createRepoGameImportJob(req: Request, res: Response) {
   const { id, gameId } = req.params as unknown as { id: number; gameId: string };
-  const { listedBytes } = req.body as StartRepoImportInput;
+  const { listedBytes, selectedRevision } = req.body as StartRepoImportInput;
   res.status(202);
-  return startRepoImportJob(id, 'game', gameId, listedBytes);
+  return startRepoImportJob(id, 'game', gameId, listedBytes, selectedRevision);
 }
 
 export async function createRepoServerImportJob(req: Request, res: Response) {
   const { id, serverId } = req.params as unknown as { id: number; serverId: string };
-  const { listedBytes } = req.body as StartRepoImportInput;
+  const { listedBytes, selectedRevision } = req.body as StartRepoImportInput;
   res.status(202);
-  return startRepoImportJob(id, 'server', serverId, listedBytes);
+  return startRepoImportJob(id, 'server', serverId, listedBytes, selectedRevision);
 }

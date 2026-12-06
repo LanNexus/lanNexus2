@@ -512,6 +512,24 @@ test('old JSON retains file input names, Windows paths, text mutation, and gener
   expect(workspace.getBlocksByType('find_replace_in_file', false)).toHaveLength(1);
 });
 
+test('launch arguments with legacy input names load and roundtrip', () => {
+  const state = { blocks: { languageVersion: 0, blocks: [{
+    type: 'start_block', next: { block: { type: 'run_block', inputs: {
+      launchParams: { block: { type: 'launch_argument', inputs: {
+        VALUE_INPUT: { block: { type: 'text_compose', extraState: { itemCount: 1 }, inputs: {
+          VALUE_INPUT: { shadow: { type: 'text_literal', fields: { VALUE: 'halo://join/example' } } },
+        } } },
+      } } },
+    } } },
+  }] } };
+  expect(loadFromJSON(workspace, JSON.stringify(state))).toBe(true);
+  const code = generateCode(workspace);
+  expect(code).toContain('halo://join/example');
+  const saved = Blockly.serialization.workspaces.save(workspace);
+  expect(loadFromJSON(workspace, JSON.stringify(saved))).toBe(true);
+  expect(generateCode(workspace)).toBe(code);
+});
+
 test('old named variable selections and mixed launch arguments survive loading', () => {
   const state = {
     blocks: {

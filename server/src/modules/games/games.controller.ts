@@ -215,8 +215,9 @@ export async function updateGame(req: Request) {
   const updates: Partial<typeof games.$inferInsert> = { ...rest };
   if (inputName !== undefined) updates.name = inputName;
 
+  let previous: typeof existing;
   try {
-    db.transaction((tx) => {
+    previous = db.transaction((tx) => {
       const current = tx.select().from(games).where(eq(games.id, id)).get();
       if (!current) throw new NotFoundError('Game not found');
       tx.update(games).set(updates).where(eq(games.id, id)).run();
@@ -228,42 +229,32 @@ export async function updateGame(req: Request) {
         const assigned = tx.select().from(servers).where(eq(servers.gameId, id)).all();
         for (const server of assigned) assertServerPortsAvailable(tx, server, updates.queryPort ?? null);
       }
+      if (updates.name && updates.name !== current.name) {
+        tx.update(servers).set({ name: `${updates.name} Server` })
+          .where(and(eq(servers.gameId, id), eq(servers.nameAuto, true))).run();
+      }
+      if (updates.gamedigType !== undefined && updates.gamedigType !== current.gamedigType) {
+        tx.update(servers).set({ gamedigType: updates.gamedigType }).where(and(
+          eq(servers.gameId, id),
+          current.gamedigType == null ? isNull(servers.gamedigType) : eq(servers.gamedigType, current.gamedigType),
+        )).run();
+      }
+      return current;
     });
   } catch (error) {
     await removeArtwork(localized.files);
     throw error;
   }
 
-  // Auto-named servers follow the game name.
-  if (updates.name && updates.name !== existing.name) {
-    await db
-      .update(servers)
-      .set({ name: `${updates.name} Server` })
-      .where(and(eq(servers.gameId, id), eq(servers.nameAuto, true)));
-  }
-
-  // Servers that inherited the game's gamedig type / query port follow updates.
-  // A server with a deliberate override (a different value) is left alone.
-  if (updates.gamedigType !== undefined && updates.gamedigType !== existing.gamedigType) {
-    await db
-      .update(servers)
-      .set({ gamedigType: updates.gamedigType })
-      .where(and(
-        eq(servers.gameId, id),
-        existing.gamedigType == null
-          ? isNull(servers.gamedigType)
-          : eq(servers.gamedigType, existing.gamedigType),
-      ));
-  }
   cleanupUnusedUploads(GAME_FILE_FIELDS
-    .filter((field) => input[field] !== undefined && input[field] !== existing[field])
-    .map((field) => existing[field]));
+    .filter((field) => input[field] !== undefined && input[field] !== previous[field])
+    .map((field) => previous[field]));
 
   // Push the propagated server changes to connected clients.
   if (
-    (updates.name && updates.name !== existing.name) ||
-    (updates.gamedigType !== undefined && updates.gamedigType !== existing.gamedigType) ||
-    (updates.queryPort !== undefined && updates.queryPort !== existing.queryPort)
+    (updates.name && updates.name !== previous.name) ||
+    (updates.gamedigType !== undefined && updates.gamedigType !== previous.gamedigType) ||
+    (updates.queryPort !== undefined && updates.queryPort !== previous.queryPort)
   ) {
     const updatedServers = await db.select().from(servers).where(eq(servers.gameId, id));
     for (const row of updatedServers) {

@@ -480,7 +480,7 @@ function onSubmit() {
     <!-- Run Scripts -->
     <RunScripts
       ref="runScriptsRef"
-      editor-type="both"
+      editor-type="game"
       script-target="game"
       :include-game-key="form.needsKey"
       :server-configs="DEFAULT_SERVER_CONFIGS"

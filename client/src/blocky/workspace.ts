@@ -811,7 +811,13 @@ export const loadFromJSON = (
 
     try {
         workspace.clear();
-        const json = JSON.parse(jsonString);
+        const json = JSON.parse(jsonString, (_key, value) => {
+            if (value?.type === 'launch_argument' && value.inputs?.VALUE_INPUT && !value.inputs.VALUE) {
+                value.inputs.VALUE = value.inputs.VALUE_INPUT;
+                delete value.inputs.VALUE_INPUT;
+            }
+            return value;
+        });
         Blockly.serialization.workspaces.load(json, workspace);
         // After all blocks are loaded, restore any dropdown field values that were
         // deferred because their options weren't available during deserialization

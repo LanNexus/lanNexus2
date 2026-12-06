@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Copy, Download, RefreshCw, FileDown } from 'lucide-vue-next';
@@ -16,6 +16,7 @@ import type { LibraryFileAttachment } from '../api/library-files';
 import RunScriptPreviews from '../components/RunScriptPreviews.vue';
 import ServerLogs from '../components/ServerLogs.vue';
 import RconConsole from '../components/RconConsole.vue';
+import RconSettings from '../components/RconSettings.vue';
 
 const attachedLibraryFiles = ref<LibraryFileAttachment[]>([]);
 
@@ -25,6 +26,51 @@ const store = useServersStore();
 const auth = useAuthStore();
 const isAdmin = computed(() => auth.user?.role === 'admin');
 const showStaffDetails = computed(() => isAdmin.value || auth.user?.role === 'moderator');
+type DetailTab = 'overview' | 'configuration' | 'files' | 'console' | 'diagnostics' | 'management';
+const activeTab = ref<DetailTab>(route.name === 'server-config-edit' ? 'configuration' : route.query.tab === 'files' ? 'files' : 'overview');
+const rconConsole = ref<InstanceType<typeof RconConsole> | null>(null);
+const detailTabs = computed<{ key: DetailTab; label: string }[]>(() => [
+  { key: 'overview', label: 'Overview' },
+  { key: 'configuration', label: 'Configuration' },
+  { key: 'files', label: 'Files' },
+  { key: 'console', label: 'Console' },
+  ...(isAdmin.value ? [{ key: 'management' as const, label: 'Management' }] : []),
+  ...(isAdmin.value ? [{ key: 'diagnostics' as const, label: 'Diagnostics' }] : []),
+]);
+
+function navigateTabs(event: KeyboardEvent) {
+  const tabs = detailTabs.value;
+  const current = tabs.findIndex((tab) => tab.key === activeTab.value);
+  let index = current;
+  if (event.key === 'ArrowRight') index = (current + 1) % tabs.length;
+  else if (event.key === 'ArrowLeft') index = (current - 1 + tabs.length) % tabs.length;
+  else if (event.key === 'Home') index = 0;
+  else if (event.key === 'End') index = tabs.length - 1;
+  else return;
+  event.preventDefault();
+  const tab = tabs[index];
+  if (!tab) return;
+  activeTab.value = tab.key;
+  (event.currentTarget as HTMLElement).querySelector<HTMLElement>(`#server-tab-${tab.key}`)?.focus();
+}
+
+async function configureRcon() {
+  if (!isAdmin.value || server.value?.id !== parseId()) return;
+  const id = server.value.id;
+  activeTab.value = 'configuration';
+  await nextTick();
+  if (isAdmin.value && server.value?.id === id && parseId() === id) {
+    document.getElementById('rcon-settings-title')?.focus();
+  }
+}
+
+function rconSettingsChanged(id: number) {
+  if (isAdmin.value && server.value?.id === id && parseId() === id) void rconConsole.value?.refresh();
+}
+
+watch(isAdmin, (admin) => {
+  if (!admin && (activeTab.value === 'diagnostics' || activeTab.value === 'management')) activeTab.value = 'overview';
+});
 const { current: server, loading, configs, liveStatus } = storeToRefs(store);
 const gamedigType = computed(() => server.value?.gamedigType ?? server.value?.game?.gamedigType);
 
@@ -325,6 +371,7 @@ watch(
     if (newId === oldId) return;
     error.value = '';
     statusError.value = '';
+    activeTab.value = 'overview';
     agentEditor.value = null;
     store.clearCurrent();
     await loadServer();
@@ -339,6 +386,7 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <div>
   <PageLayout :loading="loading">
     <div v-if="server" class="text-sm opacity-70 mb-4">
       <router-link to="/servers" class="link link-hover">Servers</router-link>
@@ -381,15 +429,10 @@ onUnmounted(() => {
     </div>
 
     <template v-else-if="server">
-      <!-- Info card -->
-      <div class="bg-base-100 rounded-xl p-6 shadow mb-6">
-        <div class="flex flex-col gap-4 mb-6 lg:flex-row lg:items-start lg:justify-between">
+      <div class="bg-base-100 rounded-lg p-6 shadow mb-4">
+        <div class="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0 flex-1">
             <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
-            <p v-if="server.description" class="text-sm opacity-70 mt-1 whitespace-pre-wrap break-words">
-              {{ server.description }}
-            </p>
-            <p v-else class="text-sm opacity-60 mt-1">Game server instance hosted on an agent</p>
             <div class="flex flex-wrap gap-2 mt-3">
               <span class="badge" :class="statusBadgeClass(server.status)">
                 {{ statusLabel(server.status) }}
@@ -399,27 +442,48 @@ onUnmounted(() => {
               </span>
             </div>
           </div>
-          <div v-if="isAdmin" class="flex flex-wrap gap-2 lg:shrink-0">
-            <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit</router-link>
-            <button class="btn btn-sm btn-outline" :disabled="cloning" @click="handleClone">
-              <span v-if="cloning" class="loading loading-spinner loading-xs"></span>
-              Clone
-            </button>
-            <button
-              class="btn btn-sm btn-outline"
-              :disabled="exporting"
-              @click="handleExport"
-            >
-              <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
-              <FileDown :size="16" />
-              Export
-            </button>
-            <button class="btn btn-sm btn-ghost text-error" :disabled="deleting" @click="handleDelete">
-              <span v-if="deleting" class="loading loading-spinner loading-xs"></span>
-              Delete
-            </button>
-          </div>
+          <section class="border-t border-base-300 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 lg:shrink-0" aria-label="Server controls">
+            <div class="flex flex-wrap gap-2 lg:justify-end" role="group" aria-label="Lifecycle controls">
+              <button v-if="server.installStatus === 'installing'" class="btn btn-outline" disabled>Installing...</button>
+              <button v-else-if="server.status === 'stopping'" class="btn btn-outline" disabled>Stopping...</button>
+              <template v-else-if="server.status === 'running' || server.status === 'starting'">
+                <button class="btn btn-error btn-outline" :disabled="!lifecycleControls.stop" @click="runLifecycle('stop')">Stop</button>
+                <button v-if="server.status === 'running'" class="btn btn-warning btn-outline" :disabled="!lifecycleControls.restart" @click="runLifecycle('restart')">Restart</button>
+              </template>
+              <template v-else-if="server.isInstalled">
+                <button class="btn btn-success" :disabled="!lifecycleControls.start" @click="runLifecycle('start')">Start</button>
+                <button class="btn btn-error btn-outline" :disabled="!lifecycleControls.installation" @click="runLifecycle('uninstall')">Uninstall</button>
+              </template>
+              <button v-else class="btn btn-primary" :disabled="!lifecycleControls.installation" @click="runLifecycle('install')">
+                <span v-if="lifecycleLoading" class="loading loading-spinner loading-xs"></span>
+                Install
+              </button>
+            </div>
+          </section>
         </div>
+      </div>
+
+      <div role="tablist" aria-label="Server sections" class="tabs tabs-bordered flex w-full flex-nowrap overflow-x-auto mb-4" @keydown="navigateTabs">
+        <button
+          v-for="tab in detailTabs"
+          :id="`server-tab-${tab.key}`"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          class="tab min-w-max flex-1 whitespace-nowrap"
+          :class="{ 'tab-active': activeTab === tab.key }"
+          :aria-selected="activeTab === tab.key"
+          :aria-controls="`server-panel-${tab.key}`"
+          :tabindex="activeTab === tab.key ? 0 : -1"
+          @click="activeTab = tab.key"
+        >{{ tab.label }}</button>
+      </div>
+
+      <div id="server-panel-overview" v-show="activeTab === 'overview'" role="tabpanel" aria-labelledby="server-tab-overview">
+      <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
+        <p v-if="server.description" class="text-sm opacity-70 mb-4 whitespace-pre-wrap break-words">
+          {{ server.description }}
+        </p>
 
         <!-- The linked game summary omits GameDig configuration, so null is unknown, not disabled. -->
         <p v-if="server.status === 'starting'" class="text-sm opacity-70 mb-4" role="status">
@@ -565,62 +629,9 @@ onUnmounted(() => {
         </dl>
       </div>
 
-      <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="server-controls-heading">
-        <div class="card-body">
-          <h2 id="server-controls-heading" class="card-title">Server controls</h2>
-          <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
-            <div class="flex flex-wrap gap-2" role="group" aria-label="Run controls">
-              <button
-                class="btn btn-sm btn-primary"
-                :disabled="!lifecycleControls.start"
-                @click="runLifecycle('start')"
-              >
-                Start
-              </button>
-              <button
-                class="btn btn-sm btn-outline"
-                :disabled="!lifecycleControls.stop"
-                @click="runLifecycle('stop')"
-              >
-                Stop
-              </button>
-              <button
-                class="btn btn-sm btn-outline"
-                :disabled="!lifecycleControls.restart"
-                @click="runLifecycle('restart')"
-              >
-                Restart
-              </button>
-            </div>
-            <div class="flex flex-wrap gap-2" role="group" aria-label="Installation controls">
-              <button
-                v-if="isAdmin || !server.isInstalled"
-                class="btn btn-sm btn-outline"
-                :disabled="!lifecycleControls.installation"
-                @click="runLifecycle('install')"
-              >
-                <span v-if="lifecycleLoading" class="loading loading-spinner loading-xs"></span>
-                Install
-              </button>
-              <button
-                class="btn btn-sm btn-outline"
-                :disabled="!lifecycleControls.reinstall"
-                @click="runLifecycle('reinstall')"
-              >
-                Reinstall
-              </button>
-              <button
-                class="btn btn-sm btn-ghost text-error"
-                :disabled="!lifecycleControls.installation"
-                @click="runLifecycle('uninstall')"
-              >
-                Uninstall
-              </button>
-            </div>
-          </div>
-          <p class="text-xs opacity-70 mt-3">Status updates automatically from the agent.</p>
-        </div>
-      </section>
+      </div>
+
+      <div id="server-panel-configuration" v-show="activeTab === 'configuration'" role="tabpanel" aria-labelledby="server-tab-configuration">
 
       <ServerConfiguration
         :key="server.id"
@@ -628,10 +639,6 @@ onUnmounted(() => {
         :attached-library-files="attachedLibraryFiles"
         :can-use-restricted-library-files="isAdmin"
       />
-
-      <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" :server="server" :is-admin="isAdmin" />
-
-      <!-- Configs -->
       <div class="card bg-base-100 shadow-md mb-6">
         <div class="card-body">
           <h2 class="card-title">Configs</h2>
@@ -680,15 +687,55 @@ onUnmounted(() => {
           </router-link>
         </div>
       </div>
+      <RconSettings v-if="isAdmin && server.id === parseId()" :key="server.id" :server-id="server.id" @changed="rconSettingsChanged" />
+      <section v-if="server.isInstalled" class="bg-base-100 rounded-lg p-6 shadow mt-6" aria-labelledby="server-maintenance-heading">
+        <h2 id="server-maintenance-heading" class="text-lg font-semibold mb-4">Maintenance</h2>
+        <button class="btn btn-sm btn-warning btn-outline" :disabled="!lifecycleControls.reinstall" @click="runLifecycle('reinstall')">Reinstall</button>
+      </section>
+      </div>
 
+      <div v-if="isAdmin" id="server-panel-management" v-show="activeTab === 'management'" role="tabpanel" aria-labelledby="server-tab-management">
+        <section class="bg-base-100 rounded-lg p-6 shadow mb-6" aria-labelledby="server-management-heading">
+          <h2 id="server-management-heading" class="text-lg font-semibold mb-4">Server management</h2>
+          <div class="flex flex-wrap gap-2">
+            <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit server</router-link>
+            <button class="btn btn-sm btn-outline" :disabled="cloning" @click="handleClone">
+              <span v-if="cloning" class="loading loading-spinner loading-xs"></span>
+              Clone
+            </button>
+            <button class="btn btn-sm btn-outline" :disabled="exporting" @click="handleExport">
+              <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
+              <FileDown :size="16" />
+              Export
+            </button>
+          </div>
+        </section>
+        <section class="border border-error/50 bg-base-100 rounded-lg p-6" aria-labelledby="server-danger-heading">
+          <h2 id="server-danger-heading" class="text-lg font-semibold text-error">Danger zone</h2>
+          <p class="text-sm opacity-70 mt-2 mb-4">Deleting removes the server record and unused uploaded archive and config files. It does not stop or uninstall the server on the agent.</p>
+          <button class="btn btn-sm btn-error btn-outline" :disabled="deleting" @click="handleDelete">
+            <span v-if="deleting" class="loading loading-spinner loading-xs"></span>
+            Delete server
+          </button>
+        </section>
+      </div>
+
+      <div id="server-panel-console" v-show="activeTab === 'console'" role="tabpanel" aria-labelledby="server-tab-console">
+      <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" ref="rconConsole" :server="server" :is-admin="isAdmin" @configure="configureRcon" />
+      </div>
+
+      <div id="server-panel-files" v-show="activeTab === 'files'" role="tabpanel" aria-labelledby="server-tab-files">
       <LibraryFileAttachments
         v-if="server.id === parseId()"
         :target="{ kind: 'server', id: server.id }"
         :show-downloads="isAdmin"
+        layout="grid"
         class="mb-6"
         @update:attached="attachedLibraryFiles = $event"
       />
+      </div>
 
+      <div v-if="isAdmin" id="server-panel-diagnostics" v-show="activeTab === 'diagnostics'" role="tabpanel" aria-labelledby="server-tab-diagnostics">
       <RunScriptPreviews
         v-if="isAdmin"
         :key="server.id"
@@ -797,8 +844,11 @@ onUnmounted(() => {
         </div>
       </div>
       <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
+      </div>
     </template>
 
     <div v-else class="text-center py-12 opacity-60">Server not found.</div>
   </PageLayout>
+  <router-view />
+  </div>
 </template>

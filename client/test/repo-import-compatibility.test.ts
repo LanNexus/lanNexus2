@@ -22,6 +22,26 @@ test.each(['game', 'server'] as const)('requests %s compatibility using an encod
   expect(url).toBe(`/repos/7/${kind === 'game' ? 'games' : 'servers'}/item%2F1/compatibility`);
 });
 
+test.each(['game', 'server'] as const)('%s historical warning retains the exact selected revision', async kind => {
+  const selectedRevision = { generation: '12345678-1234-4234-8234-123456789abc', revision: 2, sha256: 'a'.repeat(64), size: 99 };
+  const calls: unknown[] = [];
+  let params: unknown;
+  api.defaults.adapter = async config => {
+    params = config.params;
+    return { data: { status: 'too_old', sourceVersion: '1.0.0', localVersion: '2.0.0' }, status: 200, statusText: 'OK', headers: {}, config };
+  };
+  const scope = effectScope();
+  const flow = scope.run(() => useRepoImportCompatibility(ref(7), () => '7', () => 'admin', kind,
+    async (_repo, _item, revision) => { calls.push(revision); return true; }, () => {}))!;
+  await flow.check(item, 7, selectedRevision);
+  expect(params).toEqual(selectedRevision);
+  expect(flow.pending.value?.compatibility.status).toBe('too_old');
+  expect(calls).toEqual([]);
+  await flow.confirm();
+  expect(calls).toEqual([selectedRevision]);
+  scope.stop();
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;

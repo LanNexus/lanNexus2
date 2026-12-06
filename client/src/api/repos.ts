@@ -57,10 +57,55 @@ export interface RepoImportCompatibility {
   status: 'compatible' | 'too_old' | 'newer' | 'unknown';
 }
 
-export async function getRepoImportCompatibility(repoId: number, kind: 'game' | 'server', itemId: string) {
+export type RepoItemKind = 'game' | 'server';
+
+export interface RepoRevision {
+  generation: string;
+  revision: number;
+  sha256: string;
+  size: number;
+  createdAt: string;
+}
+
+export type RepoRevisionSelection = Pick<RepoRevision, 'generation' | 'revision' | 'sha256' | 'size'>;
+
+export interface RepoPublicationTarget {
+  itemId: string;
+  generation: string;
+  expectedLatestRevision: number;
+}
+
+function revisionPath(repoId: number, kind: RepoItemKind, itemId: string) {
+  return `/repos/${repoId}/${kind === 'game' ? 'games' : 'servers'}/${encodeURIComponent(itemId)}/versions`;
+}
+
+export async function listRepoRevisions(repoId: number, kind: RepoItemKind, itemId: string, before?: number) {
+  const { data } = await api.get<{ items: RepoRevision[]; nextBefore: number | null }>(
+    revisionPath(repoId, kind, itemId), { params: before === undefined ? undefined : { before } },
+  );
+  return data;
+}
+
+export async function getRepoRevisionManifest(repoId: number, kind: RepoItemKind, itemId: string, revision: RepoRevision) {
+  const { data } = await api.get<Record<string, unknown>>(
+    `${revisionPath(repoId, kind, itemId)}/${encodeURIComponent(revision.generation)}/${revision.revision}/manifest`,
+  );
+  return data;
+}
+
+export async function promoteRepoRevision(repoId: number, kind: RepoItemKind, itemId: string, revision: RepoRevision, expectedLatestRevision: number) {
+  const { data } = await api.post<{ id: string }>(
+    `${revisionPath(repoId, kind, itemId)}/${encodeURIComponent(revision.generation)}/${revision.revision}/promote`,
+    { expectedLatestRevision },
+  );
+  return data;
+}
+
+export async function getRepoImportCompatibility(repoId: number, kind: 'game' | 'server', itemId: string, selectedRevision?: RepoRevisionSelection) {
   const path = kind === 'game' ? 'games' : 'servers';
   const { data } = await api.get<RepoImportCompatibility>(
     `/repos/${repoId}/${path}/${encodeURIComponent(itemId)}/compatibility`,
+    selectedRevision ? { params: selectedRevision } : undefined,
   );
   return data;
 }
@@ -85,6 +130,7 @@ export type RepoUploadJob = ({
   updatedAt: string;
   finishedAt: string | null;
   error: { code: string; message: string; outcomeUnknown: boolean } | null;
+  target?: RepoPublicationTarget | null;
 };
 
 export interface RepoUploadUpdate {
@@ -92,9 +138,9 @@ export interface RepoUploadUpdate {
   job: RepoUploadJob;
 }
 
-export async function startRepoUpload(repoId: number, kind: RepoUploadJob['kind'], id: string) {
+export async function startRepoUpload(repoId: number, kind: RepoUploadJob['kind'], id: string, target?: RepoPublicationTarget) {
   const path = kind === 'game' ? 'games' : 'servers';
-  const body = kind === 'game' ? { gameId: id } : { serverId: id };
+  const body = { ...(kind === 'game' ? { gameId: id } : { serverId: id }), ...(target ? { target } : {}) };
   const { data } = await api.post<RepoUploadUpdate>(`/repos/${repoId}/${path}/upload-jobs`, body);
   return data;
 }
@@ -276,6 +322,7 @@ export interface RepoImportJob {
   repoName: string;
   kind: 'game' | 'server';
   remoteId: string;
+  selectedRevision?: RepoRevisionSelection | null;
   name: string | null;
   status: 'running' | 'succeeded' | 'failed';
   phase: 'preparing' | 'downloading' | 'extracting';
@@ -290,11 +337,11 @@ export interface RepoImportUpdate {
   job: RepoImportJob;
 }
 
-export async function startRepoImport(repoId: number, kind: RepoImportJob['kind'], remoteId: string, size: number) {
+export async function startRepoImport(repoId: number, kind: RepoImportJob['kind'], remoteId: string, size: number, selectedRevision?: RepoRevisionSelection) {
   const collection = kind === 'game' ? 'games' : 'servers';
   const { data } = await api.post<RepoImportUpdate>(
     `/repos/${repoId}/${collection}/${encodeURIComponent(remoteId)}/import-jobs`,
-    { listedBytes: Number.isSafeInteger(size) && size > 0 ? size : undefined },
+    { listedBytes: Number.isSafeInteger(size) && size > 0 ? size : undefined, ...(selectedRevision ? { selectedRevision } : {}) },
   );
   return data;
 }

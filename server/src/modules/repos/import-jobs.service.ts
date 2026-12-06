@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { env } from '@/config';
 import { db } from '@/db/client';
 import { repos } from '@/db/schema';
-import { AppError, NotFoundError, ServiceUnavailableError } from '@/shared/errors';
+import { AppError, ConflictError, NotFoundError, ServiceUnavailableError } from '@/shared/errors';
 import { ROLES } from '@/shared/permissions';
 import { logger } from '@/shared/utils/logger';
 import { acquireTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
@@ -10,6 +10,7 @@ import { broadcast } from '@/ws';
 import { importGameFromRepo } from '@/modules/repos/importer/importer.service';
 import { importServerFromRepo } from '@/modules/repos/importer/servers.importer';
 import type { RepoDownloadProgress } from '@/modules/repos/importer/remote-fetch';
+import type { RepoRevisionSelection } from '@/modules/repos/importer/revision-selection';
 
 export interface RepoImportJob {
   id: string;
@@ -17,6 +18,7 @@ export interface RepoImportJob {
   repoName: string;
   kind: 'game' | 'server';
   remoteId: string;
+  selectedRevision: RepoRevisionSelection | null;
   name: string | null;
   status: 'running' | 'succeeded' | 'failed';
   phase: 'preparing' | 'downloading' | 'extracting';
@@ -56,6 +58,7 @@ async function run(initialJob: RepoImportJob, lease: TransferLease, signal: Abor
     const imported = await importFromRepo(job.repoId, job.remoteId, signal, {
       lease,
       listedBytes,
+      selectedRevision: job.selectedRevision ?? undefined,
       onProgress(progress) {
         if (progress.phase === 'extracting') update({ phase: progress.phase, download: null });
         else update(progress);
@@ -74,11 +77,19 @@ async function run(initialJob: RepoImportJob, lease: TransferLease, signal: Abor
   update(result);
 }
 
-export async function startRepoImportJob(repoId: number, kind: RepoImportJob['kind'], remoteId: string, listedBytes?: number) {
+export async function startRepoImportJob(repoId: number, kind: RepoImportJob['kind'], remoteId: string, listedBytes?: number, selectedRevision?: RepoRevisionSelection) {
   const existing = [...jobs.values()].find(job =>
     job.repoId === repoId && job.kind === kind && job.remoteId === remoteId && job.status === 'running',
   );
-  if (existing) return { instanceId, job: existing };
+  if (existing) {
+    const previous = existing.selectedRevision;
+    if ((previous === null) !== (selectedRevision === undefined) || (previous && selectedRevision &&
+      (previous.generation !== selectedRevision.generation || previous.revision !== selectedRevision.revision ||
+       previous.sha256 !== selectedRevision.sha256 || previous.size !== selectedRevision.size))) {
+      throw new ConflictError('Another revision of this item is already importing');
+    }
+    return { instanceId, job: existing };
+  }
 
   // Synchronous lookup and admission keep concurrent starts for one target atomic.
   const repo = db.select({ name: repos.name }).from(repos).where(eq(repos.id, repoId)).get();
@@ -94,7 +105,7 @@ export async function startRepoImportJob(repoId: number, kind: RepoImportJob['ki
   if (oldestTerminal) jobs.delete(oldestTerminal.id);
 
   const job: RepoImportJob = {
-    id: crypto.randomUUID(), repoId, repoName: repo.name, kind, remoteId, name: null,
+    id: crypto.randomUUID(), repoId, repoName: repo.name, kind, remoteId, selectedRevision: selectedRevision ?? null, name: null,
     status: 'running', phase: 'preparing', download: null, localId: null, error: null, revision: 1,
   };
   save(job);

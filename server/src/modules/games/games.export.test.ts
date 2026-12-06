@@ -68,6 +68,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest',
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -100,7 +101,30 @@ describe('exportGame', () => {
     expect(manifest.name).toBe('Test Game');
     expect(manifest.type).toBe('FPS');
     expect(manifest.platform).toBe('steam');
+    expect(manifest.status).toBe('Draft');
+    expect(manifest).not.toHaveProperty('sourceRepoGeneration');
+    expect(manifest).not.toHaveProperty('sourceRevision');
+    expect(manifest).not.toHaveProperty('sourceRevisionDigest');
     expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
+  });
+
+  it('can omit status for repository exports', async () => {
+    const game = {
+      id: 'test-uuid', name: 'Test Game', type: 'FPS', platform: 'steam', status: 'Draft',
+      description: null, icon: null, logo: null, headerImage: null, imageCard: null,
+      heroImage: null, needsKey: false, executable: null, executables: null, archive: null,
+      steamGridDbId: null, steamAppId: null, rawgId: null, igdbId: null, sourceRepoId: null,
+      sourceGameId: null, sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
+      gamedigType: null, queryPort: null, install: null, uninstall: null,
+      play: null, stop: null, query: null, installBlockly: null, uninstallBlockly: null,
+      playBlockly: null, stopBlockly: null, queryBlockly: null, join: null, joinBlockly: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    } satisfies Game;
+
+    const { buffer } = await bufferZip(exportGame(game, { uploadsDir: UPLOADS_DIR, omitStatus: true }));
+    const zip = new AdmZip(buffer);
+    const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
+    expect(manifest).not.toHaveProperty('status');
   });
 
   it('includes image files in the zip', async () => {
@@ -129,6 +153,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -188,6 +213,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -242,6 +268,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -297,6 +324,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -342,6 +370,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,
@@ -386,6 +415,7 @@ describe('exportGame', () => {
       igdbId: null,
       sourceRepoId: null,
       sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
       gamedigType: null,
       queryPort: null,
       install: null,

@@ -12,6 +12,8 @@ import {
   UPLOAD_SERVER_CONFIG_BASE_URL,
 } from '../../middleware/upload';
 import type { Server, ServerConfig } from '../../db/schema';
+import { ServerResource, hideServerScripts } from './servers.resource';
+import type { SerializedServer } from '@/ws/events';
 
 // These tests write real files into the upload directories and remove them
 // afterwards, mirroring how the controllers use them.
@@ -42,6 +44,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     agentId: null,
     sourceRepoId: null,
     sourceServerId: null,
+    sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
     archive: null,
     archiveChecksum: null,
     executable: null,
@@ -90,8 +93,19 @@ function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
 }
 
 describe('exportServer', () => {
+  it('serializes provenance for viewers while redacting scripts', () => {
+    const legacy: SerializedServer = new ServerResource(makeServer()).toArray();
+    expect(legacy).toMatchObject({ sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    const server = makeServer({ sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest', play: 'secret', playBlockly: { secret: true } });
+    const event: SerializedServer = new ServerResource(server).toArray();
+    expect(event).toMatchObject({ sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest', play: 'secret' });
+    for (const redacted of [ServerResource.forViewer(server, 'user'), hideServerScripts(event)]) {
+      expect(redacted).toMatchObject({ sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest', play: null, playBlockly: null });
+    }
+  });
+
   it('exports a server with game-server.json and game metadata', async () => {
-    const server = makeServer({ steamAppId: '1234567890' });
+    const server = makeServer({ steamAppId: '1234567890', sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest' });
     const { buffer, filename } = await bufferZip(exportServer(
       server,
       { id: 'game-uuid', name: 'Test Game' },
@@ -109,9 +123,22 @@ describe('exportServer', () => {
     expect(manifest.game_name).toBe('Test Game');
     expect(manifest.gameId).toBe('game-uuid');
     expect(manifest.steamAppId).toBe('1234567890');
+    expect(manifest.status).toBe('stopped');
+    expect(manifest).not.toHaveProperty('sourceRepoGeneration');
+    expect(manifest).not.toHaveProperty('sourceRevision');
+    expect(manifest).not.toHaveProperty('sourceRevisionDigest');
     expect(manifest.configs).toEqual([]);
     expect(manifest.libraryFiles).toEqual({ version: 1, items: [] });
     expect(manifest.fileReferences).toEqual({ version: 1, libraryFiles: [], configs: [], serverConfigLibraryFiles: [] });
+  });
+
+  it('can omit status for repository exports', async () => {
+    const { buffer } = await bufferZip(exportServer(
+      makeServer({ status: 'running' }), undefined, [], undefined, { omitStatus: true },
+    ));
+    const zip = new AdmZip(buffer);
+    const manifest = JSON.parse(zip.getEntry('game-server.json')!.getData().toString());
+    expect(manifest).not.toHaveProperty('status');
   });
 
   it('includes the archive and config files', async () => {

@@ -63,12 +63,14 @@ import { serverLibraryFilesParamsSchema, serverLibraryFileLinkParamsSchema } fro
 import { deleteRconSettings, getRconSettings, getRconStatus, rconSettingsSchema, updateRconSettings } from '@/modules/servers/rcon/settings';
 import { executeRconCommand, rconCommandSchema, rconRateLimit } from '@/modules/servers/rcon/commands';
 import { getScriptReview, repairScriptReview, repairScriptSchema } from '@/modules/servers/servers.script-review';
+import { getServerRepositoryUpgrade, repositoryUpgradeNoStore } from '@/modules/repos/repository-upgrade';
 
 export const serversRouter = createAsyncRouter();
 
 const adminOnly = authorize(role(ROLES.ADMIN));
 const moderatorOrAdmin = authorize(role(ROLES.MODERATOR));
 
+serversRouter.get('/:id/repository-upgrade', repositoryUpgradeNoStore, authenticate, adminOnly, getServerRepositoryUpgrade);
 serversRouter.get('/:id/rcon/settings', authenticate, adminOnly, getRconSettings);
 serversRouter.patch('/:id/rcon/settings', authenticate, adminOnly, validate(rconSettingsSchema), updateRconSettings);
 serversRouter.delete('/:id/rcon/settings', authenticate, adminOnly, deleteRconSettings);

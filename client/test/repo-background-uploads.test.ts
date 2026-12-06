@@ -8,7 +8,7 @@ import { useAuthStore } from '../src/stores/auth';
 import { useReposStore } from '../src/stores/repos';
 import { wsService } from '../src/services/websocket';
 import type { RepoUploadJob, RepoUploadUpdate } from '../src/api/repos';
-import { formatBytes, formatDate } from '../src/utils/format';
+import { formatBytes, formatDate, formatRemaining } from '../src/utils/format';
 
 type Snapshot = { instanceId: string; items: RepoUploadJob[] };
 function deferred<T>() {
@@ -18,7 +18,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function job(overrides: Partial<RepoUploadJob> = {}): RepoUploadJob {
-  return { id: 'upload-1', repoId: 7, gameId: 'local-game', gameName: 'Local Game',
+  return { id: 'upload-1', kind: 'game', repoId: 7, gameId: 'local-game', gameName: 'Local Game',
     status: 'running', phase: 'preparing', revision: 1,
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
     finishedAt: null, error: null, ...overrides };
@@ -178,7 +178,7 @@ test('recovery waits for connection:ready, backfills tracked repos, and disposal
   TestSocket.latest.event('connection:ready');
   await settle();
   expect(requests.map((request) => request.url).sort()).toEqual([
-    '/repos/7/games/upload-jobs', '/repos/8/games/upload-jobs',
+    '/repos/7/upload-jobs', '/repos/8/upload-jobs',
   ]);
   expect(store.uploadJobs).toHaveLength(2);
   expect(store.uploadConnected).toBe(true);
@@ -247,16 +247,30 @@ const template = compileTemplate({ source: descriptor.template!.content,
   filename: 'RepoGamesView.vue', id: 'repo-background', compilerOptions: {
     bindingMetadata: compiled.bindings, expressionPlugins: ['typescript'],
   } });
-const renderDeps: Record<string, unknown> = {};
-const renderCode = template.code.replace(/import \{([^}]+)\} from "vue"/g, (_, names: string) => {
-  for (const name of names.split(',')) {
-    const [original, alias] = name.trim().split(/\s+as\s+/);
-    renderDeps[alias ?? original!] = original === 'resolveComponent' ? (name: string) => name
-      : (Vue as Record<string, unknown>)[original!];
-  }
-  return '';
-}).replace('export function render', 'function render');
-const render = new Function(...Object.keys(renderDeps), `${transpiler.transformSync(renderCode)}\nreturn render;`)(...Object.values(renderDeps));
+function makeRender(code: string) {
+  const renderDeps: Record<string, unknown> = {};
+  const renderCode = code.replace(/import \{([^}]+)\} from "vue"/g, (_, names: string) => {
+    for (const name of names.split(',')) {
+      const [original, alias] = name.trim().split(/\s+as\s+/);
+      renderDeps[alias ?? original!] = original === 'resolveComponent' ? (name: string) => name
+        : (Vue as Record<string, unknown>)[original!];
+    }
+    return '';
+  }).replace('export function render', 'function render');
+  return new Function(...Object.keys(renderDeps), `${transpiler.transformSync(renderCode)}\nreturn render;`)(...Object.values(renderDeps));
+}
+const render = makeRender(template.code);
+const progressSource = await Bun.file(new URL('../src/components/RepoUploadProgress.vue', import.meta.url)).text();
+const { descriptor: progressDescriptor } = parse(progressSource);
+const progressScript = compileScript(progressDescriptor, { id: 'repo-upload-progress', genDefaultAs: 'component' });
+const progressJavascript = transpiler.transformSync(progressScript.content).replace(/^import .*? from .*?;?\s*$/gm, '');
+const progressComponent = new Function('_defineComponent', 'computed', 'formatBytes', 'formatRemaining',
+  `${progressJavascript}\nreturn component;`)(Vue.defineComponent, Vue.computed, formatBytes, formatRemaining);
+const progressTemplate = compileTemplate({ source: progressDescriptor.template!.content,
+  filename: 'RepoUploadProgress.vue', id: 'repo-upload-progress', compilerOptions: {
+    bindingMetadata: progressScript.bindings, expressionPlugins: ['typescript'],
+  } });
+const renderProgress = makeRender(progressTemplate.code);
 function view() {
   const store = useReposStore();
   const scope = Vue.effectScope();
@@ -264,22 +278,33 @@ function view() {
   const deps = { _defineComponent: Vue.defineComponent, ref: Vue.ref, computed: Vue.computed,
     watch: Vue.watch, onMounted: () => {}, onUnmounted: () => {}, storeToRefs,
     useRouter: () => ({ push() {}, replace() {} }), useRoute: () => ({ params: { id: '7' } }),
-    useReposStore, useAuthStore, listGames: () => {}, formatBytes, formatDate,
+    useReposStore, useAuthStore, useRepoImportsStore: () => ({ jobs: [], dismissedIds: [] }),
+    useRepoImportCompatibility: () => ({ pending: Vue.ref(null), busyId: Vue.ref(null), error: Vue.ref(''), check() {}, confirm() {}, cancel() {} }),
+    listGames: () => {}, formatBytes, formatDate,
     PageLayout: 'PageLayout', Pagination: 'Pagination', Check: 'Check',
-    HardDriveDownload: 'HardDriveDownload', Trash2: 'Trash2', Upload: 'Upload', X: 'X' };
+    HardDriveDownload: 'HardDriveDownload', Trash2: 'Trash2', Upload: 'Upload', X: 'X',
+    RepoImportProgress: 'RepoImportProgress', RepoCompatibilityWarning: 'RepoCompatibilityWarning',
+    RepoUploadConnectionStatus: 'RepoUploadConnectionStatus', RepoUploadProgress: 'RepoUploadProgress',
+    RepoRevisionHistory: 'RepoRevisionHistory', RepoGameUpgradeMatches: 'RepoGameUpgradeMatches' };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const state = scope.run(() => component.setup({}, { expose() {} }));
-  return { store, state, text() {
+  return { store, state, screen() {
+    const progressJobs: RepoUploadJob[] = [];
     const tree = render({}, [], {}, Vue.proxyRefs(state), {}, {});
     function text(node: any): string {
       if (typeof node === 'string') return node;
       if (!node || typeof node !== 'object' || node.type === Vue.Comment) return '';
+      if (node.type === 'RepoUploadProgress') {
+        progressJobs.push(node.props.job);
+        const progressState = scope.run(() => progressComponent.setup(node.props, { expose() {} }));
+        return text(renderProgress({}, [], node.props, Vue.proxyRefs(progressState), {}, {}));
+      }
       const children = Array.isArray(node.children) ? node.children
         : typeof node.children === 'string' ? [node.children]
           : typeof node.children?.default === 'function' ? node.children.default() : [];
       return children.map(text).join(' ');
     }
-    return text(tree);
+    return { text: text(tree), progressJobs };
   } };
 }
 
@@ -308,10 +333,12 @@ test('remote list failure does not hide pending/uncertain upload cards or their 
     error: { code: 'BAD_GATEWAY', message: 'Remote commit could not be confirmed', outcomeUnknown: true } }));
   respond = () => { throw new Error('remote unavailable'); };
   await screen.state.loadRemoteGames();
-  const text = screen.text();
+  const { text, progressJobs } = screen.screen();
   expect(text).toContain('Failed to load games from this repository.');
   expect(text).toContain('Local Game');
-  expect(text).toContain('Preparing archive');
+  expect(progressJobs).toEqual([job(), job({ id: 'failed', gameId: 'failed-game', gameName: 'Failed Game', status: 'failed',
+    error: { code: 'BAD_GATEWAY', message: 'Remote commit could not be confirmed', outcomeUnknown: true } })]);
+  expect(text).toContain('Checking files');
   expect(text).toContain('The upload continues in the background.');
   expect(text).toContain('Failed Game');
   expect(text).toContain('Upload outcome uncertain');
@@ -319,6 +346,8 @@ test('remote list failure does not hide pending/uncertain upload cards or their 
   expect(text).toContain('Dismiss');
   expect(text).not.toContain('No games found');
   screen.store.dismissUpload('failed');
-  expect(screen.text()).not.toContain('Failed Game');
-  expect(screen.text()).toContain('Local Game');
+  const afterDismiss = screen.screen();
+  expect(afterDismiss.text).not.toContain('Failed Game');
+  expect(afterDismiss.text).toContain('Local Game');
+  expect(afterDismiss.progressJobs).toEqual([job()]);
 });

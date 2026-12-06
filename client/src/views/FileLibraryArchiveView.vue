@@ -22,13 +22,16 @@ const fileId = computed(() => positiveNumber(route.params.id));
 const currentPath = computed(() => typeof route.query.path === 'string' ? route.query.path : '');
 const currentPage = computed(() => positiveNumber(route.query.page) ?? 1);
 const originalFolder = computed(() => positiveNumber(route.query.folder));
+const sourceServer = computed(() => positiveNumber(route.query.server));
 const crumbs = computed(() => {
   const parts = currentPath.value.split('/').filter(Boolean);
   return parts.map((name, index) => ({ name, path: parts.slice(0, index + 1).join('/') }));
 });
 const contents = computed(() => result.value?.contents);
 const file = computed(() => result.value?.file);
-const libraryLocation = computed(() => ({
+const libraryLocation = computed(() => sourceServer.value ? {
+  name: 'server-detail', params: { id: String(sourceServer.value) }, query: { tab: 'files' },
+} : ({
   name: 'file-library',
   query: originalFolder.value ? { folder: String(originalFolder.value) } : undefined,
 }));
@@ -39,6 +42,7 @@ function archiveLocation(path = '', page = 1) {
     params: { id: String(fileId.value) },
     query: {
       folder: originalFolder.value ? String(originalFolder.value) : undefined,
+      server: sourceServer.value ? String(sourceServer.value) : undefined,
       path: path || undefined,
       page: page > 1 ? String(page) : undefined,
     },
@@ -74,7 +78,7 @@ watch([fileId, currentPath, currentPage, reload], async ([id, path, page], _, on
     <template #actions>
       <div class="flex flex-wrap gap-2">
         <RouterLink :to="libraryLocation" class="btn btn-ghost btn-sm">
-          <ArrowLeft class="size-4" aria-hidden="true" /> File Library
+          <ArrowLeft class="size-4" aria-hidden="true" /> {{ sourceServer ? 'Server files' : 'File Library' }}
         </RouterLink>
         <CopyDownloadLink v-if="file" :key="file.id" :download-url="file.downloadUrl" :name="file.name" />
         <a v-if="file" :href="file.downloadUrl" class="btn btn-primary btn-sm">

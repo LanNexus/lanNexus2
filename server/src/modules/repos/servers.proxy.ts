@@ -1,6 +1,6 @@
 import { env } from '../../config';
 import type { Repo, Server, ServerConfig } from '../../db/schema';
-import { AppError, BadRequestError, BadGatewayError, NotFoundError } from '../../shared/errors';
+import { AppError, BadRequestError, BadGatewayError, ConflictError, NotFoundError } from '../../shared/errors';
 import { exportServer } from '../servers/servers.export';
 import { prepareLibraryFiles, type PreparedLibraryFiles } from '@/modules/library-files/library-files.bundle';
 import { zipPlanBytes } from '@/shared/utils/zip-export';
@@ -8,6 +8,7 @@ import { authHeaders, rejectToken, requireToken } from './proxy.service';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
 import { uploadZip, type UploadProgressOptions } from './multipart-upload';
 import { assertTransferLease, type TransferLease } from '@/shared/utils/transfer-admission';
+import { publicationRequest, type PublicationTarget } from './publication';
 
 const UPLOAD_RESPONSE_MAX_BYTES = 10_000_000;
 
@@ -22,18 +23,19 @@ export async function uploadLocalServerToRepo(
   configs: ServerConfig[],
   signal?: AbortSignal,
   libraryFiles?: PreparedLibraryFiles,
-  options: UploadProgressOptions & { lease?: TransferLease } = {},
+  options: UploadProgressOptions & { lease?: TransferLease; target?: PublicationTarget } = {},
 ): Promise<Record<string, unknown>> {
   const token = requireToken(repo);
   const baseUrl = normalizeBaseUrl(repo.baseUrl);
+  const request = publicationRequest(baseUrl, 'servers', token, options.target);
 
   const ownedLibraryFiles = libraryFiles ? undefined : await prepareLibraryFiles('server', server.id);
   let response: Response;
   try {
-    const plan = exportServer(server, game, configs, libraryFiles ?? ownedLibraryFiles);
+    const plan = exportServer(server, game, configs, libraryFiles ?? ownedLibraryFiles, { omitStatus: true, manifestId: options.target?.itemId });
     zipPlanBytes(plan);
     if (options.lease) assertTransferLease(options.lease);
-    response = await uploadZip(`${baseUrl}/servers`, plan, authHeaders(token), signal, !!options.lease, options).catch((err) => {
+    response = await uploadZip(request.url, plan, request.headers, signal, !!options.lease, options).catch((err) => {
       // Preserve intentional blocks (SSRF, cross-origin redirects) so admins get
       // the real reason; only network failures are "unreachable".
       if (err instanceof AppError) throw err;
@@ -47,6 +49,10 @@ export async function uploadLocalServerToRepo(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     rejectToken();
+  }
+  if (response.status === 409) {
+    await response.body?.cancel().catch(() => {});
+    throw new ConflictError('Repository upload conflicts with the current version');
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
@@ -63,6 +69,7 @@ export async function uploadLocalServerToRepo(
     Array.isArray(data) ||
     typeof data.id !== 'string' ||
     data.id.length === 0 ||
+    (options.target !== undefined && data.id !== options.target.itemId) ||
     typeof data.name !== 'string'
   ) {
     throw new BadGatewayError('Repository returned an invalid upload response');

@@ -16,23 +16,23 @@ async function findRepo(id: number) {
 
 export async function createRepoUploadJob(req: Request, res: Response) {
   const { id } = req.params as unknown as RepoIdParams;
-  const { gameId } = req.body as UploadRepoGameInput;
+  const { gameId, target } = req.body as UploadRepoGameInput;
   const repo = await findRepo(id);
   const [game] = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
   if (!game) throw new NotFoundError('Game not found');
-  const result = startRepoUploadJob(repo, game);
+  const result = startRepoUploadJob(repo, game, target);
   res.status(202);
   return result;
 }
 
 export async function createRepoServerUploadJob(req: Request, res: Response) {
   const { id } = req.params as unknown as RepoIdParams;
-  const { serverId } = req.body as UploadRepoServerInput;
+  const { serverId, target } = req.body as UploadRepoServerInput;
   const repo = await findRepo(id);
   const [server] = await db.select({ id: servers.id, name: servers.name })
     .from(servers).where(eq(servers.id, parseServerId(serverId))).limit(1);
   if (!server) throw new NotFoundError('Server not found');
-  const result = startRepoServerUploadJob(repo, server);
+  const result = startRepoServerUploadJob(repo, server, target);
   res.status(202);
   return result;
 }

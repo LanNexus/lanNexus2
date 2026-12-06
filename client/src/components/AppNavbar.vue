@@ -122,7 +122,7 @@ function isActive(path: string): boolean {
 </script>
 
 <template>
-  <div ref="navbar" class="navbar relative gap-1 bg-base-100 shadow-sm border-b border-base-300/50">
+  <div ref="navbar" class="navbar sticky top-0 z-40 gap-1 bg-base-100 shadow-sm border-b border-base-300/50">
     <!-- Left: branding + product logos, nav links -->
     <div ref="branding" class="flex-none flex items-center gap-2">
         <img

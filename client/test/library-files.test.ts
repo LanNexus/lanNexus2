@@ -73,7 +73,7 @@ function page(role: string | null = 'admin', name = 'file-library') {
   const route = Vue.reactive({
     name,
     params: { id: name === 'file-edit' || name === 'file-view' ? '1' : undefined as string | undefined },
-    query: {} as { folder?: string; path?: string; page?: string },
+    query: {} as { folder?: string; path?: string; page?: string; server?: string },
   });
   const navigations: unknown[] = [];
   const deps = {
@@ -462,6 +462,18 @@ test('the read-only archive page links into folders and preserves the surroundin
   const nested = nodes(view.tree());
   expect(nested.some(node => node.type === 'span' && node.children === 'level.map')).toBe(true);
   expect(nested.some(node => node.props?.to?.query?.path?.includes('level.map'))).toBe(false);
+});
+
+test('archive navigation preserves a valid server return target without changing folder context', async () => {
+  const view = page('admin', 'file-view'); await settle();
+  view.route.query.server = '7';
+  const root = nodes(view.tree());
+  expect(root.find(node => node.props?.to?.name === 'server-detail')?.props.to).toEqual({
+    name: 'server-detail', params: { id: '7' }, query: { tab: 'files' },
+  });
+  expect(root.find(node => node.props?.to?.query?.path === 'maps & mods')?.props.to.query).toMatchObject({ server: '7', path: 'maps & mods' });
+  view.route.query.server = '../7';
+  expect(nodes(view.tree()).find(node => node.props?.to?.name === 'file-library')).toBeDefined();
 });
 
 test('legacy browser folders are cleared only after importing them to the server', async () => {

@@ -20,6 +20,7 @@ import type {
   ListRemoteServersParams,
   RepoUploadJob,
   RepoUploadUpdate,
+  RepoPublicationTarget,
 } from '../api/repos';
 
 /**
@@ -336,7 +337,7 @@ export const useReposStore = defineStore('repos', () => {
     return `${repoId}:${gameId}`;
   }
 
-  async function startUpload(repoId: number, kind: RepoUploadJob['kind'], id: string): Promise<RepoUploadJob | undefined> {
+  async function startUpload(repoId: number, kind: RepoUploadJob['kind'], id: string, target?: RepoPublicationTarget): Promise<RepoUploadJob | undefined> {
     if (auth.user?.role !== 'admin' || uploadPending(repoId, kind, id)) return;
     uploadRepos.add(repoId);
     const key = `${repoId}:${kind}:${id}`;
@@ -346,7 +347,7 @@ export const useReposStore = defineStore('repos', () => {
     const authGeneration = uploadAuthGeneration;
     uploadingKeys.value = [...uploadingKeys.value, key];
     try {
-      const update = await reposApi.startRepoUpload(repoId, kind, id);
+      const update = await reposApi.startRepoUpload(repoId, kind, id, target);
       if (authGeneration !== uploadAuthGeneration || auth.user?.id !== userId || auth.user?.role !== 'admin') return;
       if (update.instanceId !== uploadInstanceId.value &&
           (generation !== uploadGeneration || sequence !== uploadEventSequence)) {
@@ -367,8 +368,8 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
-  function uploadGameToRepo(repoId: number, gameId: string) {
-    return startUpload(repoId, 'game', gameId);
+  function uploadGameToRepo(repoId: number, gameId: string, target?: RepoPublicationTarget) {
+    return startUpload(repoId, 'game', gameId, target);
   }
 
   async function removeGameFromRepo(repoId: number, gameId: string): Promise<void> {
@@ -445,8 +446,8 @@ export const useReposStore = defineStore('repos', () => {
     }
   }
 
-  function uploadServerToRepo(repoId: number, serverId: string) {
-    return startUpload(repoId, 'server', serverId);
+  function uploadServerToRepo(repoId: number, serverId: string, target?: RepoPublicationTarget) {
+    return startUpload(repoId, 'server', serverId, target);
   }
 
   async function removeServerFromRepo(repoId: number, serverId: string): Promise<void> {

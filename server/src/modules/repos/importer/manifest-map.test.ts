@@ -268,6 +268,17 @@ describe('buildGameInsert', () => {
     expect(insert.queryBlockly).toEqual({ blocks: [] });
   });
 
+  it('does not trust pinned provenance supplied by a manifest', () => {
+    const manifest = repoManifestSchema.parse(baseManifest({
+      sourceRepoGeneration: 'untrusted', sourceRevision: 7, sourceRevisionDigest: 'untrusted',
+    }));
+    const insert = buildGameInsert(manifest, extracted, { repoId: 7, newId: 'local-copy' });
+    expect(insert).toMatchObject({ sourceRepoId: 7, sourceGameId: 'remote-game' });
+    expect(insert).not.toHaveProperty('sourceRepoGeneration');
+    expect(insert).not.toHaveProperty('sourceRevision');
+    expect(insert).not.toHaveProperty('sourceRevisionDigest');
+  });
+
   it('defaults status to Draft when absent', () => {
     const manifest = repoManifestSchema.parse(baseManifest());
     const insert = buildGameInsert(manifest, extracted, { repoId: 1, newId: 'id-1' });

@@ -329,7 +329,6 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             name: "Agent",
             colour: "#7566c2",
             contents: [
-                { kind: "block" as const, type: "get_or_start_server" },
                 { kind: "block" as const, type: "game_server_ip" },
                 { kind: "block" as const, type: "game_server_port" },
                 { kind: "block" as const, type: "game_server_address" },
@@ -446,11 +445,6 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
     if (options.operation === 'join') {
         const joinCategories = contents.filter((category) => 'name' in category && ['Run', 'Agent', 'Vars', 'Variables'].includes(category.name));
         contents.splice(0, contents.length, ...joinCategories);
-        for (const category of contents) {
-            if ('contents' in category && Array.isArray(category.contents)) {
-                category.contents = category.contents.filter((entry) => !('type' in entry) || entry.type !== 'get_or_start_server');
-            }
-        }
     }
 
     const toolbox: Blockly.utils.toolbox.ToolboxDefinition = {

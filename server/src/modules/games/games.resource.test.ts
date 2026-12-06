@@ -7,7 +7,8 @@ function game(type: string, archive: string | null): Game {
   return {
     id: 'archive-resource', name: 'Archive game', type, archive, platform: 'archive',
     steamGridDbId: null, steamAppId: null, rawgId: null, igdbId: null,
-    sourceRepoId: null, sourceGameId: null, description: null,
+    sourceRepoId: null, sourceGameId: null, sourceRepoGeneration: null,
+    sourceRevision: null, sourceRevisionDigest: null, description: null,
     icon: null, logo: null, headerImage: null, imageCard: null, heroImage: null,
     status: 'Published', needsKey: false, executable: 'game.exe', executables: ['game.exe'],
     gamedigType: 'valve', queryPort: 27015,
@@ -21,6 +22,15 @@ function game(type: string, archive: string | null): Game {
 }
 
 describe('archive game serialization', () => {
+  it('preserves nullable and populated provenance in the API and WebSocket contract', () => {
+    const source = game('FPS', null);
+    const legacy: SerializedGame = new GameResource(source).toArray();
+    expect(legacy).toMatchObject({ sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    Object.assign(source, { sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest' });
+    const serialized: SerializedGame = new GameResource(source).toArray();
+    expect(serialized).toMatchObject({ sourceRepoGeneration: 'generation', sourceRevision: 7, sourceRevisionDigest: 'digest' });
+  });
+
   it('exposes Join independently in the API and WebSocket game contract', () => {
     const source = game('FPS', null);
     source.join = 'await run(executable, { connect: gameServerIp });';

@@ -260,6 +260,13 @@
       "when": 1796511150547,
       "tag": "0035_known_cassandra_nova",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796569857806,
+      "tag": "0036_cold_speedball",
+      "breakpoints": true
     }
   ]
 }

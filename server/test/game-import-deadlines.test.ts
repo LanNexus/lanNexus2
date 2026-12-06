@@ -56,6 +56,7 @@ if (!policy) {
   const outerBytes = outer.toBuffer();
   const file = path.join(root, 'source.zip'); await Bun.write(file, outerBytes);
   const remote = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    if (new URL(request.url).pathname.endsWith('/versions')) return new Response(null, { status: 404 });
     return request.url.endsWith('/manifest') ? Response.json(manifest) : new Response(outerBytes);
   } });
   const repo = db.insert(repos).values({ name: 'Deadline fixture', baseUrl: remote.url.origin }).returning().get()!;

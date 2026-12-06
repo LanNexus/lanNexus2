@@ -44,7 +44,7 @@ async function settle() {
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-function editor(options: { id?: unknown; configId?: unknown; role?: string; metadata?: any; metadataRead?: () => Promise<any>; read?: () => Promise<Content>; htmlLocked?: boolean; bodyLocked?: boolean; appInert?: boolean; previousFocus?: 'element' | 'nonHTMLElement' | 'null' } = {}) {
+function editor(options: { id?: unknown; configId?: unknown; role?: string; metadata?: any; metadataRead?: () => Promise<any>; read?: () => Promise<Content>; cached?: boolean; htmlLocked?: boolean; bodyLocked?: boolean; appInert?: boolean; previousFocus?: 'element' | 'nonHTMLElement' | 'null' } = {}) {
   const route = reactive({ name: 'server-config-edit', params: { id: Object.hasOwn(options, 'id') ? options.id : '7', configId: Object.hasOwn(options, 'configId') ? options.configId : '11' }, query: {}, hash: '' });
   const auth = reactive<{ user: { role: string } | null }>({ user: { role: options.role ?? 'admin' } });
   const metadata = options.metadata ?? { id: 7, name: 'Dedicated server', configs: [{ id: 11, serverId: 7, name: 'server.cfg', url: '/server.cfg' }, { id: 12, serverId: 7, name: 'other.cfg', url: '/other.cfg' }] };
@@ -61,7 +61,7 @@ function editor(options: { id?: unknown; configId?: unknown; role?: string; meta
   };
   let token = 0;
   const store = reactive({
-    current: null as any, configs: [] as any[], loading: false,
+    current: (options.cached ? metadata : null) as any, configs: [] as any[], loading: false,
     async fetchServer(id: number) {
       const owned = ++token;
       metadataReads.push(id);
@@ -119,7 +119,7 @@ function editor(options: { id?: unknown; configId?: unknown; role?: string; meta
     useRoute: () => route, useRouter: () => ({ push() {}, replace(path: string) { redirects.push(path); } }),
     useAuthStore: () => auth, useServersStore: () => store,
     getServerConfigContent: (id: number, configId: number) => { reads.push({ id, configId }); return controls.read(); },
-    confirm: () => controls.confirm, formatBytes, PageLayout: {}, ConfigContentsEditor: {}, document, HTMLElement: HTMLElementStub,
+    confirm: () => controls.confirm, formatBytes, PageLayout: {}, ConfigContentsEditor: {}, X: {}, document, HTMLElement: HTMLElementStub,
     window: { addEventListener: (name: string, fn: Function) => listeners.set(name, fn), removeEventListener: (name: string, fn: Function) => { if (listeners.get(name) === fn) listeners.delete(name); } },
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
@@ -148,6 +148,42 @@ test('direct deep link fetches server metadata and opens only the associated fil
   page.state.fileDraft.value = 'next';
   await page.state.saveFileContents();
   expect(page.saves[1]?.payload.revision).toBe('revision-2');
+});
+
+test('opening from a loaded server reuses its metadata without replacing the underlying detail', async () => {
+  const page = editor({ cached: true });
+  await settle();
+  expect(page.metadataReads).toEqual([]);
+  expect(page.reads).toEqual([{ id: 7, configId: 11 }]);
+  expect(page.state.fileDraft.value).toBe('port=1234\n');
+  page.unmount();
+  expect(page.invalidations).toEqual([]);
+});
+
+test('Ctrl+S and Cmd+S save the dirty config draft and prevent the browser save action', async () => {
+  const page = editor();
+  await settle();
+  page.state.fileDraft.value = 'port=4321\n';
+  const onKeydown = page.listeners.get('keydown');
+  expect(onKeydown).toBeDefined();
+
+  let prevented = false;
+  onKeydown!({ key: 's', ctrlKey: true, metaKey: false, preventDefault: () => { prevented = true; } });
+  await settle();
+  expect(prevented).toBe(true);
+  expect(page.saves).toEqual([{ id: 7, configId: 11, payload: { content: 'port=4321\n', revision: 'revision-1' } }]);
+
+  page.state.fileDraft.value = 'port=4322\n';
+  onKeydown!({ key: 's', ctrlKey: false, metaKey: true, preventDefault() {} });
+  await settle();
+  expect(page.saves[1]?.payload).toEqual({ content: 'port=4322\n', revision: 'revision-2' });
+});
+
+test('config editor removes its save shortcut when unmounted', async () => {
+  const page = editor();
+  expect(page.listeners.has('keydown')).toBe(true);
+  page.unmount();
+  expect(page.listeners.has('keydown')).toBe(false);
 });
 
 test('the contents editor receives the actual filename, draft and validation error and locks during saves', async () => {
@@ -198,6 +234,9 @@ test('fullscreen template keeps a bounded flex height chain and accessible toolb
   }
   for (const utility of ['m-0', 'min-w-0', 'border-0', 'p-0']) expect(fieldset).toContain(utility);
   expect(viewport).toContain('aria-labelledby="config-editor-heading"');
+  expect(viewport).toContain('role="dialog"');
+  expect(viewport).toContain('aria-modal="true"');
+  expect(viewport).toContain('@keydown="containDialogFocus"');
   expect(tags.find(tag => tag.startsWith('<h1'))).toContain('id="config-editor-heading"');
   expect(tags.find(tag => tag.startsWith('<h1'))).toContain('tabindex="-1"');
   const save = tags.find(tag => tag.startsWith('<button') && tag.includes('type="submit"'));
@@ -218,6 +257,26 @@ test('fullscreen template keeps a bounded flex height chain and accessible toolb
   expect(markup).toContain('Save file');
   expect(markup).toContain('role="alert"');
   expect(markup).toContain('role="status"');
+});
+
+test('dialog focus wraps at its boundaries and respects handled editor keys', () => {
+  const page = editor();
+  const first = { getClientRects: () => [1], contains: (target: unknown) => target === first, focus: () => { focused = 'first'; } };
+  const last = { getClientRects: () => [1], contains: (target: unknown) => target === last, focus: () => { focused = 'last'; } };
+  let focused = '';
+  page.state.modalSurface.value = { querySelectorAll: () => [first, last] };
+  let prevented = false;
+  const event = { key: 'Tab', defaultPrevented: false, shiftKey: true, target: first, preventDefault: () => { prevented = true; } };
+  page.state.containDialogFocus(event);
+  expect(prevented).toBe(true);
+  expect(focused).toBe('last');
+  prevented = false;
+  page.state.containDialogFocus({ ...event, shiftKey: false, target: last });
+  expect(prevented).toBe(true);
+  expect(focused).toBe('first');
+  prevented = false;
+  page.state.containDialogFocus({ ...event, defaultPrevented: true, target: first });
+  expect(prevented).toBe(false);
 });
 
 test('invalid positive safe digit IDs and non-admin deep links never read metadata or contents', async () => {
@@ -422,7 +481,7 @@ test('same-server file changes and server changes clear drafts and automatically
   page.state.fileDraft.value = 'old draft';
   page.route.params.configId = '12';
   await settle();
-  expect(page.metadataReads).toEqual([7, 7]);
+  expect(page.metadataReads).toEqual([7]);
   expect(page.reads).toEqual([{ id: 7, configId: 11 }, { id: 7, configId: 12 }]);
   expect(page.state.fileDirty.value).toBe(false);
   page.controls.metadata = async () => ({ id: 8, name: 'Other', configs: [{ id: 12, serverId: 8 }] });
@@ -668,7 +727,7 @@ test('the default 10 MiB cap is restored before each route load and after a fail
   await settle();
 });
 
-test('staff detail offers the config Edit link beside downloads and the standalone route is registered', async () => {
+test('staff detail offers config editing through the nested modal route', async () => {
   const detail = parse(await Bun.file(new URL('../src/views/ServerDetailView.vue', import.meta.url)).text()).descriptor.template!.content;
   const links = detail.match(/<router-link\b[\s\S]*?<\/router-link>/g) ?? [];
   const editLinks = links.filter((link) => link.includes("name: 'server-config-edit'"));
@@ -686,4 +745,6 @@ test('staff detail offers the config Edit link beside downloads and the standalo
   expect(registration).toContain("name: 'server-config-edit'");
   expect(registration).toContain("import('../views/ServerConfigEditView.vue')");
   expect(registration).toContain('nav: false');
+  expect(navigation).toContain("children: [{ path: 'configs/:configId/edit', name: editor.name, component: editor.component }]");
+  expect(detail).toContain('<router-view />');
 });

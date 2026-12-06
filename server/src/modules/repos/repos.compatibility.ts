@@ -6,6 +6,13 @@ import { repos } from '@/db/schema';
 import { env } from '@/config';
 import { BadGatewayError, BadRequestError, NotFoundError } from '@/shared/errors';
 import { normalizeBaseUrl, readJsonWithLimit, safeFetch } from './importer/remote-fetch';
+import { repoRevisionSelectionSchema, selectVerifiedRepoRevision, type RepoRevisionSelection } from './importer/revision-selection';
+import { z } from 'zod';
+
+export const compatibilityQuerySchema = z.union([
+  repoRevisionSelectionSchema.extend({ revision: z.coerce.number().int().positive().safe(), size: z.coerce.number().int().nonnegative().safe() }),
+  z.object({}).strict(),
+]);
 
 export type CompatibilityStatus = 'compatible' | 'too_old' | 'newer' | 'unknown';
 
@@ -31,7 +38,15 @@ async function checkCompatibility(req: Request, res: Response, kind: 'games' | '
   const itemId = kind === 'games' ? req.params.gameId : req.params.serverId;
   const repo = db.select().from(repos).where(eq(repos.id, id)).get();
   if (!repo) throw new NotFoundError('Repository not found');
-  const response = await safeFetch(`${normalizeBaseUrl(repo.baseUrl)}/${kind}/${itemId}/manifest`, {
+  const itemUrl = `${normalizeBaseUrl(repo.baseUrl)}/${kind}/${encodeURIComponent(String(itemId))}`;
+  const selection = 'generation' in req.query ? req.query as unknown as RepoRevisionSelection : undefined;
+  const revision = selection ? await selectVerifiedRepoRevision(itemUrl, {
+    timeoutMs: env.REPO_HTTP_TIMEOUT_MS,
+    denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
+    signal: AbortSignal.timeout(env.REPO_HTTP_TIMEOUT_MS),
+  }, selection) : undefined;
+  const manifestUrl = revision ? `${itemUrl}/versions/${revision.generation}/${revision.revision}/manifest` : `${itemUrl}/manifest`;
+  const response = await safeFetch(manifestUrl, {
     timeoutMs: env.REPO_HTTP_TIMEOUT_MS,
     denyPrivate: env.REPO_SSRF_DENY_PRIVATE,
   }).catch(error => {

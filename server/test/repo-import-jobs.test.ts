@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import AdmZip from 'adm-zip';
 import type { RepoImportJob } from '../src/modules/repos/import-jobs.service';
 import type { WSEvent } from '../src/ws/events';
@@ -42,7 +43,7 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
   it('streams progress, recovers it from a snapshot, and completes game and server imports', async () => {
     const { createApp } = await import('../src/app');
     const { db } = await import('../src/db/client');
-    const { repos, users } = await import('../src/db/schema');
+    const { repos, users, games, servers } = await import('../src/db/schema');
     const { createSession } = await import('../src/auth/session');
     const { initWebSocketServer } = await import('../src/ws');
 
@@ -56,6 +57,8 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
     }
     const gameZip = zipFile('manifest.json', game);
     const serverZip = zipFile('game-server.json', dedicatedServer);
+    const generation = 'c0c6d9ab-737b-420e-b7f2-4aeb9ce77b34';
+    const revision = (zip: Uint8Array) => ({ generation, revision: 1, sha256: createHash('sha256').update(zip).digest('hex'), size: zip.length, createdAt: '2026-12-06T00:00:00.000Z' });
     const chunkSize = 16_384;
     let gameDownload: ReadableStreamDefaultController<Uint8Array> | undefined;
     let gameRequests = 0;
@@ -63,8 +66,9 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
       hostname: '127.0.0.1', port: 0,
       fetch(req) {
         switch (new URL(req.url).pathname) {
-          case '/games/remote-game/manifest': return Response.json(game);
-          case '/games/remote-game/download':
+          case '/games/remote-game/versions': return Response.json({ items: [new URL(req.url).search ? revision(gameZip) : { ...revision(gameZip), revision: 2 }], nextBefore: null });
+          case `/games/remote-game/versions/${generation}/1/manifest`: return Response.json(game);
+          case `/games/remote-game/versions/${generation}/1/download`:
             gameRequests++;
             return new Response(new ReadableStream<Uint8Array>({
               start(controller) {
@@ -72,8 +76,9 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
                 controller.enqueue(gameZip.subarray(0, chunkSize));
               },
             }));
-          case '/servers/7/manifest': return Response.json(dedicatedServer);
-          case '/servers/7/download':
+          case '/servers/7/versions': return Response.json({ items: [new URL(req.url).search ? revision(serverZip) : { ...revision(serverZip), revision: 2 }], nextBefore: null });
+          case `/servers/7/versions/${generation}/1/manifest`: return Response.json(dedicatedServer);
+          case `/servers/7/versions/${generation}/1/download`:
             return new Response(new ReadableStream<Uint8Array>({
               start(controller) {
                 controller.enqueue(serverZip);
@@ -129,12 +134,15 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
       expect((await api(gamePath, 'POST', user)).status).toBe(403);
       expect((await api('/import-jobs', 'GET', user)).status).toBe(403);
 
-      const accepted = await api(gamePath, 'POST', admin, { listedBytes: gameZip.length });
+      const { createdAt: _gameCreatedAt, ...gameSelection } = revision(gameZip);
+      const accepted = await api(gamePath, 'POST', admin, { listedBytes: gameZip.length, selectedRevision: gameSelection });
       expect(accepted.status).toBe(202);
       const { job, instanceId } = await accepted.json();
-      expect(job).toMatchObject({ status: 'running', phase: 'preparing' });
-      const duplicate = await api(gamePath, 'POST');
+      expect(job).toMatchObject({ status: 'running', phase: 'preparing', selectedRevision: gameSelection });
+      const duplicate = await api(gamePath, 'POST', admin, { selectedRevision: gameSelection });
       expect((await duplicate.json()).job.id).toBe(job.id);
+      expect((await api(gamePath, 'POST')).status).toBe(409);
+      expect((await api(gamePath, 'POST', admin, { selectedRevision: { ...gameSelection, revision: 2 } })).status).toBe(409);
       await waitFor(() => first.events.find(event => event.type === 'repo:import:updated' &&
         event.payload.job.id === job.id && event.payload.job.download !== null));
 
@@ -161,9 +169,11 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
         event.payload.job.id === job.id && event.payload.job.status === 'succeeded'));
       expect(gameDone.payload.job.localId).toEqual(expect.any(String));
       expect(gameRequests).toBe(1);
+      expect(db.select().from(games).all()[0]).toMatchObject({ sourceRepoGeneration: generation, sourceRevision: 1, sourceRevisionDigest: revision(gameZip).sha256 });
 
+      const { createdAt: _serverCreatedAt, ...serverSelection } = revision(serverZip);
       const serverAccepted = await api(`/${repo.id}/servers/${dedicatedServer.id}/import-jobs`,
-        'POST', admin, { listedBytes: serverZip.length + 1 });
+        'POST', admin, { listedBytes: serverZip.length + 1, selectedRevision: serverSelection });
       expect(serverAccepted.status).toBe(202);
       const serverJob = (await serverAccepted.json()).job;
       const serverDone = await waitFor(() => returning.events.find(event => event.type === 'repo:import:updated' &&
@@ -171,8 +181,25 @@ if (process.env.REPO_IMPORT_JOBS_TEST_CHILD !== '1') {
       expect(serverDone.payload.job).toMatchObject({
         kind: 'server', status: 'succeeded', phase: 'extracting', localId: expect.any(String),
       });
+      expect(db.select().from(servers).all()[0]).toMatchObject({ sourceRepoGeneration: generation, sourceRevision: 1, sourceRevisionDigest: revision(serverZip).sha256 });
       expect(returning.events.some(event => event.type === 'repo:import:updated' &&
         event.payload.job.id === serverJob.id && event.payload.job.download?.totalBytes === serverZip.length)).toBe(true);
+      for (const [kind, remoteId, selectedRevision] of [['games', game.id, gameSelection], ['servers', String(dedicatedServer.id), serverSelection]] as const) {
+        const stale = await api(`/${repo.id}/${kind}/${remoteId}/import-jobs`, 'POST', admin, {
+          selectedRevision: { ...selectedRevision, generation: '0d1b14b9-e06a-430e-8e80-c2a48f088eaa' },
+        });
+        const staleJob = (await stale.json()).job;
+        const failed = await waitFor(() => returning.events.find(event => event.type === 'repo:import:updated' &&
+          event.payload.job.id === staleJob.id && event.payload.job.status === 'failed'));
+        expect(failed.payload.job.error).toContain('generation');
+        const forged = await api(`/${repo.id}/${kind}/${remoteId}/import-jobs`, 'POST', admin, {
+          selectedRevision: { ...selectedRevision, sha256: 'b'.repeat(64) },
+        });
+        const forgedJob = (await forged.json()).job;
+        const rejected = await waitFor(() => returning.events.find(event => event.type === 'repo:import:updated' &&
+          event.payload.job.id === forgedJob.id && event.payload.job.status === 'failed'));
+        expect(rejected.payload.job.error).toContain('does not match');
+      }
       const missing = await api(`/${repo.id}/games/missing/import-jobs`, 'POST');
       const missingJob = (await missing.json()).job;
       const failure = await waitFor(() => returning.events.find(event => event.type === 'repo:import:updated' &&

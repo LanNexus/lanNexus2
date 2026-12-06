@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { RefreshCw, Send, Trash2 } from 'lucide-vue-next';
 import { getRconStatus, sendRconCommand } from '../api/servers';
 import type { ServerDetail } from '../api/servers';
 import { parseMinecraftFormatting } from '../utils/minecraft-format';
 
 const props = defineProps<{ server: ServerDetail; isAdmin: boolean }>();
+const emit = defineEmits<{ configure: [] }>();
 const configured = ref(false);
 const loading = ref(false);
 const sending = ref(false);
@@ -21,14 +22,23 @@ const formattedEntries = computed(() => entries.value.map((entry) => ({
 })));
 const output = ref<HTMLElement | null>(null);
 const ready = computed(() => configured.value && props.server.status === 'running' && props.server.agent?.status === 'online');
+let refreshSequence = 0;
 
 async function refresh() {
+  const sequence = ++refreshSequence;
   loading.value = true;
   error.value = '';
-  try { configured.value = (await getRconStatus(props.server.id)).configured; }
-  catch { configured.value = false; error.value = 'Failed to load RCON status.'; }
-  finally { loading.value = false; }
+  try {
+    const status = await getRconStatus(props.server.id);
+    if (sequence === refreshSequence) configured.value = status.configured;
+  } catch {
+    if (sequence === refreshSequence) { configured.value = false; error.value = 'Failed to load RCON status.'; }
+  } finally {
+    if (sequence === refreshSequence) loading.value = false;
+  }
 }
+
+defineExpose({ refresh });
 
 async function send() {
   const text = command.value;
@@ -65,6 +75,7 @@ function navigateHistory(event: KeyboardEvent) {
 }
 
 onMounted(refresh);
+onUnmounted(() => { refreshSequence++; });
 </script>
 
 <template>
@@ -78,7 +89,7 @@ onMounted(refresh);
         </div>
       </div>
       <p v-if="loading" role="status" class="text-sm opacity-70">Loading RCON status...</p>
-      <p v-else-if="!configured && !error" class="text-sm opacity-70">RCON is not configured. <router-link v-if="isAdmin" :to="`/servers/${server.id}/edit#rcon-settings-title`" class="link">Configure RCON</router-link></p>
+      <p v-else-if="!configured && !error" class="text-sm opacity-70">RCON is not configured. <button v-if="isAdmin" type="button" class="link" @click="emit('configure')">Configure RCON</button></p>
       <p v-else-if="configured && !ready" class="text-sm opacity-70">Server must be running on an online agent.</p>
       <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       <div ref="output" role="log" aria-label="RCON output" tabindex="0" class="h-64 overflow-auto rounded bg-base-200 p-3 font-mono text-xs">

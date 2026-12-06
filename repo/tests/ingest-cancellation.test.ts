@@ -56,7 +56,7 @@ describe('post-parse ingest cancellation', () => {
         await expect(pending).rejects.toBe(reason);
         await held;
         expect(await readdir(ctx.config.REPO_TMP_DIR)).toEqual([]);
-        expect(await readdir(zipDir)).toEqual([`${id}.zip`]);
+        expect((await readdir(zipDir)).sort()).toEqual(['.revisions', `${id}.zip`]);
         expect(await Bun.file(path.join(zipDir, `${id}.zip`)).bytes()).toEqual(original);
         const table = kind === 'game' ? 'games' : 'servers';
         expect(ctx.db.query(`SELECT name FROM ${table} WHERE id = ?`).get(id)).toEqual({ name: 'Original' });

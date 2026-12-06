@@ -518,6 +518,7 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
   const address = http.address(); if (!address || typeof address === 'string') throw new Error('Missing HTTP port');
   const origin = `http://127.0.0.1:${address.port}`;
   const remote = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    if (new URL(request.url).pathname.endsWith('/versions')) return new Response(null, { status: 404 });
     return request.url.endsWith('/manifest') ? Response.json(remoteManifest) : new Response(remoteBytes);
   } });
   let remoteManifest: Record<string, unknown> = {}; let remoteBytes = Buffer.alloc(0);

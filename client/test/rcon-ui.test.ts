@@ -3,16 +3,16 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, nextTick, reactive, ref } from 'vue';
 import { parseMinecraftFormatting } from '../src/utils/minecraft-format';
 
-async function component(name: string, deps: Record<string, unknown>, props: Record<string, unknown>) {
+async function component(name: string, deps: Record<string, unknown>, props: Record<string, unknown>, emit = (..._args: unknown[]) => {}) {
   const source = await Bun.file(new URL(`../src/components/${name}.vue`, import.meta.url)).text();
   const { descriptor } = parse(source);
   const compiled = compileScript(descriptor, { id: name, genDefaultAs: 'component' });
   const template = compileTemplate({ id: name, filename: `${name}.vue`, source: descriptor.template!.content, compilerOptions: { bindingMetadata: compiled.bindings, isTS: true } });
   expect(template.errors).toEqual([]);
   const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content).replace(/^import .*? from .*?;?\s*$/gm, '');
-  const bindings = { _defineComponent: defineComponent, computed, ref, nextTick, onMounted: () => {}, parseMinecraftFormatting, ...deps };
+  const bindings = { _defineComponent: defineComponent, computed, ref, nextTick, onMounted: () => {}, onUnmounted: () => {}, parseMinecraftFormatting, ...deps };
   const instance = new Function(...Object.keys(bindings), `${javascript}\nreturn component;`)(...Object.values(bindings));
-  return instance.setup(props, { expose() {} });
+  return instance.setup(props, { expose() {}, emit });
 }
 
 test('RCON settings preserve saved passwords unless explicitly replaced or cleared', async () => {
@@ -34,6 +34,47 @@ test('RCON settings preserve saved passwords unless explicitly replaced or clear
   state.clearPassword.value = true;
   await state.save();
   expect(requests[2]).toEqual({ protocol: 'source-minecraft', port: 27015, password: null });
+});
+
+test('RCON settings notify the console only after successful changes', async () => {
+  const events: unknown[][] = [];
+  let fail = false;
+  const saved = { protocol: 'source-minecraft', port: 27015, hasPassword: true, protocols: [{ id: 'source-minecraft', label: 'Source / Minecraft' }] };
+  const state = await component('RconSettings', {
+    getRconSettings: async () => saved,
+    updateRconSettings: async () => { if (fail) throw new Error('failed'); return saved; },
+    deleteRconSettings: async () => { if (fail) throw new Error('failed'); },
+    confirm: () => true,
+  }, { serverId: 7 }, (...args) => { events.push(args); });
+  await state.load();
+  await state.save();
+  fail = true;
+  await state.save();
+  await state.remove();
+  expect(events).toEqual([['changed', 7]]);
+  fail = false;
+  await state.remove();
+  expect(events).toEqual([['changed', 7], ['changed', 7]]);
+});
+
+test('newer RCON status refresh wins without clearing console history', async () => {
+  let resolveFirst!: (value: { configured: boolean }) => void;
+  const first = new Promise<{ configured: boolean }>((resolve) => { resolveFirst = resolve; });
+  let calls = 0;
+  const state = await component('RconConsole', {
+    RefreshCw: {}, Send: {}, Trash2: {},
+    getRconStatus: () => ++calls === 1 ? first : Promise.resolve({ configured: true }),
+    sendRconCommand: async () => ({ output: 'ok' }),
+  }, { server: reactive({ id: 7, status: 'running', agent: { status: 'online' } }), isAdmin: true });
+  state.entries.value = [{ command: 'list', output: 'previous' }];
+  state.command.value = 'draft';
+  const oldRefresh = state.refresh();
+  await state.refresh();
+  resolveFirst({ configured: false });
+  await oldRefresh;
+  expect(state.configured.value).toBe(true);
+  expect(state.entries.value).toEqual([{ command: 'list', output: 'previous' }]);
+  expect(state.command.value).toBe('draft');
 });
 
 test('RCON console sends only when ready and preserves uncertain drafts', async () => {
@@ -130,5 +171,6 @@ test('console and settings are mounted only for the intended server roles', asyn
   const detail = await Bun.file(new URL('../src/views/ServerDetailView.vue', import.meta.url)).text();
   const form = await Bun.file(new URL('../src/views/ServerFormView.vue', import.meta.url)).text();
   expect(detail).toContain('v-if="showStaffDetails && server.id === parseId()"');
-  expect(form).toContain('v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"');
+  expect(detail).toContain('<RconSettings v-if="isAdmin && server.id === parseId()"');
+  expect(form).not.toContain('<RconSettings');
 });

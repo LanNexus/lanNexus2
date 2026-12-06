@@ -109,6 +109,28 @@ and prerelease versions are shown as unknown and also require confirmation.
 These warnings are advisory, not a compatibility guarantee or an API import
 restriction. An archive can change between the check and the import.
 
+In a repository item's version history, admins can import a selected revision
+as a new local copy. The compatibility check uses that revision's manifest, and
+the background import verifies its generation, digest and size against repository
+history before downloading the immutable archive. A changed or unavailable
+selection fails rather than falling back to latest. Ordinary imports retain their
+existing latest-revision behavior.
+
+Admins can check one imported item with `GET /api/v1/games/:id/repository-upgrade`
+or `GET /api/v1/servers/:id/repository-upgrade`. Responses are no-store and
+contain `{ status, current: { generation, revision, digest }, latest }`;
+`latest` is null when no valid remote revision was selected, and current fields
+can be null for older imports. Status is `not_tracked` for incomplete provenance,
+`unsupported` for a legacy repository with a matching manifest, `missing` when
+the remote item is absent, `recreated` when its generation changed, `up_to_date`
+when revision and digest match, or `update_available` when the same generation
+has a higher revision. `unavailable` covers a deleted/unreachable repository,
+invalid data, an equal revision with a different digest, or a remote revision
+older than the local one. Local item absence returns 404; only admins can check.
+Checks fetch only the selected item's latest revision list, plus a bounded legacy
+manifest only on list 404. They do not modify records, verify local files, or
+perform upgrades, and a result can become stale immediately.
+
 Game uploads run in the background after acceptance: closing or refreshing the
 browser does not cancel them. Pending uploads appear in the repository game
 list, with status restored on reconnect (no percentage or automatic retry).
@@ -319,8 +341,8 @@ and saving values preserves undeclared settings.
 
 Use **Config Files** on an existing server's **Edit** page to upload, download,
 or delete files. Create a new server first, then edit it to manage files.
-The **View/detail** page offers download links and a per-file **Edit** link to
-the separate contents editor at `/servers/:id/configs/:configId/edit`; it does not
+The **View/detail** page offers download links and a per-file **Edit** link that
+opens a fullscreen modal at `/servers/:id/configs/:configId/edit`; it does not
 offer uploads or deletions. The editor fills the viewport with a compact toolbar
 and a single CodeMirror scrolling area, without a second page scrollbar.
 Background page scrolling is restored when you leave the editor.

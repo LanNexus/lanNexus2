@@ -48,6 +48,7 @@ function makeServer(overrides: Partial<Server> = {}): Server {
     agentId: null,
     sourceRepoId: null,
     sourceServerId: null,
+    sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
     archive: null,
     archiveChecksum: null,
     executable: null,

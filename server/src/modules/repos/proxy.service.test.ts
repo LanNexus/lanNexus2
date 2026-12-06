@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import AdmZip from 'adm-zip';
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Game, Repo } from '../../db/schema';
@@ -45,6 +46,7 @@ function makeGame(overrides: Partial<Game> = {}): Game {
     igdbId: null,
     sourceRepoId: null,
     sourceGameId: null,
+    sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null,
     name: 'Test Game',
     description: null,
     icon: null,
@@ -108,7 +110,7 @@ describe('proxy.service', () => {
     method: string;
     authorization: string | null;
     contentType: string | null;
-    body: string;
+    body: Buffer;
   }>;
   let behavior: 'ok' | 'unauthorized' | 'not-found' | 'error' | 'invalid' | 'mismatched-id';
 
@@ -119,7 +121,7 @@ describe('proxy.service', () => {
     server = Bun.serve({
       port: 0,
       async fetch(req) {
-        const body = await req.text();
+        const body = Buffer.from(await req.arrayBuffer());
         received.push({
           method: req.method,
           authorization: req.headers.get('authorization'),
@@ -172,7 +174,13 @@ describe('proxy.service', () => {
       expect(last?.method).toBe('POST');
       expect(last?.authorization).toBe('Bearer server-token');
       expect(last?.contentType).toContain('multipart/form-data');
-      expect(last?.body).toContain('manifest.json');
+      const boundary = last?.contentType?.match(/boundary=([^;]+)/)?.[1];
+      expect(boundary).toBeDefined();
+      const zipStart = last!.body.indexOf(Buffer.from('\r\n\r\n')) + 4;
+      const zipEnd = last!.body.lastIndexOf(Buffer.from(`\r\n--${boundary}--\r\n`));
+      const zip = new AdmZip(last!.body.subarray(zipStart, zipEnd));
+      const manifest = JSON.parse(zip.getEntry('manifest.json')!.getData().toString());
+      expect(manifest).not.toHaveProperty('status');
     });
 
     it('rejects when the server has no token configured', async () => {

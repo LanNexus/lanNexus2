@@ -152,10 +152,11 @@ function editor(options: { modelValue?: string; filename?: string; disabled?: bo
 test('adapter fills its bounded flex host and delegates scrolling to CodeMirror', () => {
   const page = editor();
   expect(page.themes).toEqual(expect.arrayContaining([expect.objectContaining({
-    '&': expect.objectContaining({ height: '100%', minHeight: '0' }),
+    '&': expect.objectContaining({ height: '100%', minHeight: '0', backgroundColor: '#1b1d26', color: '#e6e6f0' }),
     '.cm-scroller': expect.objectContaining({ overflow: 'auto' }),
-    '.cm-tooltip.cm-tooltip-autocomplete': expect.objectContaining({ backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc))' }),
-    '.cm-tooltip-autocomplete > ul > li[aria-selected]': expect.objectContaining({ backgroundColor: 'oklch(var(--p))', color: 'oklch(var(--pc))' }),
+    '.cm-gutters': expect.objectContaining({ backgroundColor: '#242636' }),
+    '.cm-tooltip.cm-tooltip-autocomplete': expect.objectContaining({ backgroundColor: '#242636', color: '#e6e6f0' }),
+    '.cm-tooltip-autocomplete > ul > li[aria-selected]': expect.objectContaining({ backgroundColor: '#8b6bd9', color: '#1b1d26' }),
   })]));
   const markup = descriptor.template!.content;
   // Quoted Tailwind arbitrary variants may contain a literal closing angle bracket.

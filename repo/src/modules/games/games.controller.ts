@@ -16,6 +16,8 @@ import { streamZip } from './download';
 import { updateGameName } from './game-update';
 import { toDetail, toSummary } from './games.resource';
 import { listGamesSchema, updateGameSchema } from './games.validation';
+import { parsePromotion } from '../promotion.validation';
+import { parsePublication } from '@/ingest/publication';
 
 export interface GamesControllerDeps {
   config: AppConfig;
@@ -105,7 +107,15 @@ export function createGamesController(deps: GamesControllerDeps) {
     },
 
     async upload(c: Context) {
-      const result = await ingest.upload(c.req.raw);
+      const result = await ingest.upload(c.req.raw, c.req.param('id') ? parsePublication(c) : undefined);
+      const row = getGameById(db, result.id);
+      if (!row) throw new InternalError();
+      return c.json(toDetail(row, parseManifest(row.manifest), publicUrl), result.status);
+    },
+
+    async promote(c: Context) {
+      const input = await parsePromotion(c);
+      const result = await ingest.promote(input.id, input.generation, input.revision, input.expectedLatestRevision, c.req.raw.signal);
       const row = getGameById(db, result.id);
       if (!row) throw new InternalError();
       return c.json(toDetail(row, parseManifest(row.manifest), publicUrl), result.status);

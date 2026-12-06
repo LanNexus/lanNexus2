@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { getServerConfigContent } from '../api/servers';
 import type { ServerConfig } from '../api/servers';
+import { X } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
 import ConfigContentsEditor from '../components/ConfigContentsEditor.vue';
@@ -31,6 +32,7 @@ let routeGeneration = 0;
 let fileReadGeneration = 0;
 let ownedDetailReadToken: number | null = null;
 const editorHeading = ref<HTMLHeadingElement | null>(null);
+const modalSurface = ref<HTMLElement | null>(null);
 let restoreSurface: (() => void) | undefined;
 
 function parseId(value: unknown): number | null {
@@ -172,9 +174,13 @@ watch([() => route.params.id, () => route.params.configId, canEditConfig], async
   }
   loading.value = true;
   try {
-    const request = store.fetchServer(id);
-    ownedDetailReadToken = store.getDetailReadToken();
-    const server = await request;
+    let server = store.current?.id === id && store.current.configs.some((item) => item.id === fileId && item.serverId === id)
+      ? store.current : null;
+    if (!server) {
+      const request = store.fetchServer(id);
+      ownedDetailReadToken = store.getDetailReadToken();
+      server = await request;
+    }
     if (generation !== routeGeneration || !canEditConfig.value) return;
     const file = server?.id === id ? server.configs.find((item) => item.id === fileId && item.serverId === id) : undefined;
     if (!file) {
@@ -203,9 +209,32 @@ function guardFileUnload(event: BeforeUnloadEvent) {
   event.preventDefault();
   event.returnValue = '';
 }
+function saveFileOnShortcut(event: KeyboardEvent) {
+  if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 's') return;
+  event.preventDefault();
+  void saveFileContents();
+}
+function containDialogFocus(event: KeyboardEvent) {
+  if (event.key !== 'Tab' || event.defaultPrevented || !modalSurface.value) return;
+  const focusable = Array.from(modalSurface.value.querySelectorAll<HTMLElement>(
+    'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => element.getClientRects().length > 0);
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!first || !last) return;
+  const target = event.target as Node | null;
+  if (event.shiftKey && (target === editorHeading.value || (target && first.contains(target)))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && target && last.contains(target)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 onMounted(() => {
   window.addEventListener('beforeunload', guardFileUnload);
-  // Route-only fullscreen adapter: the teleported surface must escape the inert app shell.
+  window.addEventListener('keydown', saveFileOnShortcut);
+  // The teleported dialog must escape the inert app shell.
   const app = document.getElementById('app');
   const wasInert = app?.inert ?? false;
   const previousFocus = document.activeElement;
@@ -229,6 +258,7 @@ onUnmounted(() => {
   fileReadGeneration++;
   releaseDetailRead();
   window.removeEventListener('beforeunload', guardFileUnload);
+  window.removeEventListener('keydown', saveFileOnShortcut);
   restoreSurface?.();
 });
 </script>
@@ -236,7 +266,7 @@ onUnmounted(() => {
 <template>
   <!-- Deliberate route layout exception: CodeMirror owns the only scrolling viewport. -->
   <Teleport to="body">
-    <main class="fixed inset-0 z-50 flex min-h-0 flex-col overflow-hidden bg-base-100" aria-labelledby="config-editor-heading">
+    <main ref="modalSurface" role="dialog" aria-modal="true" class="fixed inset-0 z-50 flex min-h-0 flex-col overflow-hidden bg-base-100" aria-labelledby="config-editor-heading" @keydown="containDialogFocus">
       <header class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-base-300 px-3 py-2 sm:px-4">
         <div class="min-w-0 flex-1 basis-40">
           <h1 id="config-editor-heading" ref="editorHeading" tabindex="-1" class="truncate font-mono text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" :title="editingFile?.filename">{{ editingFile?.filename ?? 'Edit config file' }}</h1>
@@ -244,7 +274,9 @@ onUnmounted(() => {
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <span v-if="fileDirty" class="text-xs opacity-70">Unsaved changes</span>
-          <router-link :to="serverId === null ? '/servers' : `/servers/${serverId}`" class="btn btn-sm btn-ghost">Back to server</router-link>
+          <router-link :to="serverId === null ? '/servers' : `/servers/${serverId}`" class="btn btn-sm btn-ghost btn-square" aria-label="Close editor" title="Close editor">
+            <X :size="18" aria-hidden="true" /><span class="sr-only">Back to server</span>
+          </router-link>
           <a v-if="editingFile && auth.user?.role === 'admin'" :href="editingFile.url" download class="btn btn-sm btn-outline" :aria-label="`Download ${editingFile.name}`">Download</a>
           <button v-if="editingFile && canEditConfig" type="button" class="btn btn-sm btn-outline" :disabled="fileActionsBusy" @click="reloadFileContents">Reload latest</button>
           <button v-if="fileRevision !== null && canEditConfig" type="submit" form="config-contents-form" class="btn btn-sm btn-primary" :disabled="fileActionsBusy || !fileDirty || !!fileLimitError || fileConflict">

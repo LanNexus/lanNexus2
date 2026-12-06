@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { AppConfig } from '@/config';
 import { deleteGame, getAllIds } from '@/db/games.repository';
+import { deleteRevisions } from '@/db/revisions.repository';
 import { logger } from '@/shared/logger';
 import type { IngestService } from './ingest.service';
 import { isValidId } from './paths';
@@ -111,7 +112,10 @@ export class ScanService {
         try {
           await rm(path.join(config.REPO_ZIPS_DIR, `${id}.zip`), { force: true });
           await rm(path.join(config.REPO_IMAGES_DIR, id), { recursive: true, force: true });
-          deleteGame(db, id);
+          db.transaction(() => {
+            deleteGame(db, id);
+            deleteRevisions(db, 'game', id);
+          })();
           summary.pruned += 1;
         } catch (err) {
           summary.errors += 1;

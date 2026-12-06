@@ -28,6 +28,9 @@ export interface Game {
   // Set when this game was imported from a remote repository
   sourceRepoId: number | null;
   sourceGameId: string | null;
+  sourceRepoGeneration: string | null;
+  sourceRevision: number | null;
+  sourceRevisionDigest: string | null;
   gamedigType: string | null;
   queryPort: number | null;
   // Run scripts — JavaScript source executed by the Agent
@@ -145,6 +148,36 @@ export async function listGames(params?: ListGamesParams) {
 
 export async function getGame(id: string) {
   const { data } = await api.get<Game>(`/games/${id}`);
+  return data;
+}
+
+export interface RepositoryUpgradeRevision {
+  generation: string | null;
+  revision: number | null;
+  digest: string | null;
+}
+
+export interface GameRepositoryUpgradeStatus {
+  status: 'not_tracked' | 'unavailable' | 'missing' | 'unsupported' | 'recreated' | 'up_to_date' | 'update_available';
+  current: RepositoryUpgradeRevision;
+  latest: RepositoryUpgradeRevision | null;
+  localToken?: string;
+}
+
+export interface GameRepositoryUpgradeTarget {
+  generation: string;
+  revision: number;
+  digest: string;
+  localToken: string;
+}
+
+export async function getGameRepositoryUpgrade(id: string) {
+  const { data } = await api.get<GameRepositoryUpgradeStatus>(`/games/${encodeURIComponent(id)}/repository-upgrade`);
+  return data;
+}
+
+export async function upgradeGameRepository(id: string, target: GameRepositoryUpgradeTarget) {
+  const { data } = await api.post<Game>(`/games/${encodeURIComponent(id)}/repository-upgrade`, target, { timeout: 0 });
   return data;
 }
 

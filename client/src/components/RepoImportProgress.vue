@@ -45,7 +45,7 @@ function percent(job: RepoImportJob) {
     <div v-for="job in jobs" :key="job.id" class="rounded-lg border border-base-300 bg-base-100 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
-          <p class="font-medium break-words">{{ job.name || `${job.kind === 'game' ? 'Game' : 'Server'} ${job.remoteId}` }}</p>
+          <p class="font-medium break-words">{{ job.name || `${job.kind === 'game' ? 'Game' : 'Server'} ${job.remoteId}` }}<span v-if="job.selectedRevision"> · Revision {{ job.selectedRevision.revision }}</span></p>
           <p class="text-sm" :class="{ 'text-error': job.status === 'failed' }" role="status">
             {{ statusText(job) }} <span v-if="props.repoId === undefined" class="opacity-70">· {{ job.repoName }}</span>
           </p>

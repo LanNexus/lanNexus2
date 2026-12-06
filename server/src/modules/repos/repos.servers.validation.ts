@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { publicationTargetSchema } from './publication';
 
 /**
  * Body for uploading a local server to a registered repository. Local server
@@ -10,6 +11,7 @@ export const uploadRepoServerSchema = z.object({
     .string()
     .regex(/^\d+$/, 'Invalid server id')
     .refine((value) => Number.parseInt(value, 10) > 0, 'Invalid server id'),
+  target: publicationTargetSchema.optional(),
 });
 
 export const repoServerParamsSchema = z.object({
