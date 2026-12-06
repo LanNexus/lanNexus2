@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, uniqueIndex, index } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
 import { games } from './games';
 import { agents } from './agents';
 import type { ServerConfigField } from '@/modules/servers/servers.config';
@@ -6,7 +6,7 @@ import type { ServerConfigField } from '@/modules/servers/servers.config';
 /**
  * A game server instance: a game linked to an agent (a host machine) plus the
  * archive and configuration needed to install and run the dedicated server.
- * A game may have several servers (one per agent) forming a pool.
+ * A game may have several servers on an agent forming a pool.
  */
 export const servers = sqliteTable('servers', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -51,9 +51,6 @@ export const servers = sqliteTable('servers', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$onUpdateFn(() => new Date()),
 }, (table) => ({
-  // One server per (game, agent) pairing. SQLite treats NULLs as distinct, so
-  // multiple unassigned servers per game are still allowed.
-  gameAgentUnique: uniqueIndex('servers_game_agent_unique').on(table.gameId, table.agentId),
   sourceIdx: index('servers_source_idx').on(table.sourceRepoId, table.sourceServerId),
 }));
 

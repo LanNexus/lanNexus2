@@ -23,6 +23,15 @@ describe('portable Blockly references', () => {
     expect(remapBlocklyReferences('install', script, workspace, source, destination, new Map())).toEqual({ script, workspace, review: true });
   });
 
+  it('uses the reused library entry filename rather than imported metadata', () => {
+    const reused = { serverLibraryFiles: [{ id: 42, name: 'Existing package', originalFilename: 'existing.zip' }] };
+    const script = generateHeadlessCode(workspace, source, 'install');
+    const result = remapBlocklyReferences('install', script, workspace, source, reused, new Map([['7', '42']]));
+    expect(result.review).toBe(false);
+    expect(result.script).toBe(generateHeadlessCode(result.workspace!, reused, 'install'));
+    expect(result.script).toContain('existing.zip');
+  });
+
   it('rejects duplicate source identifiers', () => {
     expect(fileReferencesSchema.safeParse({ version: 1, configs: [], libraryFiles: [{ sourceId: 7, entry: 'a' }, { sourceId: 7, entry: 'b' }] }).success).toBe(false);
   });

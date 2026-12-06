@@ -18,7 +18,7 @@ if (process.env.LIFECYCLE_DIAGNOSTICS_CHILD !== '1') {
   const { agents, games, servers } = await import('../src/db/schema');
   const { eq } = await import('drizzle-orm');
   const { WebSocket } = await import('ws');
-  const { triggerAgentAction } = await import('../src/modules/servers/agent-trigger');
+  const { safeLifecycleRejectionCode, triggerAgentAction } = await import('../src/modules/servers/agent-trigger');
   const { registerCommandSocket, unregisterCommandSocket, setCommandCapabilities,
     handleCommandAck } = await import('../src/ws/agent-commands');
 
@@ -58,7 +58,9 @@ if (process.env.LIFECYCLE_DIAGNOSTICS_CHILD !== '1') {
       expect(sent).toHaveLength(1);
       handleCommandAck(socket, { version: 1, commandId: sent[0]!.payload.commandId,
         agentId: agent.id, accepted: false, code: 'private-rejection-marker', message: 'private-message-marker' });
-      await rejected;
+      expect(await rejected).toMatchObject({ status: 'rejected', code: 'UNKNOWN_REJECTION' });
+      expect(safeLifecycleRejectionCode('BUSY')).toBe('BUSY');
+      expect(safeLifecycleRejectionCode('private-rejection-marker')).toBe('UNKNOWN_REJECTION');
       expect(row()?.status).toBe('stopped');
       expect(logs.map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({
         message: 'Lifecycle command rejected', code: 'UNKNOWN_REJECTION',

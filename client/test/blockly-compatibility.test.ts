@@ -372,6 +372,45 @@ test('runtime configuration getter belongs to Configs only in server-capable too
   ]));
 });
 
+test('Recon configuration variables are available only in the Server toolbox and generate runtime names', () => {
+  const server = createToolboxConfig({ editorType: 'server' }) as Blockly.utils.toolbox.CategoryToolbox;
+  expect(server.contents).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Vars', contents: expect.arrayContaining([
+      { kind: 'block', type: 'reconport_variable' },
+      { kind: 'block', type: 'reconpass_variable' },
+    ]) }),
+  ]));
+
+  const game = createToolboxConfig({ editorType: 'game' }) as Blockly.utils.toolbox.CategoryToolbox;
+  expect(game.contents).not.toEqual(expect.arrayContaining([
+    expect.objectContaining({ contents: expect.arrayContaining([
+      expect.objectContaining({ type: 'reconport_variable' }),
+      expect.objectContaining({ type: 'reconpass_variable' }),
+    ]) }),
+  ]));
+
+  const state = {
+    blocks: { languageVersion: 0, blocks: [{
+      type: 'start_block',
+      next: { block: {
+        type: 'run_block',
+        inputs: { launchParams: { block: {
+          type: 'key_equals_value_pair',
+          fields: { KEY: 'recon_port' },
+          inputs: { VALUE_INPUT: { block: { type: 'reconport_variable' } } },
+          next: { block: {
+            type: 'key_equals_value_pair',
+            fields: { KEY: 'recon_pass' },
+            inputs: { VALUE_INPUT: { block: { type: 'reconpass_variable' } } },
+          } },
+        } } },
+      } },
+    }] },
+  };
+  expect(loadFromJSON(workspace, JSON.stringify(state))).toBe(true);
+  expect(generateCode(workspace)).toBe('await run(executable, `recon_port=${reconPort} recon_pass=${reconPassword}`);\n');
+});
+
 test('runtime configuration getter uses the same orange as Download Config', () => {
   const getter = workspace.newBlock('get_config_value');
   const download = workspace.newBlock('download_server_config');

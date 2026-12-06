@@ -572,7 +572,7 @@ index.ts         # public exports
 
 ## Game Servers
 
-A game server is a dedicated-server instance linking a game to an agent (a host machine). It carries its own archive, optional dedicated-server scripts, and downloadable config files. A game may have several servers (one per agent) forming a pool, so `get-or-start` can pick a host at launch time.
+A game server is a dedicated-server instance linking a game to an agent (a host machine). It carries its own archive, optional dedicated-server scripts, and downloadable config files. A game may have several servers per agent, forming a pool from which `get-or-start` can pick an instance.
 
 ### Module layout (`server/src/modules/servers/`)
 
@@ -615,7 +615,7 @@ parse-id.ts                  # numeric route-param parsing
 | `install_blockly` / `uninstall_blockly` / `play_blockly` / `stop_blockly` / `query_blockly` | text JSON | Matching Blockly workspace JSON |
 | `created_at` / `updated_at` | timestamp | Standard |
 
-Unique index `servers_game_agent_unique` on `(game_id, agent_id)`. SQLite treats NULLs as distinct, so a game may have multiple unassigned servers but at most one server per agent.
+Migration `0035_known_cassandra_nova.sql` removes the unique `(game_id, agent_id)` index. Assigned instances of the same game on the same agent must have distinct known launch and query ports; cross-field overlaps are also rejected. Missing query ports inherit the game query port, and missing launch ports use the game query port for conflict checks. Unassigned instances are not checked until assigned. Unknown ports are allowed, and the controller cannot inspect ports in scripts or configuration files; administrators must ensure those do not collide. Different games are not compared. Changing a game's query port is rejected if its propagation would create a conflict. Direct server imports check assignments; remote repo imports remain unassigned.
 
 `server_configs`:
 
@@ -948,6 +948,7 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 - `client/src/stores/servers.ts` — `useServersStore()` with list/detail state and WebSocket subscriptions.
 - `client/src/views/ServersView.vue`, `ServerFormView.vue`, and `ServerDetailView.vue` — list, create/edit, and detail pages (archive upload, lifecycle buttons, live status). Config uploads belong on the existing server's Edit page, not detail.
 - **Config Files** on Server Edit offers upload/download/delete management. Server View/detail offers downloads and a per-file **Edit** link to the separate `/servers/:id/configs/:configId/edit` page, not an embedded editor or upload/delete controls. The contents editor handles one UTF-8 text file at a time, up to 10 MiB (10,485,760 bytes). CodeMirror 6 provides line numbers, Tab indentation, and filename-based highlighting for JSON, INI/cfg/conf, YAML, XML, TOML, and properties/env, with plain-text fallback. Escape then Tab or Shift+Tab leaves the editor. Highlighting is disabled for large documents or long lines without changing the 10 MiB editing cap. Keep on-page help minimal; do not restore verbose instructions. Larger/binary files remain upload/download only; large files may be slower to edit. The loaded BOM and uniform newline convention are preserved; mixed line endings are normalized to the first loaded convention on save, with a warning. **Save file** takes effect immediately; uploads/deletions remain immediate and independent of **Save Changes**. Stale revisions prevent overwriting concurrent edits; preserve the draft before reloading. Content saves preserve the stable URL and affect future downloads, not already installed/running copies. Known upload URLs are public, not secret storage. The page move changes no APIs or schema.
+- Typing `{{` in the config file editor suggests the six built-in agent template values and saved/declared Server Configuration fields. Unique field aliases are uppercase with whitespace replaced by hyphens; ambiguous aliases use exact names. The updated agent expands these in UTF-8 files only when `downloadServerConfig` runs, using its command snapshot. Built-ins take precedence; non-string configuration values use JSON text, and empty values remain unexpanded. No format-specific escaping is applied. See [agent/LIFECYCLE.md](agent/LIFECYCLE.md).
 - The dedicated config contents editor fills the viewport with a compact toolbar and a single CodeMirror scrolling area. Do not add a second page scrollbar; background page scrolling must be restored when leaving the editor.
 - The "Servers" entry lives in the main navigation in `client/src/config/navigation.ts`. Players and guests see the name, description, and copyable address on detail. Moderators can manage lifecycle and update config values and existing text files. Create/edit, script previews, export, and config upload/delete remain admin-only.
 

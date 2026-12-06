@@ -185,6 +185,35 @@ definitions on Edit and uploaded config files are separate from these values;
 use `downloadServerConfig` for files. Neither config values nor uploaded files
 are secret storage: server resources expose values and upload URLs are public.
 
+The Server Variables toolbox also exposes `reconPort` and `reconPassword`, read
+from the server's dedicated RCON settings. The controller sends each value only
+when the corresponding identifier appears in that operation's saved script. If
+the script calls `downloadServerConfig`, both are sent because placeholders live
+in the downloaded file, not in the script source. The password remains write-only
+in the RCON settings API, but a script that uses `reconPassword` or downloads a
+config receives it in its trusted agent runtime. Arbitrary
+`server_config` keys cannot override built-in variables or these RCON aliases.
+
+When `downloadServerConfig` writes a UTF-8 text file, it expands the case-sensitive
+placeholders `{{port}}`, `{{queryPort}}`, `{{ipAddress}}`, `{{maxPlayers}}`,
+`{{reconPort}}`, and `{{reconPassword}}`. The first four come from the lifecycle
+command's built-in server values: `port` is the server launch port, `queryPort`
+is the resolved query port, and `ipAddress` is the assigned agent's IP. The Recon
+placeholders come from the dedicated RCON settings. Unknown placeholders and
+placeholders for unset values are left unchanged. This template expansion applies only to files
+downloaded with `downloadServerConfig`, not to Blockly scripts, command arguments,
+archives, or library ZIPs.
+
+Saved Server Configuration values are also expanded from the accepted command's
+snapshot. A field such as `Server List Message` is available as
+`{{SERVER-LIST-MESSAGE}}`: trim the name, replace whitespace runs with hyphens,
+and uppercase it. Exact field names are also accepted. Ambiguous normalized
+aliases are not expanded; use the exact field name instead. The six built-in
+names always take precedence, including when unset. Strings are inserted as-is;
+numbers, booleans, null, arrays, and objects use JSON text. Empty strings remain
+unchanged. No format-specific quoting or escaping is applied. Config files and
+Server Configuration values are not secret storage.
+
 ## Script selection and operation defaults
 
 Dedicated-server commands use only the server record's `install`, `uninstall`,

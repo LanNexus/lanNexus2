@@ -20,6 +20,10 @@ const inputSchema = z.record(z.unknown()).superRefine((input, ctx) => {
     if (['game_server_id', 'pid', 'query_port', 'server_port', 'max_players'].includes(key)) {
       if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < (key === 'max_players' ? 0 : 1)) issue();
       if (['query_port', 'server_port'].includes(key) && Number(value) > 65535) issue();
+    } else if (key === 'recon_port') {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 65535) issue();
+    } else if (key === 'recon_password') {
+      if (typeof value !== 'string' || value.length > 255) issue();
     } else if (['game_id', 'game_name', 'game_type'].includes(key)) {
       if (typeof value !== 'string' || value.length > 255) issue();
     } else if (key === 'steam_app_id') {

@@ -6,7 +6,7 @@ import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { createPinia, setActivePinia } from 'pinia';
 import { api } from '../src/api/axios';
 import {
-  browseLibraryFile, deleteLibraryFile, getLibraryFile, importLibraryFile, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions,
+  browseLibraryFile, deleteLibraryFile, getLibraryFile, importLibraryFile, libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions,
   listLibraryFiles, updateLibraryFile, uploadLibraryFile,
 } from '../src/api/library-files';
 import { useAuthStore } from '../src/stores/auth';
@@ -81,10 +81,10 @@ function page(role: string | null = 'admin', name = 'file-library') {
     setTimeout: (fn: () => void) => { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout: (id: number) => timers.delete(id),
     axios, useAuthStore, useLibraryFoldersStore, parseLibraryFolderId, listLibraryFiles, getLibraryFile, browseLibraryFile, listLibraryFileFilterOptions,
-    libraryFileOSOptions, libraryFileOSLabels, updateLibraryFile, uploadLibraryFile, importLibraryFile, deleteLibraryFile, formatBytes, formatDate,
+    libraryFileIconUrl, libraryFileOSOptions, libraryFileOSLabels, updateLibraryFile, uploadLibraryFile, importLibraryFile, deleteLibraryFile, formatBytes, formatDate,
     useRoute: () => route, useRouter: () => ({ push: async (to: unknown) => { navigations.push(to); } }),
     CopyDownloadLink, PageLayout: {}, FormField: {}, Pagination: {}, RouterLink,
-    Download: {}, Eye: {}, FileArchive: {}, Folder: {}, FolderOpen: {}, FolderPlus: {}, Layers: {}, Link: {}, Pencil: {}, Trash2: {}, Upload: {},
+    Download: {}, Eye: {}, FileArchive: {}, Folder: {}, FolderOpen: {}, FolderPlus: {}, Gamepad2: {}, Layers: {}, Link: {}, Pencil: {}, Server: {}, Trash2: {}, Upload: {},
     ArrowLeft: {}, ChevronLeft: {}, ChevronRight: {}, File: {},
   };
   const { javascript, render } = name === 'file-library' ? libraryView : name === 'file-view' ? archiveView : formView;
@@ -143,20 +143,33 @@ test('admin import, upload and edit actions link to dedicated pages', async () =
   ]);
 });
 
-test('file usage chips link to the game and server details', async () => {
+test('ZIP preview is the file icon while Used by rows retain game artwork', async () => {
   const view = page(null);
   view.controls.respond = async () => ({
     ...result,
     items: [{
       ...entry,
-      usage: { games: [{ id: 'game-1', name: 'OpenTTD' }], servers: [{ id: 4, name: 'LAN Server' }] },
+      usage: {
+        games: [{ id: 'game-1', name: 'OpenTTD', icon: '/uploads/openttd.png' }],
+        servers: [{ id: 4, name: 'LAN Server', icon: '/uploads/openttd.png' }],
+      },
     }],
   });
   await view.state.loadFiles();
-  const chips = nodes(view.tree()).filter(node => node.type === RouterLink && node.props.to.name !== 'file-view');
-  expect(chips.map(chip => chip.props.to)).toEqual([
+  const tree = nodes(view.tree());
+  expect(tree.find(node => node.type === 'li')?.props.class).toContain('sm:grid-cols-[minmax(0,1fr)_18rem]');
+  const targets = tree.filter(node => node.type === RouterLink && ['game-detail', 'server-detail'].includes(node.props.to.name));
+  expect(targets.map(target => target.props.to)).toEqual([
     { name: 'game-detail', params: { id: 'game-1' } },
     { name: 'server-detail', params: { id: 4 } },
+  ]);
+  const images = tree.filter(node => node.type === 'img');
+  expect(images.map(image => image.props.src)).toEqual([
+    `/api/v1/library-files/${entry.id}/icon`, '/uploads/openttd.png', '/uploads/openttd.png',
+  ]);
+  images[0]?.props.onError();
+  expect(nodes(view.tree()).filter(node => node.type === 'img').map(image => image.props.src)).toEqual([
+    '/uploads/openttd.png', '/uploads/openttd.png',
   ]);
 });
 

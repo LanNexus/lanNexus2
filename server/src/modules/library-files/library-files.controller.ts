@@ -16,7 +16,7 @@ import { libraryFileVisibilityCondition } from '@/modules/library-files/library-
 import { assertLibraryFolder } from '@/modules/library-files/library-folders.controller';
 import { downloadRemoteLibraryZip } from '@/modules/library-files/library-files.remote';
 import { LIBRARY_FILES_DIR, hashLibraryFile, libraryFilePath, retainLibraryFile, retireLibraryFile } from '@/modules/library-files/library-files.storage';
-import { browseLibraryZip, validateLibraryZip } from '@/modules/library-files/library-files.zip';
+import { browseLibraryZip, readLibraryZipRootPng, validateLibraryZip } from '@/modules/library-files/library-files.zip';
 import {
   createLibraryFileSchema, updateLibraryFileSchema, type BrowseLibraryZipQuery, type ImportLibraryFileInput, type ListLibraryFilesQuery,
 } from '@/modules/library-files/library-files.validation';
@@ -56,14 +56,15 @@ export async function listLibraryFiles(req: Request) {
   ]);
   const fileIds = items.map(item => item.id);
   const [gameLinks, serverLinks] = fileIds.length ? await Promise.all([
-    db.select({ fileId: gameLibraryFiles.libraryFileId, target: { id: games.id, name: games.name } })
+    db.select({ fileId: gameLibraryFiles.libraryFileId, target: { id: games.id, name: games.name, icon: games.icon } })
       .from(gameLibraryFiles)
       .innerJoin(games, eq(gameLibraryFiles.gameId, games.id))
       .where(and(inArray(gameLibraryFiles.libraryFileId, fileIds), gameVisibilityCondition(req)))
       .orderBy(asc(games.name), asc(games.id)),
-    db.select({ fileId: serverLibraryFiles.libraryFileId, target: { id: servers.id, name: servers.name } })
+    db.select({ fileId: serverLibraryFiles.libraryFileId, target: { id: servers.id, name: servers.name, icon: games.icon } })
       .from(serverLibraryFiles)
       .innerJoin(servers, eq(serverLibraryFiles.serverId, servers.id))
+      .innerJoin(games, eq(servers.gameId, games.id))
       .where(inArray(serverLibraryFiles.libraryFileId, fileIds))
       .orderBy(asc(servers.name), asc(servers.id)),
   ]) : [[], []];
@@ -134,6 +135,39 @@ export async function getLibraryFileContents(req: Request, res: Response) {
   } catch (error) {
     if (!(error instanceof BadRequestError)) throw error;
     return { file, contents: null, message: error.message };
+  } finally {
+    res.off('close', cancel);
+    await release();
+  }
+}
+
+export async function getLibraryFileIcon(req: Request, res: Response) {
+  const item = db.select().from(libraryFiles).where(and(
+    eq(libraryFiles.id, Number(req.params.id)), libraryFileVisibilityCondition(req),
+  )).get();
+  if (!item) throw new NotFoundError('Library file not found');
+  const filePath = libraryFilePath(item.storedFilename);
+  if (!filePath) throw new NotFoundError('Library file not found');
+
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  res.once('close', cancel);
+  const release = retainLibraryFile(filePath);
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    let icon: Buffer | null;
+    try {
+      icon = await readLibraryZipRootPng(filePath, signal);
+    } catch (error) {
+      if (!(error instanceof BadRequestError)) throw error;
+      icon = null;
+    }
+    if (!icon) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type('image/png').send(icon);
   } finally {
     res.off('close', cancel);
     await release();

@@ -42,8 +42,8 @@ export interface BrowserLibraryFolder {
 
 export interface LibraryFileListItem extends FiledLibraryFile {
   usage: {
-    games: { id: string; name: string }[];
-    servers: { id: number; name: string }[];
+    games: { id: string; name: string; icon: string | null }[];
+    servers: { id: number; name: string; icon: string | null }[];
   };
 }
 
@@ -94,6 +94,10 @@ export async function listLibraryFiles(
 export async function listLibraryFileFilterOptions(signal?: AbortSignal) {
   const { data } = await api.get<LibraryFileListItem['usage']>('/library-files/filter-options', { signal });
   return data;
+}
+
+export function libraryFileIconUrl(id: number) {
+  return `${api.defaults.baseURL}/library-files/${id}/icon`;
 }
 
 export async function getLibraryFile(id: number, signal?: AbortSignal) {

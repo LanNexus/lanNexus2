@@ -11,6 +11,10 @@ import { libraryFileDownloadUrl, parseLibraryFileIdFromUrl, resolveServerConfigF
 import { serverDescriptionSchema, steamAppIdSchema } from '@/modules/servers/servers.validation';
 import { fileReferencesSchema, remapBlocklyReferences } from '@/modules/servers/servers.file-references';
 import { recordImportedScriptReview, scriptReferences, scriptReviewOperations } from '@/modules/servers/servers.script-review';
+import { assertServerPortsAvailable } from '@/modules/servers/servers.ports';
+import { withResolvedLibraryFiles } from '@/modules/library-files/library-files.import';
+import { retireLibraryFile } from '@/modules/library-files/library-files.storage';
+import { libraryFiles as libraryFileRows } from '@/db/schema';
 import { version as appVersion } from '../../../package.json';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
@@ -303,7 +307,12 @@ export async function importServerFromPath(
     }
 
     signal.throwIfAborted();
-    const created = db.transaction((tx) => {
+    const imported = await withResolvedLibraryFiles(data.libraryFiles, validatedLibraryFiles, signal, (tx, selections) => {
+      const currentGame = tx.select().from(games).where(eq(games.id, game.id)).get();
+      if (!currentGame) throw new BadRequestError('The game for this server does not exist');
+      assertServerPortsAvailable(tx, {
+        gameId: game.id, agentId, serverPort: data.serverPort ?? null, queryPort: data.queryPort ?? null,
+      }, currentGame.queryPort);
       const [created] = tx
         .insert(servers)
         .values({
@@ -339,7 +348,7 @@ export async function importServerFromPath(
         .returning().all();
 
       // Commit config metadata with the server, only after every stream closed.
-      const libraryIds = insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, validatedLibraryFiles);
+      const libraryIds = insertLibraryFiles(tx, 'server', created!.id, data.libraryFiles, validatedLibraryFiles, selections);
       for (const entry of extracted) {
         if (!entry.name.startsWith('configs/')) continue;
         const original = path.basename(entry.name);
@@ -365,9 +374,10 @@ export async function importServerFromPath(
         const item = data.libraryFiles!.items.find(file => file.path === reference.entry)!;
         return { id: reference.sourceId, name: item.name, originalFilename: item.originalFilename };
       });
-      const destinationFiles = data.fileReferences.libraryFiles.map((reference, index) => ({
-        ...sourceFiles[index]!, id: libraryIds.get(reference.entry)!,
-      }));
+      const destinationFiles = [...new Set(libraryIds.values())].map(id => {
+        const file = tx.select().from(libraryFileRows).where(eq(libraryFileRows.id, id)).get()!;
+        return { id: file.id, name: file.name, originalFilename: file.originalFilename };
+      });
       const sourceConfigs = (data.configs ?? []).map(config => ({
         name: config.name,
         url: data.fileReferences!.configs.find(reference => reference.entry === `configs/${path.basename(config.filename)}`)?.sourceUrl ?? '',
@@ -397,7 +407,8 @@ export async function importServerFromPath(
       return updated;
     });
     writtenFiles.length = 0;
-    return created;
+    await Promise.all(imported.discarded.map(file => retireLibraryFile(file)));
+    return imported.value;
   } catch (err) {
     // The metadata transaction rolls back independently of filesystem cleanup.
     for (const filePath of writtenFiles) {

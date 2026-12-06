@@ -5,10 +5,44 @@ import { yaml } from '@codemirror/lang-yaml';
 import { xml } from '@codemirror/lang-xml';
 import { properties } from '@codemirror/legacy-modes/mode/properties';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
+import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 
 export type ConfigEditorLanguage = 'json' | 'yaml' | 'xml' | 'properties' | 'toml' | 'plain';
 export const SYNTAX_MAX_CHARACTERS = 256 * 1024;
 export const SYNTAX_MAX_LINE_CHARACTERS = 20_000;
+
+const BUILTIN_CONFIG_PLACEHOLDERS: Record<string, string> = {
+  port: 'Server launch port',
+  queryPort: 'Game query port',
+  ipAddress: 'Agent IP address',
+  maxPlayers: 'Maximum players',
+  reconPort: 'RCON port',
+  reconPassword: 'RCON password',
+};
+
+export function configPlaceholderCompletion(keys: readonly string[]) {
+  const names = Array.from(new Set(keys)).filter(key => key.trim() && !/[{}\r\n]/.test(key) && !Object.hasOwn(BUILTIN_CONFIG_PLACEHOLDERS, key));
+  const aliases = names.map(key => key.trim().replace(/\s+/g, '-').toUpperCase());
+  const options: Completion[] = [
+    ...Object.entries(BUILTIN_CONFIG_PLACEHOLDERS).map(([label, detail]) => ({ label, detail })),
+    ...names.map((key, index) => {
+      const alias = aliases[index]!;
+      const label = aliases.indexOf(alias) === aliases.lastIndexOf(alias) && !names.some(name => name === alias && name !== key) ? alias : key;
+      return { label, detail: key === label ? 'Server Configuration' : key };
+    }),
+  ].map(option => ({
+    ...option,
+    apply: (view, completion, from, to) => {
+      const end = view.state.sliceDoc(to, to + 2) === '}}' ? to + 2 : to;
+      view.dispatch({ changes: { from, to: end, insert: `${completion.label}}}` }, selection: { anchor: from + completion.label.length + 2 } });
+    },
+  }));
+  return (context: CompletionContext): CompletionResult | null => {
+    const match = context.matchBefore(/\{\{[^{}\r\n]*/);
+    if (!match) return null;
+    return { from: match.from + 2, options, validFor: /^[^{}\r\n]*$/ };
+  };
+}
 
 export function detectConfigEditorLanguage(filename: string): ConfigEditorLanguage {
   const name = filename.split(/[/\\]/).pop()?.toLowerCase() ?? '';

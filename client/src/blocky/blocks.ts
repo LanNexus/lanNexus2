@@ -47,6 +47,8 @@ export const BLOCK_TYPES = {
     GAME_TYPE: 'gametype_variable',
     GAME_KEY: 'gamekey_variable',
     QUERY_PORT: 'queryport_variable',
+    RECON_PORT: 'reconport_variable',
+    RECON_PASS: 'reconpass_variable',
     EDIT_REGISTRY: 'edit_registry',
     DELETE_REGISTRY: 'delete_registry',
     TEXT_LITERAL: 'text_literal',
@@ -999,6 +1001,30 @@ export const registerBlocks = (blockly: typeof Blockly) => {
                 this.setOutput(true, 'String');
                 this.setColour('#4fb6d8');
                 this.setTooltip('port used for GameDig server queries');
+                this.setHelpUrl('');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.RECON_PORT]) {
+        blockly.Blocks[BLOCK_TYPES.RECON_PORT] = {
+            init() {
+                this.appendDummyInput().appendField('reconPort');
+                this.setOutput(true, 'String');
+                this.setColour('#4fb6d8');
+                this.setTooltip('RCON port saved in this server\'s RCON settings');
+                this.setHelpUrl('');
+            },
+        };
+    }
+
+    if (!blockly.Blocks[BLOCK_TYPES.RECON_PASS]) {
+        blockly.Blocks[BLOCK_TYPES.RECON_PASS] = {
+            init() {
+                this.appendDummyInput().appendField('reconPassword');
+                this.setOutput(true, 'String');
+                this.setColour('#4fb6d8');
+                this.setTooltip('RCON password saved in this server\'s RCON settings');
                 this.setHelpUrl('');
             },
         };
@@ -2385,6 +2411,8 @@ export const registerGenerators = (Blockly: any) => {
         BLOCK_TYPES.GAME_TYPE,
         BLOCK_TYPES.GAME_KEY,
         BLOCK_TYPES.QUERY_PORT,
+        BLOCK_TYPES.RECON_PORT,
+        BLOCK_TYPES.RECON_PASS,
         // CUSTOM_VARIABLE is intentionally excluded: its generator returns a quoted
         // string literal, so toTemplateSegment() inlines it directly without ${...}.
     ]);
@@ -2734,6 +2762,14 @@ export const registerGenerators = (Blockly: any) => {
 
     register(BLOCK_TYPES.QUERY_PORT, () => {
         return ['queryPort', jsGenerator.ORDER_ATOMIC];
+    });
+
+    register(BLOCK_TYPES.RECON_PORT, () => {
+        return ['reconPort', jsGenerator.ORDER_ATOMIC];
+    });
+
+    register(BLOCK_TYPES.RECON_PASS, () => {
+        return ['reconPassword', jsGenerator.ORDER_ATOMIC];
     });
 
     register(BLOCK_TYPES.EDIT_REGISTRY, (block: any) => {

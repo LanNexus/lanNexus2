@@ -8,6 +8,7 @@ import type { ZipPlan } from '@/shared/utils/zip-export';
 import type { ZipSource } from '@/shared/utils/zip-reader';
 import { LIBRARY_FILES_DIR, hashLibraryFile, libraryFilePath, retainLibraryFile } from './library-files.storage';
 import { validateLibraryZip } from './library-files.zip';
+import type { LibraryFileSelections } from '@/modules/library-files/library-files.import';
 
 const bundlePath = /^library-files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip$(?![\s\S])/;
 const nonblank = (max: number) => z.string().min(1).max(max).refine(value => value.trim().length > 0);
@@ -88,7 +89,7 @@ export async function extractLibraryFile(source: ZipSource, owned: string[]): Pr
   return { name, destination, storedFilename, size };
 }
 
-type ValidatedLibraryFile = ExtractedLibraryFile & { sha1: string };
+export type ValidatedLibraryFile = ExtractedLibraryFile & { sha1: string };
 
 export async function validateExtractedLibraryFiles(bundle: LibraryFilesBundle | undefined, files: ExtractedLibraryFile[], signal?: AbortSignal): Promise<ValidatedLibraryFile[]> {
   const items = bundle?.items ?? [];
@@ -110,14 +111,24 @@ export function assertLibraryFilesMatch(embedded: LibraryFilesBundle | undefined
 }
 
 type Transaction = Parameters<Parameters<typeof import('@/db/client').db.transaction>[0]>[0];
-export function insertLibraryFiles(tx: Transaction, kind: 'game' | 'server', id: string | number, bundle: LibraryFilesBundle | undefined, files: ValidatedLibraryFile[]): Map<string, number> {
+export function insertLibraryFiles(tx: Transaction, kind: 'game' | 'server', id: string | number, bundle: LibraryFilesBundle | undefined, files: ValidatedLibraryFile[], selections: LibraryFileSelections): Map<string, number> {
   const createdIds = new Map<string, number>();
   for (const item of bundle?.items ?? []) {
     const file = files.find(file => file.name === item.path)!;
-    const [created] = tx.insert(libraryFiles).values({ name: item.name, description: item.description, os: item.os, originalFilename: item.originalFilename, storedFilename: file.storedFilename, size: file.size, sha1: file.sha1 }).returning({ id: libraryFiles.id }).all();
-    if (kind === 'game') tx.insert(gameLibraryFiles).values({ gameId: String(id), libraryFileId: created!.id }).run();
-    else tx.insert(serverLibraryFiles).values({ serverId: Number(id), libraryFileId: created!.id }).run();
-    createdIds.set(item.path, created!.id);
+    const selection = selections.get(item.path)!;
+    let libraryFileId: number;
+    if (typeof selection !== 'string') {
+      libraryFileId = selection.id;
+      if (selection.sha1 === null) tx.update(libraryFiles).set({ sha1: file.sha1 }).where(eq(libraryFiles.id, selection.id)).run();
+    } else if (selection !== item.path) {
+      libraryFileId = createdIds.get(selection)!;
+    } else {
+      const [created] = tx.insert(libraryFiles).values({ name: item.name, description: item.description, os: item.os, originalFilename: item.originalFilename, storedFilename: file.storedFilename, size: file.size, sha1: file.sha1 }).returning({ id: libraryFiles.id }).all();
+      libraryFileId = created!.id;
+    }
+    if (kind === 'game') tx.insert(gameLibraryFiles).values({ gameId: String(id), libraryFileId }).onConflictDoNothing().run();
+    else tx.insert(serverLibraryFiles).values({ serverId: Number(id), libraryFileId }).onConflictDoNothing().run();
+    createdIds.set(item.path, libraryFileId);
   }
   return createdIds;
 }

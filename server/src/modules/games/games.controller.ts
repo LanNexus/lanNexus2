@@ -16,6 +16,7 @@ import { UPLOAD_BASE_URL, UPLOAD_ARCHIVE_BASE_URL } from '../../middleware/uploa
 import { withPreparedGameExport } from './games.export';
 import { sendZip } from '@/shared/utils/zip-export';
 import { ServerResource } from '../servers/servers.resource';
+import { assertServerPortsAvailable } from '@/modules/servers/servers.ports';
 import { env } from '../../config';
 import { queryGameServer } from '../query/gamedig.service';
 import { GameStatusResource } from '../query/query.resource';
@@ -215,7 +216,19 @@ export async function updateGame(req: Request) {
   if (inputName !== undefined) updates.name = inputName;
 
   try {
-    await db.update(games).set(updates).where(eq(games.id, id));
+    db.transaction((tx) => {
+      const current = tx.select().from(games).where(eq(games.id, id)).get();
+      if (!current) throw new NotFoundError('Game not found');
+      tx.update(games).set(updates).where(eq(games.id, id)).run();
+      if (updates.queryPort !== undefined && updates.queryPort !== current.queryPort) {
+        tx.update(servers).set({ queryPort: updates.queryPort }).where(and(
+          eq(servers.gameId, id),
+          current.queryPort == null ? isNull(servers.queryPort) : eq(servers.queryPort, current.queryPort),
+        )).run();
+        const assigned = tx.select().from(servers).where(eq(servers.gameId, id)).all();
+        for (const server of assigned) assertServerPortsAvailable(tx, server, updates.queryPort ?? null);
+      }
+    });
   } catch (error) {
     await removeArtwork(localized.files);
     throw error;
@@ -242,18 +255,6 @@ export async function updateGame(req: Request) {
           : eq(servers.gamedigType, existing.gamedigType),
       ));
   }
-  if (updates.queryPort !== undefined && updates.queryPort !== existing.queryPort) {
-    await db
-      .update(servers)
-      .set({ queryPort: updates.queryPort })
-      .where(and(
-        eq(servers.gameId, id),
-        existing.queryPort == null
-          ? isNull(servers.queryPort)
-          : eq(servers.queryPort, existing.queryPort),
-      ));
-  }
-
   cleanupUnusedUploads(GAME_FILE_FIELDS
     .filter((field) => input[field] !== undefined && input[field] !== existing[field])
     .map((field) => existing[field]));

@@ -99,6 +99,22 @@ describe('importServerFromPath', () => {
     fs.rmSync(TMP_ROOT, { recursive: true, force: true });
   });
 
+  it('rejects assigned imports with conflicting ports and permits distinct ports', async () => {
+    const host = db.insert(agents).values({ name: 'Import host', os: 'linux', ip: '127.0.0.1' }).returning().get()!;
+    db.insert(servers).values({ name: 'Existing', gameId: GAME_ID, agentId: host.id,
+      serverPort: 27015, queryPort: 27016 }).run();
+    const conflicting = writeZip('conflicting-ports.zip', {
+      'game-server.json': JSON.stringify({ id: 1, name: 'Conflict', gameId: GAME_ID, agentId: host.id,
+        serverPort: 27017, queryPort: 27016 }),
+    });
+    await expect(importServerFromPath(conflicting)).rejects.toThrow('Port 27016');
+    const distinct = writeZip('distinct-ports.zip', {
+      'game-server.json': JSON.stringify({ id: 2, name: 'Distinct', gameId: GAME_ID, agentId: host.id,
+        serverPort: 27017, queryPort: 27018 }),
+    });
+    expect((await importServerFromPath(distinct)).agentId).toBe(host.id);
+  });
+
   it('round trips portable references and remaps scripts without overwriting a mismatch', async () => {
     const libraryBytes = buildZip({ 'tools.txt': 'portable tools' });
     const storedFilename = `${crypto.randomUUID()}.zip`;

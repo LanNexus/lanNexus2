@@ -6,8 +6,9 @@ import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands';
 import { HighlightStyle, language, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
+import { autocompletion, CompletionContext } from '@codemirror/autocomplete';
 import {
-  configEditorLanguageExtension, detectConfigEditorLanguage, shouldUsePlainText,
+  configEditorLanguageExtension, configPlaceholderCompletion, detectConfigEditorLanguage, shouldUsePlainText,
   SYNTAX_MAX_CHARACTERS, SYNTAX_MAX_LINE_CHARACTERS,
 } from '../src/utils/config-contents-editor';
 
@@ -33,6 +34,38 @@ describe('config filename languages', () => {
       expect(state.facet(language) !== null).toBe(selected !== 'plain');
     },
   );
+});
+
+describe('config placeholder completion', () => {
+  test('suggests normalized server names and preserves built-in names', () => {
+    const state = EditorState.create({ doc: 'message={{' });
+    const source = configPlaceholderCompletion(['Server List Message', 'Require Resource Pack', 'Server List Message', 'port']);
+    const result = source(new CompletionContext(state, state.doc.length, false))!;
+    expect(result.from).toBe(10);
+    expect(result.options.map(option => option.label)).toEqual([
+      'port', 'queryPort', 'ipAddress', 'maxPlayers', 'reconPort', 'reconPassword',
+      'SERVER-LIST-MESSAGE', 'REQUIRE-RESOURCE-PACK',
+    ]);
+    expect(source(new CompletionContext(EditorState.create({ doc: 'message=' }), 8, false))).toBeNull();
+  });
+
+  test('inserts the alias without duplicating existing closing braces', () => {
+    let state = EditorState.create({ doc: 'message={{SERVER}}' });
+    const source = configPlaceholderCompletion(['Server List Message']);
+    const result = source(new CompletionContext(state, 16, false))!;
+    const option = result.options.find(item => item.label === 'SERVER-LIST-MESSAGE')!;
+    const view = { state, dispatch(spec: TransactionSpec) { state = state.update(spec).state; } } as unknown as EditorView;
+    if (typeof option.apply !== 'function') throw new Error('Expected completion handler');
+    option.apply(view, option, result.from, 16);
+    expect(state.doc.toString()).toBe('message={{SERVER-LIST-MESSAGE}}');
+    expect(state.selection.main.head).toBe(state.doc.length);
+  });
+
+  test('uses exact keys when normalized names collide', () => {
+    const state = EditorState.create({ doc: '{{' });
+    const result = configPlaceholderCompletion(['Server Name', 'SERVER-NAME'])(new CompletionContext(state, 2, false))!;
+    expect(result.options.slice(-2).map(option => option.label)).toEqual(['Server Name', 'SERVER-NAME']);
+  });
 });
 
 function manyShortLines(length: number) {
@@ -69,7 +102,7 @@ afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 // Only replace the DOM boundary. Transactions, language compartments, history and
 // configuration facets are real CodeMirror state, driven by the SFC's own setup.
 function editor(options: { modelValue?: string; filename?: string; disabled?: boolean; error?: string } = {}) {
-  const props = Vue.reactive({ modelValue: '{"port":1234}', filename: 'server.json', disabled: false, error: '', id: 'contents', label: 'File contents', ...options });
+  const props = Vue.reactive({ modelValue: '{"port":1234}', filename: 'server.json', disabled: false, error: '', placeholderKeys: [] as string[], id: 'contents', label: 'File contents', ...options });
   const mounted: (() => void)[] = [];
   const unmounted: (() => void)[] = [];
   const emitted: string[] = [];
@@ -102,7 +135,7 @@ function editor(options: { modelValue?: string; filename?: string; disabled?: bo
     onMounted: (fn: () => void) => mounted.push(fn), onBeforeUnmount: (fn: () => void) => unmounted.push(fn),
     Compartment, EditorState, EditorView: StateView, keymap, lineNumbers,
     defaultKeymap, history, historyKeymap, indentWithTab, HighlightStyle, syntaxHighlighting, tags,
-    configEditorLanguageExtension, detectConfigEditorLanguage, shouldUsePlainText,
+    autocompletion, configEditorLanguageExtension, configPlaceholderCompletion, detectConfigEditorLanguage, shouldUsePlainText,
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const scope = Vue.effectScope();
@@ -121,6 +154,8 @@ test('adapter fills its bounded flex host and delegates scrolling to CodeMirror'
   expect(page.themes).toEqual(expect.arrayContaining([expect.objectContaining({
     '&': expect.objectContaining({ height: '100%', minHeight: '0' }),
     '.cm-scroller': expect.objectContaining({ overflow: 'auto' }),
+    '.cm-tooltip.cm-tooltip-autocomplete': expect.objectContaining({ backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc))' }),
+    '.cm-tooltip-autocomplete > ul > li[aria-selected]': expect.objectContaining({ backgroundColor: 'oklch(var(--p))', color: 'oklch(var(--pc))' }),
   })]));
   const markup = descriptor.template!.content;
   // Quoted Tailwind arbitrary variants may contain a literal closing angle bracket.

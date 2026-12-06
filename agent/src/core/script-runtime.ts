@@ -13,6 +13,46 @@ const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const STREAM_COLLECTION_BYTES = 8 * 1024 * 1024;
 const DOWNLOAD_RANGE_BYTES = 16 * 1024 * 1024;
 const MAX_UNRANGED_DOWNLOAD = 256 * 1024 * 1024;
+export type ServerConfigTemplateValues = Record<string, string | undefined>;
+
+function createServerConfigInterpolator(values: ServerConfigTemplateValues) {
+  const replacements = Object.entries(values)
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '')
+    .map(([key, value]) => [`{{${key}}}`, value] as const);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const tokens = replacements.map(([token]) => token);
+  let pending = '';
+
+  const replace = (text: string) => {
+    if (!tokens.length) return text;
+    const pattern = new RegExp(tokens.map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    return text.replace(pattern, token => replacements.find(([candidate]) => candidate === token)![1]);
+  };
+
+  return {
+    push(bytes: Uint8Array): string {
+      pending += decoder.decode(bytes, { stream: true });
+      let holdLength = 0;
+      for (const token of tokens) {
+        const maxPrefix = Math.min(token.length - 1, pending.length);
+        for (let length = maxPrefix; length > holdLength; length--) {
+          if (token.startsWith(pending.slice(-length))) holdLength = length;
+        }
+      }
+      const safeLength = pending.length - holdLength;
+      const output = replace(pending.slice(0, safeLength));
+      pending = pending.slice(safeLength);
+      return output;
+    },
+    finish(): string {
+      pending += decoder.decode();
+      const output = replace(pending);
+      pending = '';
+      return output;
+    },
+  };
+}
+
 export function validateWindowsRelativePath(path: string): void {
   for (const part of path.split(/[\\/]/)) {
     if (!part || part === '.') continue;
@@ -56,6 +96,7 @@ export async function downloadLibraryZip(controller: string, source: string, des
 
 async function downloadControllerFile(
   controller: string, source: string, destination: string, kind: 'upload' | 'library', checksum?: string,
+  templateValues?: ServerConfigTemplateValues,
 ): Promise<void> {
   const url = new URL(source, controller);
   const controllerOrigin = new URL(controller).origin;
@@ -84,6 +125,7 @@ async function downloadControllerFile(
     const temporaryFile = await open(temporary, 'wx', 0o600);
     await temporaryFile.close();
     const writer = Bun.file(temporary).writer({ highWaterMark: 64 * 1024 });
+    const interpolator = templateValues ? createServerConfigInterpolator(templateValues) : undefined;
     try {
       let total: number | undefined, validator: string | undefined;
       const part = async (): Promise<boolean> => {
@@ -131,7 +173,12 @@ async function downloadControllerFile(
             }
             size += chunk.length;
             hash.update(chunk);
-            writer.write(chunk);
+            if (interpolator) {
+              const text = interpolator.push(chunk);
+              if (text) writer.write(text);
+            } else {
+              writer.write(chunk);
+            }
             await writer.flush();
           }
           if (expected !== undefined && received !== expected) throw new Error('Download ended before advertised size');
@@ -143,6 +190,10 @@ async function downloadControllerFile(
         // Release each bounded response before requesting the next range.
         Bun.gc(true);
         if (done) break;
+      }
+      if (interpolator) {
+        const text = interpolator.finish();
+        if (text) writer.write(text);
       }
     } finally { await writer.end(); }
     if (checksum && hash.digest('hex') !== checksum.toLowerCase()) {
@@ -388,7 +439,12 @@ export async function extractZip(root: string, source: string, destination: stri
   } finally { await file.close(); }
 }
 
-export function createFileRuntime(root: string, controller: string, userProfile?: string) {
+export function createFileRuntime(
+  root: string,
+  controller: string,
+  userProfile?: string,
+  serverConfigTemplateValues?: ServerConfigTemplateValues,
+) {
   const resolvePath = (...parts: string[]) => resolveScriptPath(root, userProfile, ...parts);
   const path = async (...parts: string[]) => (await resolvePath(...parts)).target;
   const write = async (p: string, n: string, content: string | Buffer) => {
@@ -447,7 +503,7 @@ export function createFileRuntime(root: string, controller: string, userProfile?
       await write(p, n, buffer);
     },
     downloadServerConfig: async (_name: string, p: string, n: string, url: string) =>
-      downloadUpload(controller, url, await path(p, n)),
+      downloadControllerFile(controller, url, await path(p, n), 'upload', undefined, serverConfigTemplateValues),
     extractArchive: async (p: string, n: string, d: string) => {
       const destination = await resolvePath(d);
       await extractZip(destination.root, await path(p, n), destination.target);

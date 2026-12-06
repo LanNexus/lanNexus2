@@ -5,7 +5,6 @@ import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { env } from '@/config';
 import { db } from '../../db/client';
 import { agentLogs, agents, games, libraryFiles, serverConfigs, serverLibraryFiles, serverReadiness, servers, type Agent } from '../../db/schema';
-import { isUniqueConstraintError } from '../../db/errors';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors';
 import { ROLES } from '@/shared/permissions';
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
@@ -25,6 +24,7 @@ import {
 import { ServerResource, ServerConfigResource } from './servers.resource';
 import { parseServerId } from './parse-id';
 import { resolveGamedigType, resolveQueryPort } from './servers.service';
+import { assertServerPortsAvailable } from './servers.ports';
 import { commitIngestion, getIngestionSignal } from '@/middleware/ingestion';
 import { queryGameServer } from '../query/gamedig.service';
 import { GameStatusResource } from '../query/query.resource';
@@ -165,22 +165,20 @@ export async function createServer(req: Request) {
   if (input.agentId) {
     const [agent] = await db.select().from(agents).where(eq(agents.id, input.agentId)).limit(1);
     if (!agent) throw new NotFoundError('Agent not found');
-
-    const [duplicate] = await db
-      .select()
-      .from(servers)
-      .where(and(eq(servers.gameId, input.gameId), eq(servers.agentId, input.agentId)))
-      .limit(1);
-    if (duplicate) throw new ConflictError('This game already has a server on that agent');
   }
 
   // A blank name is derived from the game and follows later game renames.
   const trimmedName = input.name?.trim();
   const nameAuto = !trimmedName;
 
-  try {
-    const [row] = await db
-      .insert(servers)
+  const row = db.transaction((tx) => {
+    const currentGame = tx.select().from(games).where(eq(games.id, input.gameId)).get();
+    if (!currentGame) throw new NotFoundError('Game not found');
+    assertServerPortsAvailable(tx, {
+      gameId: input.gameId, agentId: input.agentId ?? null,
+      serverPort: input.serverPort ?? null, queryPort: input.queryPort ?? null,
+    }, currentGame.queryPort);
+    return tx.insert(servers)
       .values({
         name: trimmedName || `${game.name} Server`,
         description: input.description ?? null,
@@ -214,17 +212,11 @@ export async function createServer(req: Request) {
         stopBlockly: input.stopBlockly ?? null,
         queryBlockly: input.queryBlockly ?? null,
       })
-      .returning();
-
-    const resource = ServerResource.make(row!);
-    broadcast({ type: 'server:created', payload: resource as never });
-    return resource;
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      throw new ConflictError('This game already has a server on that agent');
-    }
-    throw err;
-  }
+      .returning().get()!;
+  });
+  const resource = ServerResource.make(row);
+  broadcast({ type: 'server:created', payload: resource as never });
+  return resource;
 }
 
 export async function cloneServer(req: Request, res: Response) {
@@ -272,15 +264,6 @@ export async function updateServer(req: Request) {
   if (nextAgentId) {
     const [agent] = await db.select().from(agents).where(eq(agents.id, nextAgentId)).limit(1);
     if (!agent) throw new NotFoundError('Agent not found');
-
-    const [duplicate] = await db
-      .select()
-      .from(servers)
-      .where(and(eq(servers.gameId, nextGameId), eq(servers.agentId, nextAgentId)))
-      .limit(1);
-    if (duplicate && duplicate.id !== id) {
-      throw new ConflictError('This game already has a server on that agent');
-    }
   }
 
   const { name: inputName, ...rest } = input;
@@ -305,60 +288,63 @@ export async function updateServer(req: Request) {
     updates.archiveChecksum = null;
   }
 
-  let result;
-  try {
-    result = db.transaction((tx) => {
-      const current = tx.select().from(servers).where(eq(servers.id, id)).get();
-      if (!current) throw new NotFoundError('Server not found');
-      if (input.agentId !== undefined && current.agentId !== existing.agentId) {
-        throw new ConflictError('The assigned agent changed; reload and try again');
-      }
-      if (input.serverConfig !== undefined) {
-        const fields = resolveServerConfigFields(
-          input.serverConfigFields !== undefined ? input.serverConfigFields : current.serverConfigFields,
-          current.serverConfig,
-        );
-        const linkedFiles = tx.select({ id: libraryFiles.id }).from(serverLibraryFiles)
-          .innerJoin(libraryFiles, eq(libraryFiles.id, serverLibraryFiles.libraryFileId))
-          .where(req.user?.role === ROLES.ADMIN
-            ? eq(serverLibraryFiles.serverId, id)
-            : and(eq(serverLibraryFiles.serverId, id), eq(libraryFiles.notForDistribution, false)))
-          .all();
-        const serverConfig = canonicalizeLibraryFileConfigValues(
-          input.serverConfig, fields, current.serverConfig,
-          new Set(linkedFiles.map(file => file.id)), env.API_PREFIX, env.APP_URL,
-        );
-        validateServerConfigValues(serverConfig, fields, current.serverConfig);
-        updates.serverConfig = serverConfig;
-      }
-      const reassigned = input.agentId !== undefined && input.agentId !== current.agentId;
-      const agent = reassigned && nextAgentId != null
-        ? tx.select().from(agents).where(eq(agents.id, nextAgentId)).get()
-        : undefined;
-      if (reassigned) {
-        const pendingReadiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
-          .where(eq(serverReadiness.serverId, id)).get();
-        if (current.status !== 'stopped' || current.pid !== null || current.installStatus === 'installing' ||
-            hasPendingServerMaintenance(id) || pendingReadiness) {
-          throw new ConflictError('Stop the server and wait for any maintenance to finish before changing its agent');
-        }
-        // An installation belongs to its agent. Reassignment never moves or removes those files.
-        updates.status = 'stopped';
-        updates.installStatus = 'idle';
-        updates.isInstalled = false;
-        updates.pid = null;
-        updates.currentPlayers = null;
-        if (nextAgentId != null && !agent) throw new NotFoundError('Agent not found');
-      }
-      const row = tx.update(servers).set(updates).where(eq(servers.id, id)).returning().get()!;
-      return { row, reassigned, agent: agentSummary(agent) };
-    });
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      throw new ConflictError('This game already has a server on that agent');
+  const result = db.transaction((tx) => {
+    const current = tx.select().from(servers).where(eq(servers.id, id)).get();
+    if (!current) throw new NotFoundError('Server not found');
+    if (input.agentId !== undefined && current.agentId !== existing.agentId) {
+      throw new ConflictError('The assigned agent changed; reload and try again');
     }
-    throw err;
-  }
+    if (input.agentId !== undefined || input.gameId !== undefined || input.serverPort !== undefined || input.queryPort !== undefined) {
+      const targetGameId = input.gameId ?? current.gameId;
+      const targetGame = tx.select().from(games).where(eq(games.id, targetGameId)).get();
+      if (!targetGame) throw new NotFoundError('Game not found');
+      assertServerPortsAvailable(tx, {
+        id, gameId: targetGameId,
+        agentId: input.agentId !== undefined ? input.agentId : current.agentId,
+        serverPort: input.serverPort ?? current.serverPort,
+        queryPort: input.queryPort ?? current.queryPort,
+      }, targetGame.queryPort);
+    }
+    if (input.serverConfig !== undefined) {
+      const fields = resolveServerConfigFields(
+        input.serverConfigFields !== undefined ? input.serverConfigFields : current.serverConfigFields,
+        current.serverConfig,
+      );
+      const linkedFiles = tx.select({ id: libraryFiles.id }).from(serverLibraryFiles)
+        .innerJoin(libraryFiles, eq(libraryFiles.id, serverLibraryFiles.libraryFileId))
+        .where(req.user?.role === ROLES.ADMIN
+          ? eq(serverLibraryFiles.serverId, id)
+          : and(eq(serverLibraryFiles.serverId, id), eq(libraryFiles.notForDistribution, false)))
+        .all();
+      const serverConfig = canonicalizeLibraryFileConfigValues(
+        input.serverConfig, fields, current.serverConfig,
+        new Set(linkedFiles.map(file => file.id)), env.API_PREFIX, env.APP_URL,
+      );
+      validateServerConfigValues(serverConfig, fields, current.serverConfig);
+      updates.serverConfig = serverConfig;
+    }
+    const reassigned = input.agentId !== undefined && input.agentId !== current.agentId;
+    const agent = reassigned && nextAgentId != null
+      ? tx.select().from(agents).where(eq(agents.id, nextAgentId)).get()
+      : undefined;
+    if (reassigned) {
+      const pendingReadiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
+        .where(eq(serverReadiness.serverId, id)).get();
+      if (current.status !== 'stopped' || current.pid !== null || current.installStatus === 'installing' ||
+          hasPendingServerMaintenance(id) || pendingReadiness) {
+        throw new ConflictError('Stop the server and wait for any maintenance to finish before changing its agent');
+      }
+      // An installation belongs to its agent. Reassignment never moves or removes those files.
+      updates.status = 'stopped';
+      updates.installStatus = 'idle';
+      updates.isInstalled = false;
+      updates.pid = null;
+      updates.currentPlayers = null;
+      if (nextAgentId != null && !agent) throw new NotFoundError('Agent not found');
+    }
+    const row = tx.update(servers).set(updates).where(eq(servers.id, id)).returning().get()!;
+    return { row, reassigned, agent: agentSummary(agent) };
+  });
 
   // Clean up the old archive only after the row no longer references it.
   if (input.archive !== undefined && existing.archive && existing.archive !== input.archive) {

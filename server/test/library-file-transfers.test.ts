@@ -141,8 +141,8 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
       : db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.serverId, Number(id))).all();
     expect(links).toHaveLength(1);
     const row = db.select().from(libraryFiles).where(eq(libraryFiles.id, links[0]!.libraryFileId)).get()!;
-    expect(row.id).not.toBe(attachment.id);
-    expect(row.storedFilename).not.toBe(storedFilename);
+    expect(row.id).toBe(attachment.id);
+    expect(row.storedFilename).toBe(storedFilename);
     expect(row).toMatchObject({ name: item.name, description: item.description, os: item.os, originalFilename: item.originalFilename, size: bytes.length });
     expect(row.sha1).toBe(createHash('sha1').update(bytes).digest('hex'));
     expect(Buffer.from(await Bun.file(path.join(LIBRARY_FILES_DIR, row.storedFilename)).arrayBuffer())).toEqual(bytes);
@@ -197,13 +197,17 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
       else await check(exportServer(host, source, [], await prepareLibraryFiles('server', host.id)));
     });
 
-    it(`${kind} repeated imports create independent rows, bytes and links without changing source files`, async () => {
+    it(`${kind} repeated imports share library rows and bytes without changing source files`, async () => {
       const file = await outer(kind);
       const before = Buffer.from(await Bun.file(file).arrayBuffer());
+      const beforeFiles = await disk();
+      const beforeCount = db.select().from(libraryFiles).all().length;
       const first = await importFile(kind, file); const second = await importFile(kind, file);
       expect(first.id).not.toBe(second.id);
       const a = await restored(kind, first.id); const b = await restored(kind, second.id);
-      expect(a.id).not.toBe(b.id); expect(a.storedFilename).not.toBe(b.storedFilename);
+      expect(a.id).toBe(b.id); expect(a.storedFilename).toBe(b.storedFilename);
+      expect(await disk()).toEqual(beforeFiles);
+      expect(db.select().from(libraryFiles).all()).toHaveLength(beforeCount);
       expect(Buffer.from(await Bun.file(file).arrayBuffer())).toEqual(before);
       expect(Buffer.from(await Bun.file(sourcePath).arrayBuffer())).toEqual(bytes);
       if (kind === 'server') expect(first).toMatchObject({ status: 'stopped', pid: null, isInstalled: false, installStatus: 'idle', agentId: null });
@@ -250,6 +254,96 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
     });
   }
   function libraryFilesTable() { return libraryFiles; }
+
+  it('keeps existing metadata when identical imported attachments have different names', async () => {
+    const changed = { ...item, name: 'Renamed tools', description: 'Different description', originalFilename: 'renamed.zip' };
+    const game = await importGameFromPath(await outer('game', { ...gameManifest, libraryFiles: { version: 1, items: [changed] } }));
+    await restored('game', game.id);
+  });
+
+  it('collapses duplicate bundle entries into one library entry and link', async () => {
+    const secondPath = `library-files/${crypto.randomUUID()}.zip`;
+    const before = await disk();
+    const game = await importGameFromPath(await outer('game', {
+      ...gameManifest, libraryFiles: { version: 1, items: [item, { ...item, path: secondPath }] },
+    }, [[portablePath, bytes], [secondPath, bytes]]));
+    await restored('game', game.id);
+    expect(await disk()).toEqual(before);
+  });
+
+  it('simultaneous game and server imports without an existing match commit one library file', async () => {
+    const zip = new AdmZip(); zip.addFile('unique.txt', Buffer.from('concurrent import bytes'));
+    const unique = zip.toBuffer();
+    const descriptor = { ...item, size: unique.length, os: 'any' };
+    const gameZip = await outer('game', { ...gameManifest, libraryFiles: { version: 1, items: [descriptor] } }, [[portablePath, unique]]);
+    const serverZip = await outer('server', { ...serverManifest, libraryFiles: { version: 1, items: [descriptor] } }, [[portablePath, unique]]);
+    const before = db.select().from(libraryFiles).all().length;
+    const beforeDisk = (await disk()).length;
+    const [game, server] = await Promise.all([importGameFromPath(gameZip), importServerFromPath(serverZip)]);
+    const gameLink = db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, game.id)).get()!;
+    const serverLink = db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.serverId, server.id)).get()!;
+    expect(gameLink.libraryFileId).toBe(serverLink.libraryFileId);
+    expect(db.select().from(libraryFiles).all()).toHaveLength(before + 1);
+    expect(await disk()).toHaveLength(beforeDisk + 1);
+  });
+
+  it('keeps different OS classifications separate and shares subsequent imports within that OS', async () => {
+    const manifest = { ...gameManifest, libraryFiles: { version: 1, items: [{ ...item, os: 'macos' }] } };
+    const beforeCount = db.select().from(libraryFiles).all().length;
+    const beforeDisk = (await disk()).length;
+    const first = await importGameFromPath(await outer('game', manifest));
+    const second = await importGameFromPath(await outer('game', manifest));
+    const firstLink = db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, first.id)).get()!;
+    const secondLink = db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, second.id)).get()!;
+    expect(firstLink.libraryFileId).not.toBe(attachment.id);
+    expect(secondLink.libraryFileId).toBe(firstLink.libraryFileId);
+    expect(db.select().from(libraryFiles).all()).toHaveLength(beforeCount + 1);
+    expect(await disk()).toHaveLength(beforeDisk + 1);
+  });
+
+  it('does not reuse restricted, missing, symlinked or corrupted stored files even with matching checksums', async () => {
+    for (const state of ['restricted', 'missing', 'symlink', 'corrupted'] as const) {
+      const beforeIds = new Set(db.select().from(libraryFiles).all().map(file => file.id));
+      if (state === 'restricted') db.update(libraryFiles).set({ notForDistribution: true }).where(eq(libraryFiles.id, attachment.id)).run();
+      else {
+        await rm(sourcePath);
+        if (state === 'symlink') {
+          const target = path.join(root, 'symlink-target.zip'); await Bun.write(target, bytes);
+          await symlink(target, sourcePath);
+        } else if (state === 'corrupted') await Bun.write(sourcePath, Buffer.alloc(bytes.length, 65));
+      }
+      try {
+        const game = await importGameFromPath(await outer('game'));
+        const link = db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, game.id)).get()!;
+        expect(link.libraryFileId).not.toBe(attachment.id);
+      } finally {
+        db.update(libraryFiles).set({ notForDistribution: false }).where(eq(libraryFiles.id, attachment.id)).run();
+        await rm(sourcePath, { force: true }); await Bun.write(sourcePath, bytes);
+        for (const file of db.select().from(libraryFiles).all()) {
+          if (beforeIds.has(file.id)) continue;
+          db.delete(libraryFiles).where(eq(libraryFiles.id, file.id)).run();
+          await rm(path.join(LIBRARY_FILES_DIR, file.storedFilename), { force: true });
+        }
+      }
+    }
+  });
+
+  it('collapses new duplicate entries and does not merge different bytes with the same filename', async () => {
+    const zip = new AdmZip(); zip.addFile('new.txt', Buffer.from('new bundle bytes'));
+    const unique = zip.toBuffer();
+    const secondPath = `library-files/${crypto.randomUUID()}.zip`;
+    const descriptor = { ...item, size: unique.length };
+    const beforeCount = db.select().from(libraryFiles).all().length;
+    const beforeDisk = (await disk()).length;
+    const game = await importGameFromPath(await outer('game', {
+      ...gameManifest, libraryFiles: { version: 1, items: [descriptor, { ...descriptor, path: secondPath }] },
+    }, [[portablePath, unique], [secondPath, unique]]));
+    const links = db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.gameId, game.id)).all();
+    expect(links).toHaveLength(1);
+    expect(links[0]!.libraryFileId).not.toBe(attachment.id);
+    expect(db.select().from(libraryFiles).all()).toHaveLength(beforeCount + 1);
+    expect(await disk()).toHaveLength(beforeDisk + 1);
+  });
 
   it('exclusive extraction reports creation only after open, preserving collisions and owning partial aborts', async () => {
     const file = await outer('game'); let created = false;
@@ -511,7 +605,7 @@ if (process.env.LIBRARY_TRANSFERS_CHILD === 'pure') {
       });
       expect(response.status).toBe(500); await response.text();
       const after = snapshot();
-      expect(after.files).toHaveLength(before.files.length + 1);
+      expect(after.files).toHaveLength(before.files.length);
       if (kind === 'game') {
         const created = after.games.filter(row => !before.games.some(prior => prior.id === row.id));
         expect(created).toHaveLength(1); await restored(kind, created[0]!.id);

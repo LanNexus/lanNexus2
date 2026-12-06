@@ -9,6 +9,8 @@ import { commitIngestion, getIngestionLease, getIngestionSignal } from '@/middle
 import { extractRepoZip } from '@/modules/repos/importer/zip-extract';
 import { buildGameInsert, repoManifestSchema, type RepoManifest } from '@/modules/repos/importer/manifest-map';
 import { assertLibraryFilesMatch, insertLibraryFiles, validateExtractedLibraryFiles, type LibraryFilesBundle } from '@/modules/library-files/library-files.bundle';
+import { withResolvedLibraryFiles } from '@/modules/library-files/library-files.import';
+import { retireLibraryFile } from '@/modules/library-files/library-files.storage';
 import { ARTWORK_FIELDS, downloadArtwork } from './artwork-storage';
 import { GameResource } from './games.resource';
 import { broadcast } from '@/ws';
@@ -47,14 +49,15 @@ export async function importGameFromPath(filePath: string, options: ImportGameOp
       remaining -= artwork.size;
     }
     signal.throwIfAborted();
-    const game = db.transaction(tx => {
+    const imported = await withResolvedLibraryFiles(manifest.libraryFiles, validatedLibraryFiles, signal, (tx, selections) => {
       const [created] = tx.insert(games).values(buildGameInsert(manifest, extracted, { repoId: options.sourceRepoId, newId: crypto.randomUUID() })).returning().all();
-      insertLibraryFiles(tx, 'game', created!.id, manifest.libraryFiles, validatedLibraryFiles);
+      insertLibraryFiles(tx, 'game', created!.id, manifest.libraryFiles, validatedLibraryFiles, selections);
       return created!;
     });
     // Release cleanup ownership immediately after commit, before serialization/events.
     owned = [];
-    return game;
+    await Promise.all(imported.discarded.map(file => retireLibraryFile(file)));
+    return imported.value;
   } catch (error) {
     await Promise.allSettled(owned.map(file => rm(file, { force: true })));
     throw error;

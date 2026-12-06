@@ -100,8 +100,30 @@ try {
   const fields: Record<string, unknown> = command.input;
   const unsupported = (name: string) => () => { throw new Error(`${name} is unsupported on this agent (${process.platform})`); };
   const path = async (...parts: string[]) => (await resolveScriptPath(root, input.userProfile, ...parts)).target;
+  const runtimeString = (value: unknown) => value == null ? '' : String(value);
+  const templateValue = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+  const reconPort = runtimeString(fields.recon_port);
+  const reconPassword = runtimeString(fields.recon_password);
+  const config = fields.server_config;
+  const configEntries = config !== null && typeof config === 'object' && !Array.isArray(config)
+    ? Object.entries(config).filter(([key]) => key.trim() !== '' && !/[{}\r\n]/.test(key)) : [];
+  const aliases = configEntries.map(([key]) => key.trim().replace(/\s+/g, '-').toUpperCase());
+  const configTemplateValues = Object.fromEntries(configEntries.flatMap(([key, value], index) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    const alias = aliases[index]!;
+    return aliases.indexOf(alias) === aliases.lastIndexOf(alias) && !configEntries.some(([name]) => name === alias && name !== key)
+      ? [[key, text], [alias, text]] : [[key, text]];
+  }));
   const runtime = {
-    ...createFileRuntime(root, controller, input.userProfile),
+    ...createFileRuntime(root, controller, input.userProfile, {
+      ...configTemplateValues,
+      port: templateValue(fields.server_port),
+      queryPort: templateValue(fields.query_port),
+      ipAddress: runtimeString(input.ip),
+      maxPlayers: templateValue(fields.max_players),
+      reconPort: templateValue(reconPort),
+      reconPassword: templateValue(reconPassword),
+    }),
     downloadLibraryFile: async (id: string, directory = '') => {
       const file = command.input.library_files?.find(file => String(file.id) === id);
       if (!file) throw new Error(`Library file ${id} is not attached to this server; check the Download File block`);
@@ -146,11 +168,12 @@ try {
     updateRegistry: unsupported('updateRegistry'), editRegistry: unsupported('editRegistry'), deleteRegistry: unsupported('deleteRegistry'),
     getOrStartServer: unsupported('getOrStartServer'),
     log: (...args: unknown[]) => console.log(...args),
-    executable: fields.executable ?? '', username: fields.username ?? '', port: fields.server_port ?? '',
-    maxPlayers: fields.max_players ?? '', ipAddress: input.ip, id: (fields as Record<string, unknown>).game_id ?? '',
+    executable: fields.executable ?? '', username: fields.username ?? '', port: runtimeString(fields.server_port),
+    maxPlayers: runtimeString(fields.max_players), ipAddress: runtimeString(input.ip), id: (fields as Record<string, unknown>).game_id ?? '',
     name: (fields as Record<string, unknown>).game_name ?? '', installPath: root, gameType: (fields as Record<string, unknown>).game_type ?? '', gameKey: '',
-    queryPort: fields.query_port ?? '', packageFile: `${root}/.package.zip`, packageLocation: root,
+    queryPort: runtimeString(fields.query_port), packageFile: `${root}/.package.zip`, packageLocation: root,
     gameServerIp: input.ip, gameServerPort: fields.server_port ?? '',
+    reconPort, reconPassword,
   };
   const key = command.operation === 'start' ? 'play_script' : `${command.operation}_script`;
   const script = fields[key];

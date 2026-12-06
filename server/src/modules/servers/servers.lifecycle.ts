@@ -1,8 +1,7 @@
 import type { Request, Response } from 'express';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '../../db/client';
-import { agents, games, servers, serverReadiness, type Agent, type Game, type Server } from '../../db/schema';
-import { isUniqueConstraintError } from '../../db/errors';
+import { agents, games, servers, serverReadiness, serverRcon, type Agent, type Game, type Server } from '../../db/schema';
 import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../shared/errors';
 import { broadcast } from '../../ws';
 import { noteAgentContact } from '../../ws/agent';
@@ -17,11 +16,12 @@ import {
   resolveQueryPort,
   resolveScripts,
 } from './servers.service';
-import { triggerAgentAction } from './agent-trigger';
+import { safeLifecycleRejectionCode, triggerAgentAction } from './agent-trigger';
 import type { HeartbeatInput, InstallStatusInput, RunStatusInput } from './servers.validation';
 import { assertGameVisible } from '@/modules/games/games.access';
 import { getServerLibraryFiles } from '@/modules/library-files/library-file-links.controller';
 import { LibraryFileResource } from '@/modules/library-files/library-files.resource';
+import { buildRconScriptInput, getRconScriptVariableUsage } from './rcon/script-variables';
 import { beginReadiness, checkReadiness, clearReadinessAfterStop, ensureReadinessDeadline, forgetReadiness, hasPendingReadiness, isReadinessVerified } from './servers.readiness';
 import { logger } from '@/shared/utils/logger';
 
@@ -123,6 +123,12 @@ async function buildAgentPayload(
 ): Promise<Record<string, unknown>> {
   const scripts = resolveScripts(server);
   const script = scripts[operation === 'start' ? 'play' : operation];
+  const reconUsage = getRconScriptVariableUsage(script);
+  const rconSettings = reconUsage.port || reconUsage.password
+    ? db.select({ port: serverRcon.port, password: serverRcon.password })
+      .from(serverRcon).where(eq(serverRcon.serverId, server.id)).get()
+    : undefined;
+  const reconInput = buildRconScriptInput(reconUsage, rconSettings);
   const files = usesLibraryFiles(script)
     ? getServerLibraryFiles(server.id).map(file => {
         const { id, downloadUrl, originalFilename } = new LibraryFileResource(file).toArray();
@@ -140,6 +146,7 @@ async function buildAgentPayload(
     server_port: server.serverPort,
     max_players: server.maxPlayers,
     server_config: server.serverConfig,
+    ...reconInput,
     ...(files?.length ? { library_files: files } : {}),
   };
   switch (operation) {
@@ -399,7 +406,7 @@ async function performLifecycle(
   if (delivery.status === 'rejected') {
     throw new ConflictError(delivery.code === 'NOT_INSTALLED'
       ? 'The assigned agent has no installed copy of this server.'
-      : `The assigned agent rejected the ${operation} command. Check the agent logs for details.`);
+      : `The assigned agent rejected the ${operation} command (${safeLifecycleRejectionCode(delivery.code)}).`);
   }
 
   const current = db.select().from(servers).where(eq(servers.id, id)).get();
@@ -712,7 +719,7 @@ export async function getOrStart(req: Request, res: Response) {
 
   // 5. Auto-install on the least-loaded online agent. Consider every online
   // agent, not just those already linked to this game's servers.
-  const stoppedByAgent = new Map(gameServers.filter(s => s.status === 'stopped' && s.agentId !== null)
+  const stoppedByAgent = new Map(gameServers.filter(s => s.status === 'stopped' && s.agentId !== null && canInstall(s, game))
     .map(s => [s.agentId, s]));
   if (!game.archive && !gameServers.some(s => canInstall(s, game))) {
     throw new BadRequestError('This game has no server install source');
@@ -739,35 +746,31 @@ export async function getOrStart(req: Request, res: Response) {
     // Never reuse a server that is already running or starting elsewhere.
     let target = stoppedByAgent.get(agent.id);
     if (!target) {
-      try {
-        const [created] = await db
-          .insert(servers)
+      const archiveChecksum = game.archive ? await checksumForArchiveUrl(game.archive) : null;
+      const claim = db.transaction((tx) => {
+        const existing = tx.select().from(servers).where(and(
+          eq(servers.gameId, gameId), eq(servers.agentId, agent.id),
+        )).get();
+        if (existing) return { server: existing, created: false };
+        const created = tx.insert(servers)
           .values({
             name: `${game.name} (${agent.name})`,
             gameId,
             agentId: agent.id,
             archive: game.archive,
-            // Hash once at creation; hashing a multi-GB archive on every
-            // trigger would block the request.
-            archiveChecksum: game.archive ? await checksumForArchiveUrl(game.archive) : null,
+            archiveChecksum,
             autoStart: true,
             installStatus: 'installing',
           })
-          .returning();
-        target = created!;
-        broadcast({ type: 'server:created', payload: ServerResource.make(created!) as never });
-      } catch (err) {
-        // Two concurrent get-or-start calls raced; use the winner's row.
-        if (!isUniqueConstraintError(err)) throw err;
-        [target] = await db
-          .select()
-          .from(servers)
-          .where(and(eq(servers.gameId, gameId), eq(servers.agentId, agent.id)))
-          .limit(1);
-        if (!target) throw err;
+          .returning().get()!;
+        return { server: created, created: true };
+      });
+      target = claim.server;
+      if (!claim.created) {
         res.status(202);
         return { message: 'Server lifecycle already claimed by another request.', gameId, serverId: target.id };
       }
+      broadcast({ type: 'server:created', payload: ServerResource.make(target) as never });
     } else {
       const archive = installArchive(target, game);
       const payload = await buildAgentPayload(target, game, 'install');

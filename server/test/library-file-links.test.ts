@@ -61,8 +61,8 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
   const user = await credential('user');
   const moderator = await credential('moderator');
   const desktopAdmin = await credential('admin', 'desktop-discord');
-  function game(status = 'Published', id: string = crypto.randomUUID()) {
-    return db.insert(games).values({ id, name: 'Attachment game', type: 'Custom', status }).returning().get()!;
+  function game(status = 'Published', id: string = crypto.randomUUID(), icon: string | null = null) {
+    return db.insert(games).values({ id, name: 'Attachment game', type: 'Custom', status, icon }).returning().get()!;
   }
   function host(gameId: string) {
     return db.insert(servers).values({ gameId, name: 'Attachment server' }).returning().get()!;
@@ -315,8 +315,8 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
   });
 
   it('lists each file’s game and server usage without exposing Draft game links to public viewers', async () => {
-    const publishedGame = game();
-    const draftGame = game('Draft');
+    const publishedGame = game('Published', crypto.randomUUID(), '/uploads/games/published.png');
+    const draftGame = game('Draft', crypto.randomUUID(), '/uploads/games/draft.png');
     const linkedServers = [host(publishedGame.id), host(draftGame.id)];
     const linked = await file('Usage chips');
     const unused = await file('Unused tools');
@@ -326,11 +326,11 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
     const endpoint = '/api/v1/library-files';
     const linkedUrl = `${endpoint}?search=Usage%20chips&perPage=1`;
     const publicUsage = {
-      games: [{ id: publishedGame.id, name: publishedGame.name }],
-      servers: linkedServers.map(({ id, name }) => ({ id, name })),
+      games: [{ id: publishedGame.id, name: publishedGame.name, icon: publishedGame.icon }],
+      servers: linkedServers.map(({ id, name, gameId }) => ({ id, name, icon: gameId === publishedGame.id ? publishedGame.icon : draftGame.icon })),
     };
     const adminUsage = {
-      games: [publishedGame, draftGame].map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
+      games: [publishedGame, draftGame].map(({ id, name, icon }) => ({ id, name, icon })).sort((a, b) => a.id.localeCompare(b.id)),
       servers: publicUsage.servers,
     };
 
@@ -360,13 +360,39 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
       const options = await request(`${endpoint}/filter-options`, 200, 'GET', viewer);
       expect(options.games.filter((option: { id: string }) => option.id === publishedGame.id)).toHaveLength(1);
       expect(options.games.some((option: { id: string }) => option.id === draftGame.id)).toBe(canViewDraft);
-      expect(options.servers).toEqual(expect.arrayContaining(publicUsage.servers));
+      expect(options.servers).toEqual(expect.arrayContaining(publicUsage.servers.map(({ id, name }) => ({ id, name }))));
     }
     await request(`${endpoint}?gameId=bad%2Fid`, 400);
     await request(`${endpoint}?serverId=0`, 400);
 
     await request(`${gameUrl(publishedGame.id)}/${linked.id}`, 204, 'DELETE', admin);
     expect((await request(`${linkedUrl}&serverId=${server.id}`, 200)).items[0].usage).toEqual({ ...publicUsage, games: [] });
+  });
+
+  it('serves the root PNG from a library ZIP and applies file visibility rules', async () => {
+    const preview = await file('ZIP preview');
+    const previewPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const archive = new AdmZip();
+    archive.addFile('package/cover.png', previewPng);
+    archive.addFile('package/assets/nested.png', Buffer.from('not a root image'));
+    await Bun.write(path.join(LIBRARY_FILES_DIR, preview.storedFilename), archive.toBuffer());
+
+    const response = await fetch(`${origin}/api/v1/library-files/${preview.id}/icon`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('image/png');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(previewPng);
+
+    const restricted = await file('Restricted ZIP preview');
+    const restrictedArchive = new AdmZip();
+    restrictedArchive.addFile('restricted.png', previewPng);
+    await Bun.write(path.join(LIBRARY_FILES_DIR, restricted.storedFilename), restrictedArchive.toBuffer());
+    db.update(libraryFiles).set({ notForDistribution: true }).where(eq(libraryFiles.id, restricted.id)).run();
+    const hiddenResponse = await fetch(`${origin}/api/v1/library-files/${restricted.id}/icon`);
+    expect(hiddenResponse.status).toBe(404);
+    const adminResponse = await fetch(`${origin}/api/v1/library-files/${restricted.id}/icon`, { headers: admin });
+    expect(adminResponse.status).toBe(200);
+    expect(Buffer.from(await adminResponse.arrayBuffer())).toEqual(previewPng);
   });
 
   it('returns safe resources with public download URLs and deterministic name/id ordering', async () => {

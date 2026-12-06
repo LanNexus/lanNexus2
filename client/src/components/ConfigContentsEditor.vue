@@ -5,7 +5,8 @@ import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
-import { configEditorLanguageExtension, detectConfigEditorLanguage, shouldUsePlainText } from '../utils/config-contents-editor';
+import { autocompletion } from '@codemirror/autocomplete';
+import { configEditorLanguageExtension, configPlaceholderCompletion, detectConfigEditorLanguage, shouldUsePlainText } from '../utils/config-contents-editor';
 
 const props = withDefaults(defineProps<{
   modelValue: string;
@@ -14,7 +15,8 @@ const props = withDefaults(defineProps<{
   id: string;
   label: string;
   error?: string;
-}>(), { disabled: false, error: '' });
+  placeholderKeys?: string[];
+}>(), { disabled: false, error: '', placeholderKeys: () => [] });
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 const host = ref<HTMLDivElement | null>(null);
 const fallback = ref(shouldUsePlainText(props.modelValue));
@@ -23,6 +25,7 @@ const errorId = computed(() => `${props.id}-error`);
 const syntax = new Compartment();
 const editing = new Compartment();
 const accessibility = new Compartment();
+const completion = new Compartment();
 let view: EditorView | undefined;
 let currentValue = props.modelValue;
 
@@ -36,6 +39,9 @@ const theme = EditorView.theme({
   '.cm-gutters': { backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc) / 0.7)', borderRight: '1px solid oklch(var(--b3))' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'oklch(var(--p) / 0.22)' },
   '.cm-cursor': { borderLeftColor: 'oklch(var(--bc))' },
+  '.cm-tooltip.cm-tooltip-autocomplete': { backgroundColor: 'oklch(var(--b2))', color: 'oklch(var(--bc))', border: '1px solid oklch(var(--bc) / 0.35)' },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'oklch(var(--p))', color: 'oklch(var(--pc))' },
+  '.cm-completionDetail': { opacity: '1', fontStyle: 'normal', marginLeft: '0.75em' },
 });
 const highlighting = HighlightStyle.define([
   { tag: [tags.string, tags.special(tags.string)], color: 'oklch(var(--bc))' },
@@ -73,6 +79,7 @@ function createState(value: string) {
       lineNumbers(), history(), keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
       theme, syntaxHighlighting(highlighting),
       syntax.of(languageExtension(plain)), editing.of(editingExtension()), accessibility.of(accessibilityExtension()),
+      completion.of(autocompletion({ override: [configPlaceholderCompletion(props.placeholderKeys)] })),
       // Reconfigure syntax in the same transaction; retain selection and undo across safety transitions.
       EditorState.transactionExtender.of(transaction => {
         if (!transaction.docChanged) return null;
@@ -101,6 +108,7 @@ watch(() => props.filename, () => {
   if (view) view.dispatch({ effects: syntax.reconfigure(languageExtension(shouldUsePlainText(view.state.doc))) });
 });
 watch(() => props.disabled, () => view?.dispatch({ effects: editing.reconfigure(editingExtension()) }));
+watch(() => props.placeholderKeys, keys => view?.dispatch({ effects: completion.reconfigure(autocompletion({ override: [configPlaceholderCompletion(keys)] })) }), { deep: true });
 watch(() => [props.id, props.error, props.disabled], () => view?.dispatch({ effects: accessibility.reconfigure(accessibilityExtension()) }));
 onBeforeUnmount(() => { view?.destroy(); view = undefined; });
 </script>

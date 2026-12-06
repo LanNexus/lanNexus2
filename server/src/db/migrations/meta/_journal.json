@@ -253,6 +253,13 @@
       "when": 1796387841097,
       "tag": "0034_round_havok",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1796511150547,
+      "tag": "0035_known_cassandra_nova",
+      "breakpoints": true
     }
   ]
 }

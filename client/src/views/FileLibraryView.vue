@@ -2,13 +2,13 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import axios from 'axios';
-import { Download, Eye, FileArchive, Folder, FolderOpen, FolderPlus, Layers, Link, Pencil, Trash2, Upload } from 'lucide-vue-next';
+import { ChevronRight, Download, Eye, FileArchive, Folder, FolderOpen, FolderPlus, Gamepad2, Layers, Link, Pencil, Server as ServerIcon, Trash2, Upload } from 'lucide-vue-next';
 import CopyDownloadLink from '../components/CopyDownloadLink.vue';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import Pagination from '../components/Pagination.vue';
 import {
-  libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions, listLibraryFiles,
+  libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions, listLibraryFiles,
   type LibraryFileListItem, type LibraryFileOS,
 } from '../api/library-files';
 import { useAuthStore } from '../stores/auth';
@@ -60,6 +60,34 @@ let listController: AbortController | undefined;
 let requestId = 0;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
+const expandedUsage = ref<Record<number, boolean>>({});
+const failedLibraryIcons = ref<Record<number, boolean>>({});
+
+function usageTargets(entry: LibraryFileListItem) {
+  return [
+    ...entry.usage.games.map(game => ({ kind: 'game' as const, id: game.id, name: game.name, icon: game.icon })),
+    ...entry.usage.servers.map(server => ({ kind: 'server' as const, id: server.id, name: server.name, icon: server.icon })),
+  ];
+}
+
+function visibleUsageTargets(entry: LibraryFileListItem) {
+  const targets = usageTargets(entry);
+  return expandedUsage.value[entry.id] ? targets : targets.slice(0, 5);
+}
+
+function toggleUsage(entryId: number) {
+  expandedUsage.value = { ...expandedUsage.value, [entryId]: !expandedUsage.value[entryId] };
+}
+
+function libraryPreviewUrl(entryId: number) {
+  return failedLibraryIcons.value[entryId] ? null : libraryFileIconUrl(entryId);
+}
+
+function markLibraryIconFailed(entryId: number) {
+  if (!failedLibraryIcons.value[entryId]) {
+    failedLibraryIcons.value = { ...failedLibraryIcons.value, [entryId]: true };
+  }
+}
 
 function browseFolder(value?: number | null) {
   return router.push({ name: 'file-library', query: value ? { folder: String(value) } : {} });
@@ -320,41 +348,52 @@ onUnmounted(() => {
           </div>
           <template v-else>
             <ul class="divide-y divide-base-300">
-              <li v-for="entry in files" :key="entry.id" class="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 sm:px-5 xl:flex-nowrap">
-                <span class="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg bg-base-200 text-base-content/60" aria-hidden="true">
-                  <FileArchive class="size-4" />
-                </span>
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <h3 class="min-w-0 break-words font-semibold">{{ entry.name }}</h3>
-                    <span v-if="entry.notForDistribution" class="badge badge-warning badge-outline badge-sm">Not for distribution</span>
-                  </div>
-                  <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-70">
-                    <span>{{ libraryFileOSLabels[entry.os] }}</span>
-                    <span>{{ formatBytes(entry.size) }} · ZIP</span>
-                    <time :datetime="entry.createdAt">{{ formatDate(entry.createdAt) }}</time>
-                    <span v-if="!selectedFolderId && entry.folderId && foldersById.has(entry.folderId)" class="inline-flex min-w-0 items-center gap-1">
-                      <Folder class="size-3 shrink-0" aria-hidden="true" /> <span class="break-all">{{ foldersById.get(entry.folderId)?.path }}</span>
-                    </span>
-                  </div>
-                  <p class="mt-2 whitespace-pre-wrap break-words text-sm">{{ entry.description }}</p>
-                  <div v-if="entry.usage?.games.length || entry.usage?.servers.length" class="mt-2 flex flex-wrap items-center gap-2">
-                    <span class="text-xs opacity-60">Used by</span>
-                    <RouterLink
-                      v-for="game in entry.usage.games"
-                      :key="game.id"
-                      :to="{ name: 'game-detail', params: { id: game.id } }"
-                      class="badge badge-outline badge-primary h-auto max-w-full whitespace-normal break-all py-0.5 hover:underline"
-                    >Game: {{ game.name }}</RouterLink>
-                    <RouterLink
-                      v-for="server in entry.usage.servers"
-                      :key="server.id"
-                      :to="{ name: 'server-detail', params: { id: server.id } }"
-                      class="badge badge-outline badge-secondary h-auto max-w-full whitespace-normal break-all py-0.5 hover:underline"
-                    >Server: {{ server.name }}</RouterLink>
+              <li v-for="entry in files" :key="entry.id" class="grid grid-cols-1 items-start gap-x-4 gap-y-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_18rem] sm:px-5">
+                <div class="flex min-w-0 items-start gap-3">
+                  <span class="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg bg-base-200 text-base-content/60" aria-hidden="true">
+                    <img v-if="libraryPreviewUrl(entry.id)" :src="libraryPreviewUrl(entry.id) ?? undefined" alt="" class="size-9 rounded-lg object-cover" @error="markLibraryIconFailed(entry.id)" />
+                    <FileArchive v-else class="size-4" />
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                      <h3 class="min-w-0 break-words font-semibold">{{ entry.name }}</h3>
+                      <span v-if="entry.notForDistribution" class="badge badge-warning badge-outline badge-sm">Not for distribution</span>
+                    </div>
+                    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-70">
+                      <span>{{ libraryFileOSLabels[entry.os] }}</span>
+                      <span>{{ formatBytes(entry.size) }} · ZIP</span>
+                      <time :datetime="entry.createdAt">{{ formatDate(entry.createdAt) }}</time>
+                      <span v-if="!selectedFolderId && entry.folderId && foldersById.has(entry.folderId)" class="inline-flex min-w-0 items-center gap-1">
+                        <Folder class="size-3 shrink-0" aria-hidden="true" /> <span class="break-all">{{ foldersById.get(entry.folderId)?.path }}</span>
+                      </span>
+                    </div>
+                    <p class="mt-2 whitespace-pre-wrap break-words text-sm">{{ entry.description }}</p>
                   </div>
                 </div>
-                <div class="flex flex-wrap basis-full justify-end gap-1 xl:shrink-0 xl:basis-auto">
+                <div v-if="entry.usage?.games.length || entry.usage?.servers.length" class="w-full min-w-0 max-w-72 rounded-lg border border-base-300 bg-base-200 p-3">
+                  <span class="mb-2 block text-xs font-medium opacity-70">Used by</span>
+                  <div class="grid gap-1">
+                    <RouterLink
+                      v-for="target in visibleUsageTargets(entry)"
+                      :key="`${target.kind}-${target.id}`"
+                      :to="{ name: target.kind === 'game' ? 'game-detail' : 'server-detail', params: { id: target.id } }"
+                      :aria-label="`${target.kind === 'game' ? 'Game' : 'Server'}: ${target.name}`"
+                      class="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 text-sm hover:bg-base-300"
+                    >
+                      <span class="grid size-7 shrink-0 place-items-center rounded-md bg-base-100" aria-hidden="true">
+                        <img v-if="target.icon" :src="target.icon" alt="" class="size-7 rounded-md object-cover" />
+                        <Gamepad2 v-else-if="target.kind === 'game'" class="size-4 text-primary" />
+                        <ServerIcon v-else class="size-4 text-secondary" />
+                      </span>
+                      <span class="min-w-0 flex-1 truncate">{{ target.name }}</span>
+                      <ChevronRight class="size-4 shrink-0 opacity-60" aria-hidden="true" />
+                    </RouterLink>
+                  </div>
+                  <button v-if="usageTargets(entry).length > 5" type="button" class="mt-2 text-xs underline underline-offset-2" :aria-expanded="!!expandedUsage[entry.id]" @click="toggleUsage(entry.id)">
+                    {{ expandedUsage[entry.id] ? 'Show less' : 'Show more' }}
+                  </button>
+                </div>
+                <div class="col-span-full flex flex-wrap justify-end gap-1">
                   <RouterLink :to="{ ...createLocation, name: 'file-view', params: { id: entry.id } }" class="btn btn-ghost btn-sm" :aria-label="`View ${entry.name}`">
                     <Eye class="size-4" aria-hidden="true" /> View
                   </RouterLink>

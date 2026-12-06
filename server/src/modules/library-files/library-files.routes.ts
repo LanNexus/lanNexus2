@@ -5,7 +5,7 @@ import { authorize } from '@/shared/permissions/authorize';
 import { role, ROLES } from '@/shared/permissions';
 import { createAsyncRouter } from '@/shared/utils/async-handler';
 import { optionalLibraryViewer } from '@/modules/library-files/library-files.access';
-import { createLibraryFile, deleteLibraryFile, downloadLibraryFile, getLibraryFile, getLibraryFileContents, importLibraryFile, listLibraryFileFilterOptions, listLibraryFiles, updateLibraryFile } from '@/modules/library-files/library-files.controller';
+import { createLibraryFile, deleteLibraryFile, downloadLibraryFile, getLibraryFile, getLibraryFileContents, getLibraryFileIcon, importLibraryFile, listLibraryFileFilterOptions, listLibraryFiles, updateLibraryFile } from '@/modules/library-files/library-files.controller';
 import { createLibraryFolder, deleteLibraryFolder, importLibraryFolders, listLibraryFolders, renameLibraryFolder } from '@/modules/library-files/library-folders.controller';
 import { LIBRARY_FILES_DIR, parseLibraryFileUpload } from '@/modules/library-files/library-files.upload';
 import {
@@ -17,6 +17,7 @@ const adminOnly = authorize(role(ROLES.ADMIN));
 libraryFilesRouter.get('/', optionalLibraryViewer, validate(listLibraryFilesSchema, 'query'), listLibraryFiles);
 libraryFilesRouter.get('/filter-options', optionalLibraryViewer, listLibraryFileFilterOptions);
 libraryFilesRouter.get('/folders', listLibraryFolders);
+libraryFilesRouter.get('/:id/icon', optionalLibraryViewer, validate(libraryFileIdSchema, 'params'), getLibraryFileIcon);
 libraryFilesRouter.post('/folders', authenticate, adminOnly, validate(createLibraryFolderSchema), createLibraryFolder);
 libraryFilesRouter.post('/folders/import', authenticate, adminOnly, validate(importLibraryFoldersSchema), importLibraryFolders);
 libraryFilesRouter.patch('/folders/:id', authenticate, adminOnly, validate(libraryFileIdSchema, 'params'), validate(renameLibraryFolderSchema), renameLibraryFolder);

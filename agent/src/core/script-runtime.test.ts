@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createConfigValueGetter } from './script-config';
 import { createFileRuntime, resolveScriptPath } from './script-runtime';
 
 let temporaryDirectory: string | undefined;
@@ -58,6 +59,54 @@ describe('server config destination', () => {
       await downloadConfig(runtime, controller, 'ServerConfigs');
 
       expect(await Bun.file(join(installRoot, 'ServerConfigs', 'server.cfg')).text()).toBe('server config');
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('interpolates reserved runtime values only, across streamed chunks', async () => {
+    temporaryDirectory = await mkdtemp(join(tmpdir(), 'lannexus-config-'));
+    const installRoot = join(temporaryDirectory, 'install');
+    await mkdir(installRoot);
+    const source = 'port={{port}} query={{queryPort}} ip={{ipAddress}} max={{maxPlayers}} repeat={{port}} unknown={{custom}} unset={{queryPortMissing}}';
+    const split = source.indexOf('{{queryPort}}') + 6;
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(source.slice(0, split)));
+          controller.enqueue(new TextEncoder().encode(source.slice(split)));
+          controller.close();
+        },
+      })),
+    });
+    try {
+      const controller = server.url.origin;
+      const runtime = createFileRuntime(installRoot, controller, undefined, {
+        port: '27015', queryPort: '27016', ipAddress: '$&192.0.2.10', maxPlayers: '16',
+      });
+      await runtime.downloadServerConfig('server.cfg', '', 'server.cfg', `${controller}/uploads/servers/config.cfg`);
+
+      expect(await Bun.file(join(installRoot, 'server.cfg')).text()).toBe(
+        'port=27015 query=27016 ip=$&192.0.2.10 max=16 repeat=27015 unknown={{custom}} unset={{queryPortMissing}}',
+      );
+      expect(createConfigValueGetter({ port: 'config-value', ipAddress: 'config-ip' })('port')).toBe('config-value');
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('leaves built-in placeholders unchanged when their runtime values are unset', async () => {
+    temporaryDirectory = await mkdtemp(join(tmpdir(), 'lannexus-config-'));
+    const installRoot = join(temporaryDirectory, 'install');
+    await mkdir(installRoot);
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('{{port}} {{queryPort}}') });
+    try {
+      const controller = server.url.origin;
+      const runtime = createFileRuntime(installRoot, controller, undefined, { port: '', queryPort: undefined });
+      await runtime.downloadServerConfig('server.cfg', '', 'server.cfg', `${controller}/uploads/servers/config.cfg`);
+      expect(await Bun.file(join(installRoot, 'server.cfg')).text()).toBe('{{port}} {{queryPort}}');
     } finally {
       server.stop(true);
     }

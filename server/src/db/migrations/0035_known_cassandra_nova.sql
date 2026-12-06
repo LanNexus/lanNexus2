@@ -1,0 +1,1 @@
+DROP INDEX `servers_game_agent_unique`;

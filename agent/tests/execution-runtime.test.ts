@@ -341,7 +341,10 @@ test('Steam install without configured executable fails before the saved script'
 
 test('saved install script reads each command configuration snapshot in a credential-free worker', async () => {
   const root = await temporary(), zip = storedZip('server.txt', 'installed');
-  const controller = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(zip) });
+  const controller = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: request =>
+    new URL(request.url).pathname.endsWith('/config.cfg')
+      ? new Response('port={{port}} query={{queryPort}} ip={{ipAddress}} max={{maxPlayers}} recon={{reconPort}} pass={{reconPassword}} enabled={{enabled}} nested={{nested}} pack={{REQUIRE-RESOURCE-PACK}} message={{SERVER-LIST-MESSAGE}} collision={{FOO-BAR}} exact={{Foo Bar}} missing={{missing}}')
+      : new Response(zip) });
   const server = `http://127.0.0.1:${controller.port}`;
   const reports: Array<Record<string, unknown>> = [];
   const token = 'controller-credential-not-for-script';
@@ -349,9 +352,14 @@ test('saved install script reads each command configuration snapshot in a creden
   const runner = new JobRunner({ dataDir: root, server, ip: '127.0.0.1', allowInsecureExecution: true } as AgentConfig, logger, client);
   const script = `
     if (process.env.AGENT_TOKEN || Object.values(process.env).includes(${JSON.stringify(token)})) throw new Error('credential leaked');
+    if ([port, queryPort, maxPlayers, reconPort, reconPassword].some(value => typeof value !== 'string')) throw new Error('server variables must be strings');
     await extractArchive(installPath, '.package.zip', installPath);
+    await createFolder(installPath, reconPort);
+    await runCommand('echo config-path > marker.txt', reconPort);
+    await downloadServerConfig('server.cfg', '', 'rendered.cfg', '/uploads/servers/configs/config.cfg');
     await createFile(installPath, 'config.json', [JSON.stringify({
-      port: getConfigValue('port'), enabled: getConfigValue('enabled'), nested: getConfigValue('nested')
+      port: getConfigValue('port'), enabled: getConfigValue('enabled'), nested: getConfigValue('nested'),
+      reconPort, reconPassword,
     })]);
     let data = hexToBytes('4869205468657265');
     let signature = await signBytes(data, { algorithm: 'HMAC-SHA1', keyHex: '${'0b'.repeat(20)}' });
@@ -360,15 +368,24 @@ test('saved install script reads each command configuration snapshot in a creden
   const namespace = new Bun.CryptoHasher('sha256').update(server).digest('hex');
   const instance = join(root, 'instances', namespace, '7', '1');
   try {
-    const snapshots = [{ port: 0, enabled: false, nested: { label: 'first' } }, { port: 27015, enabled: true, nested: { label: 'second' } }];
+    const snapshots = [
+      { port: 'config-port-one', queryPort: 'config-query-one', ipAddress: 'config-ip-one', maxPlayers: 'config-max-one', reconPort: -1, reconPassword: 'wrong-config-password', enabled: false, nested: { label: 'first' }, 'Require Resource Pack': false, 'Server List Message': 'First server', 'Foo Bar': 'one', 'foo-bar': 'two' },
+      { port: 'config-port-two', queryPort: 'config-query-two', ipAddress: 'config-ip-two', maxPlayers: 'config-max-two', reconPort: -2, reconPassword: 'wrong-config-password', enabled: true, nested: { label: 'second' }, 'Require Resource Pack': true, 'Server List Message': 'Second server', 'Foo Bar': 'one', 'foo-bar': 'two' },
+    ];
     for (const [index, snapshot] of snapshots.entries()) {
       const now = Date.now();
       expect((await runner.accept({ version: 1, commandId: crypto.randomUUID(), agentId: 7, serverId: 1, operation: 'install', issuedAt: now, expiresAt: now + 60_000,
-        input: { game_server_id: 1, archive: `${server}/uploads/servers/archives/server.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex'), install_script: script, server_config: snapshot } })).accepted).toBe(true);
+        input: { game_server_id: 1, archive: `${server}/uploads/servers/archives/server.zip`, archive_checksum: new Bun.CryptoHasher('sha256').update(zip).digest('hex'), install_script: script, server_config: snapshot, server_port: 27015, query_port: 27016, max_players: 16, recon_port: index === 0 ? 27018 : 28018, recon_password: `recon-password-${index + 1}` } })).accepted).toBe(true);
       for (let i = 0; reports.length <= index && i < 100; i++) await Bun.sleep(25);
       expect(reports[index]).toMatchObject({ isInstalled: true, installStatus: 'idle' });
       expect(await Bun.file(join(instance, 'server.txt')).text()).toBe('installed');
-      expect(await Bun.file(join(instance, 'config.json')).json()).toEqual(snapshot);
+      expect((await Bun.file(join(instance, String(index === 0 ? 27018 : 28018), 'marker.txt')).text()).trim()).toBe('config-path');
+      expect(await Bun.file(join(instance, 'rendered.cfg')).text())
+        .toBe(`port=27015 query=27016 ip=127.0.0.1 max=16 recon=${index === 0 ? 27018 : 28018} pass=recon-password-${index + 1} enabled=${snapshot.enabled} nested=${JSON.stringify(snapshot.nested)} pack=${snapshot['Require Resource Pack']} message=${snapshot['Server List Message']} collision={{FOO-BAR}} exact=one missing={{missing}}`);
+      expect(await Bun.file(join(instance, 'config.json')).json()).toMatchObject({
+        port: snapshot.port, enabled: snapshot.enabled, nested: snapshot.nested,
+        reconPort: String(index === 0 ? 27018 : 28018), reconPassword: `recon-password-${index + 1}`,
+      });
       expect(await Bun.file(join(instance, 'signature.txt')).text()).toBe('b617318655057264e28bc0b6fb378c8ef146be00');
     }
   } finally { await runner.close(); controller.stop(true); }

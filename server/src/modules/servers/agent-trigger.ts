@@ -14,6 +14,10 @@ const REJECTION_CODES = new Set([
   'ALREADY_INSTALLED', 'NOT_INSTALLED',
 ]);
 
+export function safeLifecycleRejectionCode(code: string | undefined): string {
+  return code !== undefined && REJECTION_CODES.has(code) ? code : 'UNKNOWN_REJECTION';
+}
+
 interface TriggerOptions {
   completionCommandId?: string;
   /** A readiness timeout is already stopping; late failures must not rewrite it. */
@@ -107,7 +111,7 @@ export async function triggerAgentAction(
     if (result.status === 'rejected') {
       logger.warn('Lifecycle command rejected', {
         ...diagnostic,
-        code: result.code !== undefined && REJECTION_CODES.has(result.code) ? result.code : 'UNKNOWN_REJECTION',
+        code: safeLifecycleRejectionCode(result.code),
       });
       if (result.code === 'ALREADY_INSTALLED' && operation === 'install') {
         if (options.serverId) {
@@ -129,7 +133,9 @@ export async function triggerAgentAction(
     if (result.status === 'rejected' || result.status === 'unavailable') {
       await resetServerOnFailure(options, result.status === 'rejected' ? result.code : undefined);
     }
-    return result;
+    return result.status === 'rejected'
+      ? { ...result, code: safeLifecycleRejectionCode(result.code) }
+      : result;
   } catch {
     logger.warn('Lifecycle command delivery threw', diagnostic);
     await resetServerOnFailure(options);

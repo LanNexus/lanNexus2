@@ -259,6 +259,8 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
             { kind: "block", type: "installpath_variable" },
             { kind: "block", type: "gametype_variable" },
             { kind: "block", type: "queryport_variable" },
+            { kind: "block", type: "reconport_variable" },
+            { kind: "block", type: "reconpass_variable" },
         ]
         : [
             { kind: "block", type: "gameexe_variable" },

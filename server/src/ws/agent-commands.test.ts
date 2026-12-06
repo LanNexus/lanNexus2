@@ -23,7 +23,7 @@ if (process.env.AGENT_COMMAND_TEST_CHILD !== '1') {
   test('uses newest capable current-token socket and binds acknowledgment to that socket', async () => {
     const [agent] = await db.insert(agents).values({ name: 'command-test', os: 'linux', ip: '127.0.0.1', token: 'hash' }).returning();
     if (!agent) throw new Error('Missing agent');
-    type Wire = { payload: { commandId: string; agentId: number } };
+    type Wire = { payload: { commandId: string; agentId: number; input: Record<string, unknown> } };
     function socketFixture() {
       const sent: Wire[] = [];
       const socket = {
@@ -38,12 +38,13 @@ if (process.env.AGENT_COMMAND_TEST_CHILD !== '1') {
     const incapable = socketFixture();
     setCommandCapabilities(older.socket, { capabilities: ['lifecycle:v1'] });
     setCommandCapabilities(newer.socket, { capabilities: ['lifecycle:v1'] });
-    const input = { game_server_id: 42, play_script: 'example' };
+    const input = { game_server_id: 42, play_script: 'example', recon_port: 27015, recon_password: 'test-rcon-password' };
     const delivery = deliverAgentCommand(agent.id, 42, 'start', input);
     for (let i = 0; i < 100 && newer.sent.length === 0; i++) await Bun.sleep(1);
     expect(older.sent).toHaveLength(0);
     expect(newer.sent).toHaveLength(1);
     expect(incapable.sent).toHaveLength(0);
+    expect(newer.sent[0]?.payload.input).toMatchObject({ recon_port: 27015, recon_password: 'test-rcon-password' });
     const validAck = { version: 1, commandId: newer.sent[0]!.payload.commandId, agentId: agent.id, accepted: true };
     let settled = false;
     void delivery.then(() => { settled = true; });

@@ -103,6 +103,36 @@ async function startFixture(beforeStart?: (dataDir: string) => void) {
 }
 
 describe('agent lifecycle integration', () => {
+  it('runs two server instances independently on the same agent', async () => {
+    const fixture = await startFixture();
+    const launch = process.platform === 'win32' ? 'ping -n 60 127.0.0.1 >nul' : 'exec sleep 60';
+    const send = (serverId: number, operation: 'install' | 'start' | 'stop') => {
+      const commandId = crypto.randomUUID();
+      const input: Record<string, unknown> = { game_server_id: serverId };
+      if (operation === 'install') input.install_script = `await createFile(installPath, 'instance.txt', ['${serverId}']);`;
+      if (operation === 'start') input.play_script = `await runCommand(${JSON.stringify(launch)}, installPath, { detached: true });`;
+      fixture.send('agent:command', { version: 1, commandId, agentId: 7, serverId, operation,
+        issuedAt: Date.now(), expiresAt: Date.now() + 60_000, input });
+      return commandId;
+    };
+    for (const serverId of [42, 43]) send(serverId, 'install');
+    await eventually(() => [42, 43].every(serverId => fixture.reports.some(report =>
+      report.path === `/api/v1/servers/${serverId}/install-status` && report.body.isInstalled === true)), 'both installs');
+    for (const serverId of [42, 43]) send(serverId, 'start');
+    await eventually(() => [42, 43].every(serverId => fixture.reports.some(report =>
+      report.path === `/api/v1/servers/${serverId}/run-status` && report.body.status === 'running')), 'both running processes');
+    const running = fixture.reports.filter(report => report.body.status === 'running');
+    expect(running[0]?.body.pid).not.toBe(running[1]?.body.pid);
+    send(42, 'stop');
+    await eventually(() => fixture.reports.some(report => report.path === '/api/v1/servers/42/run-status' &&
+      report.body.status === 'stopped'), 'first instance stopped');
+    expect(fixture.reports.some(report => report.path === '/api/v1/servers/43/run-status' &&
+      report.body.status === 'stopped')).toBe(false);
+    send(43, 'stop');
+    await eventually(() => fixture.reports.some(report => report.path === '/api/v1/servers/43/run-status' &&
+      report.body.status === 'stopped'), 'second instance stopped');
+  }, 20_000);
+
   it('executes a WebSocket lifecycle command and reports its result with agent authentication', async () => {
     const fixture = await startFixture();
     const send = (operation: string, input: Record<string, unknown> = {}) => {

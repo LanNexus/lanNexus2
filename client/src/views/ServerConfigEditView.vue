@@ -13,6 +13,7 @@ const store = useServersStore();
 const auth = useAuthStore();
 const loading = ref(false);
 const serverName = ref('');
+const placeholderKeys = ref<string[]>([]);
 const editingFile = ref<ServerConfig | null>(null);
 const fileDraft = ref('');
 const fileBaseline = ref('');
@@ -157,6 +158,7 @@ watch([() => route.params.id, () => route.params.configId, canEditConfig], async
   resetFileEditor();
   editingFile.value = null;
   serverName.value = '';
+  placeholderKeys.value = [];
   loading.value = false;
   if (!canEditConfig.value) {
     void router.replace(auth.user ? '/' : '/login');
@@ -180,6 +182,7 @@ watch([() => route.params.id, () => route.params.configId, canEditConfig], async
       return;
     }
     serverName.value = server!.name;
+    placeholderKeys.value = [...(server!.serverConfigFields ?? []).map(field => field.key), ...Object.keys(server!.serverConfig ?? {})];
     editingFile.value = file;
     await loadFileContents(generation);
   } catch (error: unknown) {
@@ -262,6 +265,7 @@ onUnmounted(() => {
             id="config-file-contents"
             label="File contents"
             :filename="editingFile?.filename ?? ''"
+            :placeholder-keys="placeholderKeys"
             :disabled="fileSaving"
             :error="fileLimitError"
           />
