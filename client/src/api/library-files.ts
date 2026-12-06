@@ -155,6 +155,16 @@ export async function deleteLibraryFile(id: number, signal?: AbortSignal) {
   await api.delete(`/library-files/${id}`, { signal });
 }
 
+export async function deleteUnlinkedLibraryFiles() {
+  const { data } = await api.delete<{ deleted: number }>('/library-files/unlinked');
+  return data;
+}
+
+export async function getUnlinkedLibraryFileCount() {
+  const { data } = await api.get<{ count: number }>('/library-files/unlinked/count');
+  return data;
+}
+
 export async function importLibraryFile(input: Partial<LibraryFileDetails> & { sourceUrl: string }, signal?: AbortSignal) {
   const { data } = await api.post<ManagedLibraryFile>('/library-files/import', input, { signal, timeout: 0 });
   return data;

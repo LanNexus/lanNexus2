@@ -6,7 +6,7 @@ import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { createPinia, setActivePinia } from 'pinia';
 import { api } from '../src/api/axios';
 import {
-  browseLibraryFile, deleteLibraryFile, getLibraryFile, importLibraryFile, libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions,
+  browseLibraryFile, deleteLibraryFile, deleteUnlinkedLibraryFiles, getLibraryFile, getUnlinkedLibraryFileCount, importLibraryFile, libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions,
   listLibraryFiles, updateLibraryFile, uploadLibraryFile,
 } from '../src/api/library-files';
 import { useAuthStore } from '../src/stores/auth';
@@ -53,6 +53,7 @@ function page(role: string | null = 'admin', name = 'file-library') {
   const requests: InternalAxiosRequestConfig[] = [];
   const controls = { respond: async (config: InternalAxiosRequestConfig): Promise<unknown> => {
     if (config.url === '/library-files/filter-options') return filterOptions;
+    if (config.url === '/library-files/unlinked/count') return { count: 2 };
     if (config.url === '/library-files/folders') return { items: folderItems };
     if (config.url === '/library-files/1') return entry;
     if (config.url === '/library-files/1/contents') return {
@@ -81,7 +82,7 @@ function page(role: string | null = 'admin', name = 'file-library') {
     setTimeout: (fn: () => void) => { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout: (id: number) => timers.delete(id),
     axios, useAuthStore, useLibraryFoldersStore, parseLibraryFolderId, listLibraryFiles, getLibraryFile, browseLibraryFile, listLibraryFileFilterOptions,
-    libraryFileIconUrl, libraryFileOSOptions, libraryFileOSLabels, updateLibraryFile, uploadLibraryFile, importLibraryFile, deleteLibraryFile, formatBytes, formatDate,
+    deleteUnlinkedLibraryFiles, getUnlinkedLibraryFileCount, libraryFileIconUrl, libraryFileOSOptions, libraryFileOSLabels, updateLibraryFile, uploadLibraryFile, importLibraryFile, deleteLibraryFile, formatBytes, formatDate,
     useRoute: () => route, useRouter: () => ({ push: async (to: unknown) => { navigations.push(to); } }),
     CopyDownloadLink, PageLayout: {}, FormField: {}, Pagination: {}, RouterLink,
     Download: {}, Eye: {}, FileArchive: {}, Folder: {}, FolderOpen: {}, FolderPlus: {}, Gamepad2: {}, Layers: {}, Link: {}, Pencil: {}, Server: {}, Trash2: {}, Upload: {},
@@ -131,6 +132,7 @@ test.each([null, 'user', 'moderator'])('public %s reader gets direct download li
   expect(tree.find(node => node.props?.to?.name === 'file-view')?.props.to.params.id).toBe(entry.id);
   expect(tree.find(node => node.props?.to?.name === 'file-create')).toBeUndefined();
   expect(tree.find(node => node.props?.to?.name === 'file-import')).toBeUndefined();
+  expect(tree.find(node => node.props?.['aria-label'] === 'Remove unused files')).toBeUndefined();
   expect(tree.find(node => node.props?.['aria-label'] === `Edit ${entry.name}`)).toBeUndefined();
 });
 
@@ -171,6 +173,32 @@ test('ZIP preview is the file icon while Used by rows retain game artwork', asyn
   expect(nodes(view.tree()).filter(node => node.type === 'img').map(image => image.props.src)).toEqual([
     '/uploads/openttd.png', '/uploads/openttd.png',
   ]);
+});
+
+test('admins can remove unused files after confirmation and refresh the library', async () => {
+  const view = page('admin'); await settle();
+  const button = nodes(view.tree()).find(node => node.props?.['aria-label'] === 'Remove unused files');
+  expect(button).toBeDefined();
+  expect(view.state.unlinkedCount.value).toBe(2);
+  const modal = { opened: false, closed: false, showModal() { this.opened = true; }, close() { this.closed = true; } };
+  view.state.unlinkedDeleteDialog.value = modal as unknown as HTMLDialogElement;
+  view.controls.respond = async config => config.url === '/library-files/unlinked'
+    ? { deleted: 2 }
+    : config.url === '/library-files/unlinked/count' ? { count: 0 } : result;
+
+  await button.props.onClick();
+  expect(modal.opened).toBe(true);
+  expect(nodes(view.tree()).some(node => node.type === 'dialog')).toBe(true);
+  expect(view.requests.some(request => request.url === '/library-files/unlinked')).toBe(false);
+
+  const confirmButton = nodes(view.tree()).find(node => node.props?.['aria-label'] === 'Confirm removal of unused files');
+  expect(confirmButton).toBeDefined();
+  await confirmButton.props.onClick();
+  expect(view.requests.find(request => request.url === '/library-files/unlinked')?.method).toBe('delete');
+  expect(modal.closed).toBe(true);
+  expect(view.state.unlinkedDeleteMessage.value).toBe('Removed 2 unused files.');
+  expect(view.state.unlinkedCount.value).toBe(0);
+  expect(view.requests.filter(request => request.url === '/library-files').length).toBe(2);
 });
 
 test('an admin can edit details without reuploading, or replace the ZIP without resending unchanged details', async () => {

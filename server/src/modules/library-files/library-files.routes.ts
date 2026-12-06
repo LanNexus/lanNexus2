@@ -5,7 +5,7 @@ import { authorize } from '@/shared/permissions/authorize';
 import { role, ROLES } from '@/shared/permissions';
 import { createAsyncRouter } from '@/shared/utils/async-handler';
 import { optionalLibraryViewer } from '@/modules/library-files/library-files.access';
-import { createLibraryFile, deleteLibraryFile, downloadLibraryFile, getLibraryFile, getLibraryFileContents, getLibraryFileIcon, importLibraryFile, listLibraryFileFilterOptions, listLibraryFiles, updateLibraryFile } from '@/modules/library-files/library-files.controller';
+import { countUnlinkedLibraryFiles, createLibraryFile, deleteLibraryFile, deleteUnlinkedLibraryFiles, downloadLibraryFile, getLibraryFile, getLibraryFileContents, getLibraryFileIcon, importLibraryFile, listLibraryFileFilterOptions, listLibraryFiles, updateLibraryFile } from '@/modules/library-files/library-files.controller';
 import { createLibraryFolder, deleteLibraryFolder, importLibraryFolders, listLibraryFolders, renameLibraryFolder } from '@/modules/library-files/library-folders.controller';
 import { LIBRARY_FILES_DIR, parseLibraryFileUpload } from '@/modules/library-files/library-files.upload';
 import {
@@ -22,6 +22,8 @@ libraryFilesRouter.post('/folders', authenticate, adminOnly, validate(createLibr
 libraryFilesRouter.post('/folders/import', authenticate, adminOnly, validate(importLibraryFoldersSchema), importLibraryFolders);
 libraryFilesRouter.patch('/folders/:id', authenticate, adminOnly, validate(libraryFileIdSchema, 'params'), validate(renameLibraryFolderSchema), renameLibraryFolder);
 libraryFilesRouter.delete('/folders/:id', authenticate, adminOnly, validate(libraryFileIdSchema, 'params'), deleteLibraryFolder);
+libraryFilesRouter.get('/unlinked/count', authenticate, adminOnly, countUnlinkedLibraryFiles);
+libraryFilesRouter.delete('/unlinked', authenticate, adminOnly, deleteUnlinkedLibraryFiles);
 libraryFilesRouter.post('/import', authenticate, adminOnly, validate(importLibraryFileSchema),
   ingestUpload({ directory: LIBRARY_FILES_DIR, maxBytes: null }, null, importLibraryFile));
 libraryFilesRouter.get('/:id', authenticate, adminOnly, validate(libraryFileIdSchema, 'params'), getLibraryFile);

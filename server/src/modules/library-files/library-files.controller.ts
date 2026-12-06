@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { chmod, link, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import contentDisposition from 'content-disposition';
-import { and, asc, desc, eq, exists, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, inArray, not, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { gameLibraryFiles, games, libraryFiles, serverLibraryFiles, servers, type LibraryFile, type NewLibraryFile } from '@/db/schema';
 import { commitIngestion, getIngestionSignal } from '@/middleware/ingestion';
@@ -268,6 +268,32 @@ export async function deleteLibraryFile(req: Request) {
   // their snapshot until they finish.
   const filePath = item && libraryFilePath(item.storedFilename);
   if (filePath) await retireLibraryFile(filePath);
+}
+
+function unlinkedLibraryFilesCondition() {
+  return and(
+    not(exists(db.select({ id: gameLibraryFiles.libraryFileId }).from(gameLibraryFiles)
+      .where(eq(gameLibraryFiles.libraryFileId, libraryFiles.id)))),
+    not(exists(db.select({ id: serverLibraryFiles.libraryFileId }).from(serverLibraryFiles)
+      .where(eq(serverLibraryFiles.libraryFileId, libraryFiles.id)))),
+  );
+}
+
+export async function countUnlinkedLibraryFiles() {
+  const count = db.select({ count: sql<number>`count(*)` }).from(libraryFiles)
+    .where(unlinkedLibraryFilesCondition()).get()?.count ?? 0;
+  return { count: Number(count) };
+}
+
+export async function deleteUnlinkedLibraryFiles(_req: Request, res: Response) {
+  const removed = db.delete(libraryFiles).where(unlinkedLibraryFilesCondition())
+    .returning({ storedFilename: libraryFiles.storedFilename }).all();
+  await Promise.all(removed.map(({ storedFilename }) => {
+    const filePath = libraryFilePath(storedFilename);
+    return filePath ? retireLibraryFile(filePath) : Promise.resolve();
+  }));
+  res.status(200);
+  return { deleted: removed.length };
 }
 
 export async function downloadLibraryFile(req: Request, res: Response) {

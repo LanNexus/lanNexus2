@@ -8,7 +8,7 @@ import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
 import Pagination from '../components/Pagination.vue';
 import {
-  libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions, listLibraryFiles,
+  deleteUnlinkedLibraryFiles, getUnlinkedLibraryFileCount, libraryFileIconUrl, libraryFileOSLabels, libraryFileOSOptions, listLibraryFileFilterOptions, listLibraryFiles,
   type LibraryFileListItem, type LibraryFileOS,
 } from '../api/library-files';
 import { useAuthStore } from '../stores/auth';
@@ -32,6 +32,12 @@ const folderName = ref('');
 const folderError = ref('');
 const folderActionError = ref('');
 const folderSaving = ref(false);
+const deletingUnlinked = ref(false);
+const unlinkedCount = ref<number | null>(null);
+const unlinkedCountError = ref('');
+const unlinkedDeleteMessage = ref('');
+const unlinkedDeleteError = ref('');
+const unlinkedDeleteDialog = ref<HTMLDialogElement | null>(null);
 const search = ref('');
 const osFilter = ref('');
 const gameFilter = ref('');
@@ -103,6 +109,40 @@ async function openFolderForm(mode: 'create' | 'subfolder' | 'rename') {
 
 function messageFor(error: unknown, fallback: string) {
   return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || fallback : fallback;
+}
+
+async function loadUnlinkedCount() {
+  unlinkedCountError.value = '';
+  try {
+    const result = await getUnlinkedLibraryFileCount();
+    if (!disposed) unlinkedCount.value = result.count;
+  } catch (error) {
+    if (!disposed) unlinkedCountError.value = messageFor(error, 'Could not load unused file count.');
+  }
+}
+
+function openUnlinkedDeleteDialog() {
+  if (!deletingUnlinked.value && unlinkedCount.value !== null && unlinkedCount.value > 0) {
+    unlinkedDeleteDialog.value?.showModal();
+  }
+}
+
+async function removeUnlinkedFiles() {
+  const count = unlinkedCount.value;
+  if (deletingUnlinked.value || count === null || count === 0) return;
+  deletingUnlinked.value = true;
+  unlinkedDeleteMessage.value = '';
+  unlinkedDeleteError.value = '';
+  try {
+    const result = await deleteUnlinkedLibraryFiles();
+    unlinkedDeleteDialog.value?.close();
+    unlinkedDeleteMessage.value = `Removed ${result.deleted} unused ${result.deleted === 1 ? 'file' : 'files'}.`;
+    await Promise.all([loadFiles(), loadUnlinkedCount()]);
+  } catch (error) {
+    unlinkedDeleteError.value = messageFor(error, 'Could not remove unused files.');
+  } finally {
+    deletingUnlinked.value = false;
+  }
 }
 
 async function saveFolder() {
@@ -227,6 +267,7 @@ watch(selectedFolderId, () => {
 onMounted(() => {
   void loadFiles();
   void loadFilterOptions();
+  if (isAdmin.value) void loadUnlinkedCount();
   void folderStore.load();
 });
 onUnmounted(() => {
@@ -241,6 +282,9 @@ onUnmounted(() => {
   <PageLayout title="File Library" subtitle="Shared ZIP downloads for your LAN.">
     <template #actions>
       <div v-if="isAdmin" class="flex flex-wrap gap-2">
+        <button type="button" aria-label="Remove unused files" class="btn btn-outline btn-error btn-sm" :disabled="deletingUnlinked || unlinkedCount === null || unlinkedCount === 0" @click="openUnlinkedDeleteDialog">
+          <Trash2 class="size-4" aria-hidden="true" /> {{ deletingUnlinked ? 'Removing…' : `Remove unused files (${unlinkedCount ?? '…'})` }}
+        </button>
         <RouterLink :to="{ ...createLocation, name: 'file-import' }" class="btn btn-outline btn-sm">
           <Link class="size-4" aria-hidden="true" /> Import from URL
         </RouterLink>
@@ -328,6 +372,12 @@ onUnmounted(() => {
           <span>Could not load game and server filters.</span>
           <button class="btn btn-sm" @click="loadFilterOptions">Try again</button>
         </div>
+        <p v-if="unlinkedDeleteMessage" role="status" class="px-4 py-2 text-sm text-success sm:px-5">{{ unlinkedDeleteMessage }}</p>
+        <p v-if="unlinkedDeleteError" role="alert" class="px-4 py-2 text-sm text-error sm:px-5">{{ unlinkedDeleteError }}</p>
+        <div v-if="unlinkedCountError" role="alert" class="flex items-center gap-2 px-4 py-2 text-sm text-error sm:px-5">
+          <span>{{ unlinkedCountError }}</span>
+          <button type="button" class="btn btn-ghost btn-xs" @click="loadUnlinkedCount">Retry</button>
+        </div>
 
         <div :aria-busy="loading">
           <div v-if="loading" role="status" class="flex items-center justify-center gap-3 py-12">
@@ -414,5 +464,20 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+    <dialog v-if="isAdmin" ref="unlinkedDeleteDialog" class="modal" aria-labelledby="unlinked-delete-title" aria-describedby="unlinked-delete-description" @cancel.prevent="!deletingUnlinked && unlinkedDeleteDialog?.close()">
+      <div class="modal-box max-w-md">
+        <h2 id="unlinked-delete-title" class="text-lg font-semibold">Remove unused files?</h2>
+        <p id="unlinked-delete-description" class="mt-3">
+          This will permanently remove {{ unlinkedCount }} unused {{ unlinkedCount === 1 ? 'file' : 'files' }} with no game or server attachments, including their ZIP data. This cannot be undone.
+        </p>
+        <p v-if="unlinkedDeleteError" role="alert" class="mt-3 text-sm text-error">{{ unlinkedDeleteError }}</p>
+        <div class="modal-action">
+          <button type="button" aria-label="Cancel removal of unused files" class="btn btn-ghost btn-sm" :disabled="deletingUnlinked" @click="unlinkedDeleteDialog?.close()">Cancel</button>
+          <button type="button" aria-label="Confirm removal of unused files" class="btn btn-error btn-sm" :disabled="deletingUnlinked" @click="removeUnlinkedFiles">
+            {{ deletingUnlinked ? 'Removing…' : `Remove ${unlinkedCount} ${unlinkedCount === 1 ? 'file' : 'files'}` }}
+          </button>
+        </div>
+      </div>
+    </dialog>
   </PageLayout>
 </template>

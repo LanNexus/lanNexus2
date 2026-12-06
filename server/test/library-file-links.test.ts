@@ -506,4 +506,33 @@ if (process.env.LIBRARY_LINKS_TEST_CHILD !== '1') {
     expect(await ids(serverUrl(publicServer.id))).toEqual([shared.id]);
     await assertBytesRemain();
   });
+
+  it('bulk-deletes only unlinked library files and requires an admin', async () => {
+    const gameLinked = await file('Game-linked tools');
+    const serverLinked = await file('Server-linked tools');
+    const orphan = await file('Unlinked tools');
+    await attach(gameUrl(published.id), gameLinked.id);
+    await attach(serverUrl(publicServer.id), serverLinked.id);
+
+    const countEndpoint = '/api/v1/library-files/unlinked/count';
+    await request(countEndpoint, 401);
+    await request(countEndpoint, 403, 'GET', user);
+    const count = await request(countEndpoint, 200, 'GET', admin);
+    expect(count.count).toBeGreaterThan(0);
+
+    const endpoint = '/api/v1/library-files/unlinked';
+    await request(endpoint, 401, 'DELETE');
+    await request(endpoint, 403, 'DELETE', user);
+    const result = await request(endpoint, 200, 'DELETE', admin);
+
+    expect(result.deleted).toBe(count.count);
+    expect(db.select().from(libraryFiles).where(eq(libraryFiles.id, orphan.id)).get()).toBeUndefined();
+    expect(db.select().from(libraryFiles).where(eq(libraryFiles.id, gameLinked.id)).get()).toBeDefined();
+    expect(db.select().from(libraryFiles).where(eq(libraryFiles.id, serverLinked.id)).get()).toBeDefined();
+    expect(db.select().from(gameLibraryFiles).where(eq(gameLibraryFiles.libraryFileId, gameLinked.id)).all()).toHaveLength(1);
+    expect(db.select().from(serverLibraryFiles).where(eq(serverLibraryFiles.libraryFileId, serverLinked.id)).all()).toHaveLength(1);
+    expect(await Bun.file(path.join(LIBRARY_FILES_DIR, orphan.storedFilename)).exists()).toBe(false);
+    expect(await Bun.file(path.join(LIBRARY_FILES_DIR, gameLinked.storedFilename)).exists()).toBe(true);
+    expect(await Bun.file(path.join(LIBRARY_FILES_DIR, serverLinked.storedFilename)).exists()).toBe(true);
+  });
 }
