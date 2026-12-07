@@ -34,6 +34,8 @@ const props = defineProps<{
   serverLibraryFiles?: ServerLibraryFile[];
   /** Show the Custom Vars category */
   customVars?: boolean;
+  /** CSS height of the non-fullscreen Blockly workspace. */
+  editorHeight?: string;
 }>();
 
 const emit = defineEmits<{
@@ -248,6 +250,7 @@ defineExpose({ flush: flushActiveTab, replaceOperation });
               :server-library-files="serverLibraryFiles"
               :server-config-fields="serverConfigFields"
               :custom-vars="customVars"
+              :height="editorHeight"
               :fullscreen="isFullscreen"
               @toggle-fullscreen="toggleFullscreen"
               @change="onBlocklyChange"

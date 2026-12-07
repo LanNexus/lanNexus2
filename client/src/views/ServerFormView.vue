@@ -1223,6 +1223,7 @@ onUnmounted(() => {
         :server-config-fields="serverConfigFields"
         :server-library-files="attachedLibraryFiles"
         :custom-vars="true"
+        editor-height="max(320px, min(70vh, 720px))"
         :install="scripts.install"
         :uninstall="scripts.uninstall"
         :play="scripts.play"

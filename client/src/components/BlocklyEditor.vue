@@ -32,6 +32,8 @@ const props = withDefaults(
     serverConfigFields?: { key: string }[];
     serverLibraryFiles?: ServerLibraryFile[];
     customVars?: boolean;
+    /** CSS height of the workspace when not fullscreen. */
+    height?: string;
   }>(),
   {
     code: '',
@@ -41,6 +43,7 @@ const props = withDefaults(
     serverConfigs: () => [],
     serverConfigFields: () => [],
     customVars: true,
+    height: '320px',
   },
 );
 
@@ -230,7 +233,8 @@ defineExpose({ getState, flush });
       <div
         ref="workspaceDiv"
         class="blockly-workspace w-full"
-        :class="[fullscreen ? 'min-h-0 flex-1' : 'h-[320px]', { 'opacity-50 pointer-events-none': disabled }]"
+        :class="[fullscreen ? 'min-h-0 flex-1' : '', { 'opacity-50 pointer-events-none': disabled }]"
+        :style="fullscreen ? undefined : { height }"
       />
     </div>
 </template>
