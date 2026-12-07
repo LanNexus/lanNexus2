@@ -72,7 +72,7 @@ function panel(options: { role?: string | null; editable?: boolean; disabled?: b
     _defineComponent: Vue.defineComponent, computed: Vue.computed, ref: Vue.ref, watch: Vue.watch,
     onUnmounted: (fn: () => void) => unmounted.push(fn),
     useAuthStore, attachLibraryFile, detachLibraryFile, libraryFileIconUrl, listAttachedLibraryFiles, listLibraryFiles, formatBytes,
-    FormField: {}, Pagination: {}, Download: {}, Eye: {}, FileArchive: {},
+    FormField: {}, Pagination: {}, ArrowLeft: {}, ArrowRight: {}, Download: {}, Eye: {}, FileArchive: {}, Search: {},
   };
   const component = new Function(...Object.keys(deps), `${javascript}\nreturn component;`)(...Object.values(deps));
   const scope = Vue.effectScope();
@@ -148,6 +148,91 @@ test('server grid does not expose browse, previews or downloads for metadata-onl
   const tree = nodes(view.tree());
   expect(tree.some(node => node.props?.['aria-label'] === 'Browse LAN tools')).toBe(false);
   expect(tree.some(node => node.type === 'a' || node.type === 'img')).toBe(false);
+});
+
+test('editable server attachments transfer selected files between responsive lists', async () => {
+  const server = panel({ target: { kind: 'server', id: 7 } });
+  await settle();
+  const columns = nodes(server.tree()).find(node => node.type === 'div' && node.props?.class?.includes('lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'));
+  expect(columns).toBeDefined();
+  expect(nodes(columns).some(node => node.type === 'h3' && node.children === 'Attached files')).toBe(true);
+  expect(nodes(columns).some(node => node.type === 'h3' && node.children === 'File library')).toBe(true);
+  expect(nodes(server.tree()).some(node => node.type === 'input' && node.props?.['aria-label'] === 'Search library files')).toBe(true);
+  expect(nodes(server.tree()).some(node => node.type === 'input' && node.props?.['aria-label'] === 'Search attached files')).toBe(true);
+  expect(buttons(server).find(node => node.props?.['aria-label'] === 'Attach selected files (0)')?.props.disabled).toBe(true);
+  server.state.toggleAvailable(other);
+  await buttons(server).find(node => node.props?.['aria-label'] === 'Attach selected files (1)').props.onClick();
+  await settle();
+  expect(server.requests.at(-1)).toMatchObject({ method: 'put', url: '/servers/7/library-files/2' });
+  server.state.toggleAttached(other);
+  await buttons(server).find(node => node.props?.['aria-label'] === 'Detach selected files (1)').props.onClick();
+  await settle();
+  expect(server.requests.at(-1)).toMatchObject({ method: 'delete', url: '/servers/7/library-files/2' });
+
+  const game = panel();
+  const readOnlyServer = panel({ editable: false, target: { kind: 'server', id: 7 } });
+  await settle();
+  expect(nodes(game.tree()).some(node => node.props?.class?.includes('lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'))).toBe(false);
+  expect(nodes(readOnlyServer.tree()).some(node => node.props?.class?.includes('lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'))).toBe(false);
+});
+
+test('server search fields filter independently and preserve selections', async () => {
+  const view = panel({ target: { kind: 'server', id: 7 } });
+  await settle();
+  view.state.toggleAttached(entry);
+  view.state.search.value = ' Other ';
+  await settle();
+  expect(view.state.matchingAttached.value).toEqual([entry]);
+  expect(view.state.selectedAttached.value).toEqual([entry]);
+  expect(view.requests.at(-1)?.params.search).toBe('Other');
+  const requestCount = view.requests.length;
+  view.state.attachedSearch.value = ' Other ';
+  await settle();
+  expect(view.state.matchingAttached.value).toEqual([]);
+  expect(view.requests).toHaveLength(requestCount);
+  expect(view.state.selectedAttached.value).toEqual([entry]);
+  view.state.attachedSearch.value = ' LAN ';
+  await settle();
+  expect(view.state.matchingAttached.value).toEqual([entry]);
+});
+
+test('server transfers multiple selections and retains failures for retry', async () => {
+  const view = panel({ target: { kind: 'server', id: 7 } });
+  await settle();
+  const third = { ...other, id: 3, name: 'Third file' };
+  view.state.catalog.value = [other, third];
+  view.state.toggleAvailable(other);
+  view.state.toggleAvailable(third);
+  view.controls.respond = async config => {
+    if (config.method === 'put' && config.url?.endsWith('/3')) throw failure('Transfer failed');
+    return other;
+  };
+  await view.state.transferSelected('attach');
+  expect(view.requests.filter(request => request.method === 'put').map(request => request.url)).toEqual([
+    '/servers/7/library-files/2', '/servers/7/library-files/3',
+  ]);
+  expect(view.state.selectedAvailable.value).toEqual([third]);
+  expect(view.state.attached.value).toEqual([entry, other]);
+  expect(view.state.mutationError.value).toBe('Transfer failed');
+  expect(view.state.transferring.value).toBe(false);
+});
+
+test('server library hides attached files and restores them after detaching', async () => {
+  const view = panel({ target: { kind: 'server', id: 7 } });
+  await settle();
+  expect(view.state.availableCatalog.value.map((file: { id: number }) => file.id)).toEqual([2]);
+  await view.state.mutate(other, 'attach');
+  await settle();
+  expect(view.state.availableCatalog.value).toEqual([]);
+  expect(nodes(view.tree()).some(node => node.type === 'p' && node.children === 'No unattached files on this page.')).toBe(true);
+  expect(nodes(view.tree()).some(node => node.type === 'fieldset' && node.children)).toBe(true);
+  await view.state.mutate(other, 'detach');
+  await settle();
+  expect(view.state.availableCatalog.value.map((file: { id: number }) => file.id)).toEqual([2]);
+
+  const game = panel();
+  await settle();
+  expect(game.state.availableCatalog.value.map((file: { id: number }) => file.id)).toEqual([1, 2]);
 });
 
 test.each([null, 'user', 'moderator'])('editable flag never grants %s management access', async role => {

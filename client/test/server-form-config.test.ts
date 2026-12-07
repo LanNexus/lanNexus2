@@ -25,6 +25,10 @@ test('dropdown editor renders inside its field row', () => {
   expect(template.code).not.toMatch(/_ctx\.(row|option)\b/);
 });
 
+test('save bar is hidden only on the server edit files tab', () => {
+  expect(descriptor.template!.content).toMatch(/v-if="!isEdit \|\| activeTab !== 'files'" class="sticky bottom-0/);
+});
+
 test('library-file appears as a field type and saves as a simple definition', async () => {
   const form = editor();
   const row = { id: 1, key: 'tools', type: 'text', options: [] as never[] };

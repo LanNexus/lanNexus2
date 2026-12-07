@@ -793,8 +793,6 @@ onUnmounted(() => {
       <!-- Basic Info -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
-          <h2 class="card-title">Basic Info</h2>
-
           <FormField
             v-model="form.name"
             label="Name"
@@ -854,7 +852,6 @@ onUnmounted(() => {
       <!-- Archive -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
-          <h2 class="card-title">Archive</h2>
           <fieldset class="flex flex-wrap gap-4">
             <legend class="label-text mb-2">Install source</legend>
             <label class="flex items-center gap-2">
@@ -949,8 +946,6 @@ onUnmounted(() => {
       <div id="server-edit-panel-connection" role="tabpanel" aria-labelledby="server-edit-tab-connection" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
-          <h2 class="card-title">Connection</h2>
-
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <FormField
               v-model="form.executable"
@@ -1177,6 +1172,7 @@ onUnmounted(() => {
         :key="`files-${routeGeneration}`"
         :target="{ kind: 'server', id: store.current.id }"
         editable
+        :show-downloads="false"
         :disabled="fileActionsBusy || archiveUploading || loading"
         @update:attached="attachedLibraryFiles = $event"
       />
@@ -1197,6 +1193,7 @@ onUnmounted(() => {
       <ServerScriptReview
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
         :key="`script-review-${routeGeneration}`"
+        class="p-6"
         :server-id="store.current.id"
         :disabled="fileActionsBusy || scriptReviewUncertain"
         :before-repair="beforeScriptRepair"
@@ -1207,7 +1204,7 @@ onUnmounted(() => {
       <p v-if="scriptReviewUncertain" class="text-error text-sm" role="alert">Repair may have completed. Reload this page before saving to avoid overwriting it.</p>
 
       <!-- Run Scripts -->
-      <div class="text-sm space-y-2">
+      <div class="text-sm space-y-2 p-6">
         <p>Server scripts only. Game client scripts are not inherited.</p>
         <p class="opacity-70">
           Empty scripts use agent defaults: Install extracts the archive; Start launches the
@@ -1240,8 +1237,7 @@ onUnmounted(() => {
       </div>
       </div>
 
-      <!-- Sticky save bar: always visible below the tab panels. -->
-      <div class="sticky bottom-0 z-30 flex flex-col gap-2 border-t border-base-300 bg-base-100/95 px-4 py-3 backdrop-blur">
+      <div v-if="!isEdit || activeTab !== 'files'" class="sticky bottom-0 z-30 flex flex-col gap-2 border-t border-base-300 bg-base-100/95 px-4 py-3 backdrop-blur">
         <div class="flex flex-wrap items-center gap-3">
           <span v-if="formDirty" class="text-xs opacity-70">Unsaved changes</span>
           <div class="flex-1"></div>
