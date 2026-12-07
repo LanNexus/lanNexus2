@@ -5,6 +5,7 @@ import { storeToRefs } from 'pinia';
 import { Copy, Download, RefreshCw, FileDown, Pencil, CopyPlus } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
+import { useToastsStore } from '../stores/toasts';
 import { cloneServer, type ServerDetail } from '../api/servers';
 import { listAgents, type Agent } from '../api/agents';
 import { getAvatarUrl } from '../api/avatars';
@@ -26,6 +27,7 @@ const route = useRoute();
 const router = useRouter();
 const store = useServersStore();
 const auth = useAuthStore();
+const toasts = useToastsStore();
 const isAdmin = computed(() => auth.user?.role === 'admin');
 const showStaffDetails = computed(() => isAdmin.value || auth.user?.role === 'moderator');
 type DetailTab = 'overview' | 'configuration' | 'files' | 'console' | 'diagnostics' | 'management';
@@ -155,6 +157,17 @@ const agentEditor = ref<{
   saving: boolean;
   error: string;
 } | null>(null);
+
+watch(error, (message) => {
+  if (message) toasts.error(message);
+});
+watch(statusError, (message) => {
+  if (message) toasts.error(message);
+});
+watch(() => agentEditor.value?.error ?? '', (message) => {
+  if (message) toasts.error(message);
+});
+
 const canChangeAgent = computed(() => {
   const current = server.value;
   return !!current && current.status === 'stopped' && current.pid == null &&
@@ -457,8 +470,6 @@ onUnmounted(() => {
       <span v-if="showStaffDetails">{{ server.name }}</span>
     </div>
 
-    <div v-if="server && error" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
-
     <div v-if="server && !showStaffDetails" class="card bg-base-100 shadow">
       <div class="card-body">
         <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
@@ -540,10 +551,7 @@ onUnmounted(() => {
         <div id="server-panel-overview" role="tabpanel" aria-labelledby="server-tab-overview" class="tab-content border-base-300 bg-base-100 p-6">
         <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
         <!-- Live query feedback; the query values merge into the details grid below. -->
-        <div v-if="isAdmin && gamedigType && statusError" class="alert alert-error text-sm py-2 mb-4">
-          {{ statusError }}
-        </div>
-        <p v-else-if="isAdmin && gamedigType && !liveStatus && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mb-4">
+        <p v-if="isAdmin && gamedigType && !liveStatus && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mb-4">
           Live status refreshes automatically once the server is running.
         </p>
 
@@ -634,14 +642,7 @@ onUnmounted(() => {
               >
                 Change agent
               </button>
-              <p v-if="isAdmin && !canChangeAgent && !agentEditor" class="mt-1 text-xs font-normal opacity-70">
-                Stop the server and wait for maintenance to finish to change agents.
-              </p>
               <form v-if="isAdmin && agentEditor" class="mt-2 space-y-2" @submit.prevent="saveAgent">
-                <p v-if="agentEditor.error" role="alert" class="text-error">{{ agentEditor.error }}</p>
-                <p v-if="agentChanged && !agentEditor.saving" role="alert" class="text-error">
-                  The assignment changed. Close and reopen the editor.
-                </p>
                 <div class="flex flex-wrap justify-end gap-2">
                   <select
                     v-model="agentEditor.selectedId"

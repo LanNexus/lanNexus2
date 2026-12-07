@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
+import { useToastsStore } from '../stores/toasts';
 import { listGames } from '../api/games';
 import { listAgents } from '../api/agents';
 import type { Game } from '../api/games';
@@ -26,12 +27,17 @@ const router = useRouter();
 const route = useRoute();
 const store = useServersStore();
 const auth = useAuthStore();
+const toasts = useToastsStore();
 
 const isEdit = computed(() => route.name === 'server-edit');
 const formError = ref('');
 const loading = ref(false);
 const saving = ref(false);
 let navigatingAfterSave = false;
+
+watch(formError, (message) => {
+  if (message) toasts.error(message);
+});
 
 type EditTab = 'general' | 'installation' | 'connection' | 'configuration' | 'files' | 'scripts';
 const activeTab = ref<EditTab>('general');
@@ -1235,7 +1241,6 @@ onUnmounted(() => {
 
       <!-- Sticky save bar: always visible below the tab panels. -->
       <div class="sticky bottom-0 z-30 flex flex-col gap-2 border-t border-base-300 bg-base-100/95 px-4 py-3 backdrop-blur">
-        <div v-if="formError" role="alert" class="alert alert-error text-sm py-2">{{ formError }}</div>
         <div class="flex flex-wrap items-center gap-3">
           <span v-if="formDirty" class="text-xs opacity-70">Unsaved changes</span>
           <div class="flex-1"></div>

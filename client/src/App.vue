@@ -5,6 +5,7 @@ import { useAuthStore } from './stores/auth';
 import { storeToRefs } from 'pinia';
 import AppNavbar from './components/AppNavbar.vue';
 import LoadingSpinner from './components/LoadingSpinner.vue';
+import ToastContainer from './components/ToastContainer.vue';
 import { wsService } from './services/websocket';
 
 const auth = useAuthStore();
@@ -32,5 +33,6 @@ onMounted(auth.loadUser);
     </main>
 
     <router-view v-if="isDashboard" v-show="!loading" />
+    <ToastContainer />
   </div>
 </template>

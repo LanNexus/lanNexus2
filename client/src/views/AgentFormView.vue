@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useAgentsStore } from '../stores/agents';
 import { useAuthStore } from '../stores/auth';
+import { useToastsStore } from '../stores/toasts';
 import type { Agent, AgentStatus, CreateAgentPayload } from '../api/agents';
 import PageLayout from '../components/PageLayout.vue';
 import FormField from '../components/FormField.vue';
@@ -11,6 +12,7 @@ const router = useRouter();
 const route = useRoute();
 const store = useAgentsStore();
 const auth = useAuthStore();
+const toasts = useToastsStore();
 
 const isEdit = computed(() => route.name === 'agent-edit');
 const formError = ref('');
@@ -127,6 +129,10 @@ async function save() {
   }
 }
 
+watch(formError, (message) => {
+  if (message) toasts.error(message);
+});
+
 onMounted(async () => {
   if (auth.user?.role !== 'admin') {
     router.replace('/');
@@ -160,10 +166,6 @@ watch(
         Cancel
       </router-link>
     </template>
-
-    <div v-if="formError" class="alert alert-error text-sm py-2 mb-4">
-      {{ formError }}
-    </div>
 
     <div class="card bg-base-100 shadow-md max-w-2xl">
       <div class="card-body space-y-4">
