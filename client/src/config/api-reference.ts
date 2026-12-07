@@ -907,7 +907,7 @@ export const endpointDefinitions: EndpointDefinition[] = [
       { name: 'serverPort', type: 'number', description: 'Game connection port' },
       { name: 'maxPlayers', type: 'number', description: 'Maximum players' },
       { name: 'serverConfig', type: 'object', description: 'Config key/value pairs written on install' },
-      { name: 'autoStart', type: 'boolean', description: 'Start automatically after install' },
+      { name: 'autoStart', type: 'boolean', description: 'Start once after install completes' },
     ],
     notes: 'Per-server install/uninstall/play/stop/query scripts and matching *_blockly workspace JSON are also accepted and fall back to the game defaults when omitted.',
   },

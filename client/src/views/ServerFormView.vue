@@ -1000,7 +1000,7 @@ onUnmounted(() => {
               type="checkbox"
               class="checkbox"
             />
-            <span class="label-text">Auto-start with agent</span>
+            <span class="label-text">Start after install</span>
           </label>
         </div>
       </div>

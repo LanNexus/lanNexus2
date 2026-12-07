@@ -701,7 +701,7 @@ onUnmounted(() => {
             <dd class="font-mono text-sm">{{ server.pid ?? '-' }}</dd>
           </div>
           <div class="flex justify-between gap-4">
-            <dt class="opacity-60 text-sm">Auto-Start</dt>
+            <dt class="opacity-60 text-sm">Start after install</dt>
             <dd class="font-medium text-sm">{{ server.autoStart ? 'Enabled' : 'Disabled' }}</dd>
           </div>
           <template v-if="gamedigType && liveStatus">
