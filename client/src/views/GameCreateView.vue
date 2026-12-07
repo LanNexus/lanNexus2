@@ -38,6 +38,7 @@ function handleCancel() {
     </template>
 
     <GameForm
+      wizard
       :submitting="submitting"
       :error="error"
       @submit="handleSubmit"

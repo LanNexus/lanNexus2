@@ -17,6 +17,8 @@ const props = defineProps<{
   error?: string;
   /** Custom submit button label. Defaults to "Save Changes" (edit) or "Create Game". */
   submitLabel?: string;
+  /** Render as a multi-step wizard (create mode). Edit/import keep the single-page form. */
+  wizard?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -168,6 +170,89 @@ function removeArchive() {
   archiveUrl.value = '';
 }
 
+// Create-game wizard: daisyUI steps with a sticky Prev/Next bar. Step panels
+// stay mounted (v-show) so Blockly drafts and uploads survive step switches.
+const wizardSteps = [
+  { key: 'basics', label: 'Basics' },
+  { key: 'images', label: 'Images' },
+  { key: 'archive', label: 'Archive' },
+  { key: 'details', label: 'Details' },
+  { key: 'scripts', label: 'Scripts' },
+] as const;
+
+const currentStep = ref(0);
+// Highest step reached so far. Header jumps may only target visited steps, so
+// a step blocked by Next validation cannot be skipped by clicking ahead.
+const furthestStep = ref(0);
+const formRef = ref<HTMLFormElement | null>(null);
+const stepPanels = ref<(HTMLElement | null)[]>([]);
+
+function setStepPanel(index: number, el: unknown) {
+  stepPanels.value[index] = (el as HTMLElement | null) ?? null;
+}
+
+function stepControls(index: number): HTMLInputElement[] {
+  const panel = stepPanels.value[index];
+  if (!panel) return [];
+  return Array.from(panel.querySelectorAll<HTMLInputElement>('input, select, textarea'));
+}
+
+function isStepValid(index: number): boolean {
+  const panel = stepPanels.value[index];
+  if (panel) return stepControls(index).every((control) => control.checkValidity());
+  // Fallback for non-DOM contexts: the only required fields live on Basics.
+  if (index === 0) return Boolean(form.value.name && form.value.type && form.value.platform);
+  return true;
+}
+
+function reportStepValidity(index: number) {
+  for (const control of stepControls(index)) {
+    if (!control.checkValidity()) {
+      control.reportValidity();
+      return;
+    }
+  }
+}
+
+function enterStep(index: number) {
+  currentStep.value = Math.min(Math.max(index, 0), wizardSteps.length - 1);
+  furthestStep.value = Math.max(furthestStep.value, currentStep.value);
+  formRef.value?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+// Header click: only jump to steps already visited (backwards or revisits).
+function goToStep(index: number) {
+  const target = Math.min(Math.max(index, 0), wizardSteps.length - 1);
+  if (target > furthestStep.value) return;
+  enterStep(target);
+}
+
+function nextStep() {
+  if (!isStepValid(currentStep.value)) {
+    reportStepValidity(currentStep.value);
+    return;
+  }
+  enterStep(currentStep.value + 1);
+}
+
+function prevStep() {
+  enterStep(currentStep.value - 1);
+}
+
+function onFormSubmit() {
+  if (props.wizard) {
+    for (let index = 0; index < wizardSteps.length; index++) {
+      if (!isStepValid(index)) {
+        goToStep(index);
+        // Report after the target panel is visible again.
+        void Promise.resolve().then(() => reportStepValidity(index));
+        return;
+      }
+    }
+  }
+  onSubmit();
+}
+
 const scriptError = ref('');
 
 function onSubmit() {
@@ -178,6 +263,10 @@ function onSubmit() {
     scriptError.value = '';
   } catch (error) {
     scriptError.value = error instanceof Error ? error.message : 'Invalid workspace';
+    if (props.wizard) {
+      currentStep.value = wizardSteps.length - 1;
+      furthestStep.value = Math.max(furthestStep.value, currentStep.value);
+    }
     return;
   }
 
@@ -229,9 +318,28 @@ function onSubmit() {
 </script>
 
 <template>
-  <form @submit.prevent="onSubmit" class="flex flex-col gap-6">
+  <form ref="formRef" @submit.prevent="onFormSubmit" :novalidate="wizard" class="flex flex-col gap-6">
     <div v-if="error" class="alert alert-error text-sm py-2">{{ error }}</div>
 
+    <!-- Wizard step indicator -->
+    <ul v-if="wizard" class="steps w-full">
+      <li
+        v-for="(step, index) in wizardSteps"
+        :key="step.key"
+        class="step"
+        :class="index <= currentStep ? 'step-primary' : ''"
+      >
+        <button
+          type="button"
+          class="cursor-pointer disabled:cursor-not-allowed"
+          :disabled="index > furthestStep"
+          @click="goToStep(index)"
+        >{{ step.label }}</button>
+      </li>
+    </ul>
+
+    <!-- Step 1: Basics -->
+    <div v-show="!wizard || currentStep === 0" :ref="(el) => setStepPanel(0, el)" class="flex flex-col gap-6">
     <!-- Basic Info -->
     <div class="card bg-base-100 shadow-md">
       <div class="card-body">
@@ -293,6 +401,10 @@ function onSubmit() {
       </div>
     </div>
 
+    </div>
+
+    <!-- Step 2: Images -->
+    <div v-show="!wizard || currentStep === 1" :ref="(el) => setStepPanel(1, el)" class="flex flex-col gap-6">
     <!-- Images -->
     <div class="card bg-base-100 shadow-md">
       <div class="card-body">
@@ -346,6 +458,10 @@ function onSubmit() {
       </div>
     </div>
 
+    </div>
+
+    <!-- Step 3: Archive -->
+    <div v-show="!wizard || currentStep === 2" :ref="(el) => setStepPanel(2, el)" class="flex flex-col gap-6">
     <!-- Archive -->
     <div class="card bg-base-100 shadow-md">
       <div class="card-body">
@@ -387,7 +503,10 @@ function onSubmit() {
       editable
       :disabled="submitting || archiveUploading || Object.values(imageUploading).some(Boolean)"
     />
+    </div>
 
+    <!-- Step 4: Details -->
+    <div v-show="!wizard || currentStep === 3" :ref="(el) => setStepPanel(3, el)" class="flex flex-col gap-6">
     <!-- External IDs -->
     <div class="card bg-base-100 shadow-md">
       <div class="card-body">
@@ -477,6 +596,10 @@ function onSubmit() {
       </div>
     </div>
 
+    </div>
+
+    <!-- Step 5: Scripts -->
+    <div v-show="!wizard || currentStep === 4" :ref="(el) => setStepPanel(4, el)" class="flex flex-col gap-6">
     <!-- Run Scripts -->
     <RunScripts
       ref="runScriptsRef"
@@ -500,10 +623,35 @@ function onSubmit() {
       @change="scripts = $event"
       @update:blockly="blockly = $event"
     />
+    </div>
 
     <!-- Actions -->
     <p v-if="scriptError" class="text-error text-sm" role="alert">{{ scriptError }}</p>
-    <div class="flex gap-2">
+    <div
+      v-if="wizard"
+      class="sticky bottom-0 z-30 flex items-center gap-2 border-t border-base-300 bg-base-100/95 px-4 py-3 backdrop-blur"
+    >
+      <button type="button" class="btn btn-ghost" :disabled="currentStep === 0" @click="prevStep">
+        Prev
+      </button>
+      <div class="flex-1"></div>
+      <button type="button" class="btn btn-ghost" @click="emit('cancel')">
+        Cancel
+      </button>
+      <button
+        v-if="currentStep < wizardSteps.length - 1"
+        type="button"
+        class="btn btn-primary"
+        @click="nextStep"
+      >
+        Next
+      </button>
+      <button v-else type="submit" class="btn btn-primary" :disabled="submitting">
+        <span v-if="submitting" class="loading loading-spinner loading-sm"></span>
+        {{ submitLabel || 'Create Game' }}
+      </button>
+    </div>
+    <div v-else class="flex gap-2">
       <button type="submit" class="btn btn-primary" :disabled="submitting">
         <span v-if="submitting" class="loading loading-spinner loading-sm"></span>
         {{ submitLabel || (isEdit ? 'Save Changes' : 'Create Game') }}
