@@ -31,8 +31,9 @@ function text(node: ElementNode): string {
 }
 
 test('staff tabs retain their panels and restrict diagnostics and RCON settings to admins', () => {
-  const tablist = detailElements.find((node) => attribute(node, 'class')?.includes('tabs-boxed'));
+  const tablist = detailElements.find((node) => attribute(node, 'class')?.includes('tabs-box'));
   expect(tablist).toBeTruthy();
+  expect(attribute(tablist, 'class')).not.toContain('tabs-boxed');
   const radios = elements(tablist!.children).filter((node) => node.tag === 'input' && attribute(node, 'type') === 'radio');
   expect(radios).toHaveLength(6);
   expect(radios.every((radio) => attribute(radio, 'name') === 'server-detail-tabs')).toBe(true);
@@ -40,7 +41,7 @@ test('staff tabs retain their panels and restrict diagnostics and RCON settings 
     const panel = detailElements.find((node) => attribute(node, 'id') === `server-panel-${name}`)!;
     expect(attribute(panel, 'role')).toBe('tabpanel');
     expect(attribute(panel, 'class')).toContain('tab-content');
-    expect(directive(panel, 'show')).toBe(`activeTab === '${name}'`);
+    expect(directive(panel, 'show')).toBeUndefined();
     expect(attribute(panel, 'aria-labelledby')).toBe(`server-tab-${name}`);
   }
   expect(directive(detailElements.find((node) => node.tag === 'RconSettings')!, 'if')).toBe('isAdmin && server.id === parseId()');

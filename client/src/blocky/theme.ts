@@ -7,21 +7,21 @@ const getCssVar = (name: string, fallback: string): string => {
 
     const styles = getComputedStyle(document.documentElement);
     const tokens: Record<string, string> = {
-        '--primary': '--p',
-        '--primary-foreground': '--pc',
-        '--secondary': '--s',
-        '--accent': '--a',
-        '--destructive': '--er',
-        '--background': '--b1',
-        '--card': '--b2',
-        '--popover': '--b2',
-        '--foreground': '--bc',
-        '--ring': '--p',
-        '--muted': '--b3',
+        '--primary': '--color-primary',
+        '--primary-foreground': '--color-primary-content',
+        '--secondary': '--color-secondary',
+        '--accent': '--color-accent',
+        '--destructive': '--color-error',
+        '--background': '--color-base-100',
+        '--card': '--color-base-200',
+        '--popover': '--color-base-200',
+        '--foreground': '--color-base-content',
+        '--ring': '--color-primary',
+        '--muted': '--color-base-300',
     };
     const token = tokens[name];
     const appValue = token ? styles.getPropertyValue(token).trim() : '';
-    if (appValue) return `oklch(${appValue})`;
+    if (appValue) return appValue;
     const value = styles.getPropertyValue(name)
         .trim();
 

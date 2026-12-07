@@ -115,28 +115,28 @@ function formatPreview(date: Date): string {
 /* Map daisyUI theme tokens to datepicker CSS variables */
 .dp--theme-light,
 .dp--theme-dark {
-  --dp-background-color: oklch(var(--b1) / 1);
-  --dp-text-color: oklch(var(--bc) / 1);
-  --dp-hover-color: oklch(var(--b3) / 1);
-  --dp-hover-text-color: oklch(var(--bc) / 1);
-  --dp-hover-icon-color: oklch(var(--bc) / 0.6);
-  --dp-primary-color: oklch(var(--p) / 1);
-  --dp-primary-text-color: oklch(var(--pc) / 1);
-  --dp-secondary-color: oklch(var(--bc) / 0.3);
-  --dp-border-color: oklch(var(--bc) / 0.2);
-  --dp-menu-border-color: oklch(var(--bc) / 0.2);
-  --dp-border-color-hover: oklch(var(--bc) / 0.4);
-  --dp-border-color-focus: oklch(var(--p) / 1);
-  --dp-disabled-color: oklch(var(--b3) / 1);
-  --dp-disabled-color-text: oklch(var(--bc) / 0.4);
-  --dp-scroll-bar-background: oklch(var(--b2) / 1);
-  --dp-scroll-bar-color: oklch(var(--bc) / 0.2);
-  --dp-success-color: oklch(var(--suc) / 1);
-  --dp-icon-color: oklch(var(--bc) / 0.6);
-  --dp-danger-color: oklch(var(--er) / 1);
-  --dp-highlight-color: oklch(var(--p) / 0.2);
-  --dp-range-between-dates-background-color: oklch(var(--p) / 0.1);
-  --dp-range-between-dates-text-color: oklch(var(--bc) / 1);
-  --dp-range-between-border-color: oklch(var(--p) / 0.3);
+  --dp-background-color: var(--color-base-100);
+  --dp-text-color: var(--color-base-content);
+  --dp-hover-color: var(--color-base-300);
+  --dp-hover-text-color: var(--color-base-content);
+  --dp-hover-icon-color: color-mix(in oklch, var(--color-base-content) 60%, transparent);
+  --dp-primary-color: var(--color-primary);
+  --dp-primary-text-color: var(--color-primary-content);
+  --dp-secondary-color: color-mix(in oklch, var(--color-base-content) 30%, transparent);
+  --dp-border-color: color-mix(in oklch, var(--color-base-content) 20%, transparent);
+  --dp-menu-border-color: color-mix(in oklch, var(--color-base-content) 20%, transparent);
+  --dp-border-color-hover: color-mix(in oklch, var(--color-base-content) 40%, transparent);
+  --dp-border-color-focus: var(--color-primary);
+  --dp-disabled-color: var(--color-base-300);
+  --dp-disabled-color-text: color-mix(in oklch, var(--color-base-content) 40%, transparent);
+  --dp-scroll-bar-background: var(--color-base-200);
+  --dp-scroll-bar-color: color-mix(in oklch, var(--color-base-content) 20%, transparent);
+  --dp-success-color: var(--color-success);
+  --dp-icon-color: color-mix(in oklch, var(--color-base-content) 60%, transparent);
+  --dp-danger-color: var(--color-error);
+  --dp-highlight-color: color-mix(in oklch, var(--color-primary) 20%, transparent);
+  --dp-range-between-dates-background-color: color-mix(in oklch, var(--color-primary) 10%, transparent);
+  --dp-range-between-dates-text-color: var(--color-base-content);
+  --dp-range-between-border-color: color-mix(in oklch, var(--color-primary) 30%, transparent);
 }
 </style>

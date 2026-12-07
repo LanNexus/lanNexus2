@@ -771,7 +771,7 @@ onUnmounted(() => {
     <template #title>{{ isEdit ? 'Edit Server' : 'New Server' }}</template>
 
     <form :key="routeGeneration" @submit.prevent="save" class="flex flex-col gap-6">
-      <div class="tabs tabs-boxed w-full grid-cols-none flex-nowrap overflow-x-auto">
+      <div class="tabs tabs-box w-full overflow-x-auto bg-base-300">
         <input
           id="server-edit-tab-general"
           v-model="activeTab"
@@ -779,11 +779,11 @@ onUnmounted(() => {
           name="server-edit-tabs"
           value="general"
           autocomplete="off"
-          class="tab min-w-max flex-1 whitespace-nowrap"
+          class="tab"
           :aria-label="tabDirty.general ? 'General (unsaved changes)' : 'General'"
         />
         <!-- General -->
-        <div v-show="activeTab === 'general'" id="server-edit-panel-general" role="tabpanel" aria-labelledby="server-edit-tab-general" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+        <div id="server-edit-panel-general" role="tabpanel" aria-labelledby="server-edit-tab-general" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <!-- Basic Info -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -802,9 +802,9 @@ onUnmounted(() => {
             <textarea
               id="server-description"
               v-model="form.description"
-              class="textarea textarea-bordered"
+              class="textarea textarea-bordered w-full min-h-32"
               name="description"
-              rows="3"
+              rows="6"
               maxlength="2000"
               placeholder="Add a short description for players"
             ></textarea>
@@ -840,11 +840,11 @@ onUnmounted(() => {
         name="server-edit-tabs"
         value="installation"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         :aria-label="tabDirty.installation ? 'Installation (unsaved changes)' : 'Installation'"
       />
       <!-- Installation -->
-      <div v-show="activeTab === 'installation'" id="server-edit-panel-installation" role="tabpanel" aria-labelledby="server-edit-tab-installation" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+      <div id="server-edit-panel-installation" role="tabpanel" aria-labelledby="server-edit-tab-installation" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <!-- Archive -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -936,11 +936,11 @@ onUnmounted(() => {
         name="server-edit-tabs"
         value="connection"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         :aria-label="tabDirty.connection ? 'Connection (unsaved changes)' : 'Connection'"
       />
       <!-- Connection -->
-      <div v-show="activeTab === 'connection'" id="server-edit-panel-connection" role="tabpanel" aria-labelledby="server-edit-tab-connection" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+      <div id="server-edit-panel-connection" role="tabpanel" aria-labelledby="server-edit-tab-connection" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
           <h2 class="card-title">Connection</h2>
@@ -1007,11 +1007,11 @@ onUnmounted(() => {
         name="server-edit-tabs"
         value="configuration"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         :aria-label="tabDirty.configuration ? 'Configuration (unsaved changes)' : 'Configuration'"
       />
       <!-- Configuration -->
-      <div v-show="activeTab === 'configuration'" id="server-edit-panel-configuration" role="tabpanel" aria-labelledby="server-edit-tab-configuration" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+      <div id="server-edit-panel-configuration" role="tabpanel" aria-labelledby="server-edit-tab-configuration" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <!-- Server Config -->
       <div class="card bg-base-100 shadow-md">
         <div class="card-body">
@@ -1161,11 +1161,11 @@ onUnmounted(() => {
         name="server-edit-tabs"
         value="files"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         aria-label="Files"
       />
       <!-- Files -->
-      <div v-if="isEdit" v-show="activeTab === 'files'" id="server-edit-panel-files" role="tabpanel" aria-labelledby="server-edit-tab-files" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+      <div v-if="isEdit" id="server-edit-panel-files" role="tabpanel" aria-labelledby="server-edit-tab-files" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <LibraryFileAttachments
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
         :key="`files-${routeGeneration}`"
@@ -1183,11 +1183,11 @@ onUnmounted(() => {
         name="server-edit-tabs"
         value="scripts"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         :aria-label="tabDirty.scripts ? 'Scripts (unsaved changes)' : 'Scripts'"
       />
       <!-- Scripts -->
-      <div v-show="activeTab === 'scripts'" id="server-edit-panel-scripts" role="tabpanel" aria-labelledby="server-edit-tab-scripts" class="tab-content bg-base-100 p-6 flex flex-col gap-6">
+      <div id="server-edit-panel-scripts" role="tabpanel" aria-labelledby="server-edit-tab-scripts" class="tab-content border-base-300 bg-base-100 p-6 space-y-6">
       <ServerScriptReview
         v-if="isEdit && !loading && store.current && store.current.id === parseServerId()"
         :key="`script-review-${routeGeneration}`"

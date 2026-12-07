@@ -248,20 +248,20 @@ defineExpose({ getState, flush });
 }
 
 .app-blockly-theme .blocklyCommentText {
-  fill: oklch(var(--bc));
+  fill: var(--color-base-content);
 }
 
 .app-blockly-theme .blocklyCommentTextarea {
-  background-color: oklch(var(--b2));
-  color: oklch(var(--bc));
-  border: 1px solid oklch(var(--b3));
+  background-color: var(--color-base-200);
+  color: var(--color-base-content);
+  border: 1px solid var(--color-base-300);
 }
 
 .app-blockly-theme .blocklyCommentHandleFill {
-  fill: oklch(var(--bc) / 0.6);
+  fill: color-mix(in oklch, var(--color-base-content) 60%, transparent);
 }
 
 .app-blockly-theme .blocklyCommentHandleTarget {
-  fill: oklch(var(--a));
+  fill: var(--color-accent);
 }
 </style>

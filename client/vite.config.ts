@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import tailwindcss from '@tailwindcss/vite';
 import vueMcpNext from '@xiaou66/vite-plugin-vue-mcp-next';
 
 const apiDir = fileURLToPath(new URL('../server/', import.meta.url));
@@ -13,7 +14,7 @@ export default defineConfig(({ mode }) => {
     ?? '3000';
 
   return {
-    plugins: [vue(), vueMcpNext()],
+    plugins: [vue(), tailwindcss(), vueMcpNext()],
     server: {
       host: '0.0.0.0',
       port: 5173,

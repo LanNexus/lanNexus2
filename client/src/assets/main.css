@@ -1,3 +1,33 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+}
+
+/* DaisyUI 4 compatibility for form wrappers retained across the client. */
+@layer components {
+  .form-control {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .label-text,
+  .label-text-alt {
+    color: var(--color-base-content);
+  }
+
+  .label-text-alt {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  .tabs-boxed {
+    border-radius: var(--radius-box, 1rem);
+    background-color: var(--color-base-200);
+    padding: 0.25rem;
+  }
+
+  .btn-active {
+    color: var(--color-base-content);
+    background-color: color-mix(in oklch, var(--color-base-content) 12%, transparent);
+  }
+}

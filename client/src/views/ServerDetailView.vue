@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { Copy, Download, RefreshCw, FileDown } from 'lucide-vue-next';
+import { Copy, Download, RefreshCw, FileDown, Pencil, CopyPlus } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
 import { cloneServer, type ServerDetail } from '../api/servers';
@@ -526,7 +526,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="tabs tabs-boxed w-full grid-cols-none flex-nowrap overflow-x-auto mb-4">
+      <div class="tabs tabs-box w-full overflow-x-auto bg-base-300 mb-4">
         <input
           id="server-tab-overview"
           v-model="activeTab"
@@ -534,10 +534,10 @@ onUnmounted(() => {
           name="server-detail-tabs"
           value="overview"
           autocomplete="off"
-          class="tab min-w-max flex-1 whitespace-nowrap"
+          class="tab"
           aria-label="Overview"
         />
-        <div id="server-panel-overview" v-show="activeTab === 'overview'" role="tabpanel" aria-labelledby="server-tab-overview" class="tab-content bg-base-100 p-6">
+        <div id="server-panel-overview" role="tabpanel" aria-labelledby="server-tab-overview" class="tab-content border-base-300 bg-base-100 p-6">
         <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
         <!-- Live query feedback; the query values merge into the details grid below. -->
         <div v-if="isAdmin && gamedigType && statusError" class="alert alert-error text-sm py-2 mb-4">
@@ -759,10 +759,10 @@ onUnmounted(() => {
         name="server-detail-tabs"
         value="configuration"
         autocomplete="off"
-        class="tab min-w-max flex-1 whitespace-nowrap"
+        class="tab"
         aria-label="Configuration"
       />
-      <div id="server-panel-configuration" v-show="activeTab === 'configuration'" role="tabpanel" aria-labelledby="server-tab-configuration" class="tab-content bg-base-100 p-6">
+      <div id="server-panel-configuration" role="tabpanel" aria-labelledby="server-tab-configuration" class="tab-content border-base-300 bg-base-100 p-6">
 
       <ServerConfiguration
         :key="server.id"
@@ -825,20 +825,38 @@ onUnmounted(() => {
       </section>
       </div>
 
-      <input id="server-tab-management" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="management" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Management" />
-      <div v-if="isAdmin" id="server-panel-management" v-show="activeTab === 'management'" role="tabpanel" aria-labelledby="server-tab-management" class="tab-content bg-base-100 p-6">
+      <input id="server-tab-management" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="management" autocomplete="off" class="tab" aria-label="Management" />
+      <div v-if="isAdmin" id="server-panel-management" role="tabpanel" aria-labelledby="server-tab-management" class="tab-content border-base-300 bg-base-100 p-6">
         <section class="bg-base-100 rounded-lg p-6 shadow mb-6" aria-labelledby="server-management-heading">
-          <h2 id="server-management-heading" class="text-lg font-semibold mb-4">Server management</h2>
-          <div class="flex flex-wrap gap-2">
-            <router-link :to="`/servers/${server.id}/edit`" class="btn btn-sm">Edit server</router-link>
-            <button class="btn btn-sm btn-outline" :disabled="cloning" @click="handleClone">
-              <span v-if="cloning" class="loading loading-spinner loading-xs"></span>
-              Clone
+          <h2 id="server-management-heading" class="text-lg font-semibold">Server management</h2>
+          <p class="mt-1 text-sm text-base-content/60">Create copies, update settings, or download a portable server export.</p>
+          <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <router-link :to="`/servers/${server.id}/edit`" class="group flex min-h-28 flex-col items-start gap-3 rounded-box border border-base-300 bg-base-200/40 p-4 transition-colors hover:border-primary/40 hover:bg-base-200">
+              <span class="grid size-9 place-items-center rounded-lg bg-primary/10 text-primary"><Pencil :size="18" aria-hidden="true" /></span>
+              <span>
+                <span class="block font-semibold">Edit server</span>
+                <span class="mt-1 block text-sm text-base-content/60">Change settings, files, and scripts.</span>
+              </span>
+            </router-link>
+            <button class="group flex min-h-28 flex-col items-start gap-3 rounded-box border border-base-300 bg-base-200/40 p-4 text-left transition-colors hover:border-secondary/40 hover:bg-base-200" :disabled="cloning" @click="handleClone">
+              <span class="grid size-9 place-items-center rounded-lg bg-secondary/10 text-secondary">
+                <span v-if="cloning" class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+                <CopyPlus v-else :size="18" aria-hidden="true" />
+              </span>
+              <span>
+                <span class="block font-semibold">{{ cloning ? 'Cloning…' : 'Clone server' }}</span>
+                <span class="mt-1 block text-sm text-base-content/60">Create an editable copy of this server.</span>
+              </span>
             </button>
-            <button class="btn btn-sm btn-outline" :disabled="exporting" @click="handleExport">
-              <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
-              <FileDown :size="16" />
-              Export
+            <button class="group flex min-h-28 flex-col items-start gap-3 rounded-box border border-base-300 bg-base-200/40 p-4 text-left transition-colors hover:border-accent/40 hover:bg-base-200" :disabled="exporting" @click="handleExport">
+              <span class="grid size-9 place-items-center rounded-lg bg-accent/10 text-accent">
+                <span v-if="exporting" class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+                <FileDown v-else :size="18" aria-hidden="true" />
+              </span>
+              <span>
+                <span class="block font-semibold">{{ exporting ? 'Exporting…' : 'Export server' }}</span>
+                <span class="mt-1 block text-sm text-base-content/60">Download configuration and bundled files.</span>
+              </span>
             </button>
           </div>
         </section>
@@ -852,13 +870,13 @@ onUnmounted(() => {
         </section>
       </div>
 
-      <input id="server-tab-console" v-model="activeTab" type="radio" name="server-detail-tabs" value="console" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Console" />
-      <div id="server-panel-console" v-show="activeTab === 'console'" role="tabpanel" aria-labelledby="server-tab-console" class="tab-content bg-base-100 p-6">
+      <input id="server-tab-console" v-model="activeTab" type="radio" name="server-detail-tabs" value="console" autocomplete="off" class="tab" aria-label="Console" />
+      <div id="server-panel-console" role="tabpanel" aria-labelledby="server-tab-console" class="tab-content border-base-300 bg-base-100 p-6">
       <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" ref="rconConsole" :server="server" :is-admin="isAdmin" @configure="configureRcon" />
       </div>
 
-      <input id="server-tab-files" v-model="activeTab" type="radio" name="server-detail-tabs" value="files" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Files" />
-      <div id="server-panel-files" v-show="activeTab === 'files'" role="tabpanel" aria-labelledby="server-tab-files" class="tab-content bg-base-100 p-6">
+      <input id="server-tab-files" v-model="activeTab" type="radio" name="server-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
+      <div id="server-panel-files" role="tabpanel" aria-labelledby="server-tab-files" class="tab-content border-base-300 bg-base-100 p-6">
       <LibraryFileAttachments
         v-if="server.id === parseId()"
         :target="{ kind: 'server', id: server.id }"
@@ -869,8 +887,8 @@ onUnmounted(() => {
       />
       </div>
 
-      <input id="server-tab-diagnostics" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="diagnostics" autocomplete="off" class="tab min-w-max flex-1 whitespace-nowrap" aria-label="Diagnostics" />
-      <div v-if="isAdmin" id="server-panel-diagnostics" v-show="activeTab === 'diagnostics'" role="tabpanel" aria-labelledby="server-tab-diagnostics" class="tab-content bg-base-100 p-6">
+      <input id="server-tab-diagnostics" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="diagnostics" autocomplete="off" class="tab" aria-label="Diagnostics" />
+      <div v-if="isAdmin" id="server-panel-diagnostics" role="tabpanel" aria-labelledby="server-tab-diagnostics" class="tab-content border-base-300 bg-base-100 p-6">
       <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
 
       <RunScriptPreviews
