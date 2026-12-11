@@ -65,6 +65,8 @@ test('server detail gives players connection information and reserves existing d
   const staff = branches.find((node) => directive(node, 'else-if') === 'server')!;
   const playerElements = elements(player.children);
   const staffElements = elements(staff.children);
+  expect(playerElements.some(({ node }) => node.tag === 'a' && directive(node, 'bind', 'href') === 'joinUrl')).toBe(true);
+  expect(staffElements.some(({ node }) => node.tag === 'a' && directive(node, 'bind', 'href') === 'joinUrl')).toBe(true);
   expect(script).toMatch(/isAdmin\.value \|\| auth\.user\?\.role === 'moderator'/);
   expect(playerElements.some(({ node }) => directive(node, 'on', 'click') === 'copyAddress')).toBe(true);
   expect(playerElements.some(({ node }) => directive(node, 'if') === 'server.description')).toBe(true);

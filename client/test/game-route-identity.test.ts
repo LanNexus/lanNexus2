@@ -9,6 +9,7 @@ import { useGamesStore } from '../src/stores/games';
 import { useAuthStore } from '../src/stores/auth';
 import { usePlaySessionsStore } from '../src/stores/play-sessions';
 import { getAvatarUrl } from '../src/api/avatars';
+import { getAuthConfig } from '../src/api/auth';
 import { wsService } from '../src/services/websocket';
 
 // Mount the real compiled views with real Router/Pinia and a memory renderer.
@@ -70,7 +71,7 @@ async function compileView(filename: string) {
     .replace(/^import .*? from .*?;?\s*$/gm, '');
   const deps: Record<string, unknown> = {
     ...Vue, ...Router, _defineComponent: Vue.defineComponent,
-    useGamesStore, useAuthStore, usePlaySessionsStore, storeToRefs, getAvatarUrl,
+    useGamesStore, useAuthStore, usePlaySessionsStore, storeToRefs, getAvatarUrl, getAuthConfig,
     PageLayout, GameForm, GameKeys, LibraryFileAttachments, RunScriptPreviews: Vue.defineComponent({ setup: () => () => Vue.h('script-previews') }),
     GameRepositoryUpgrade: Vue.defineComponent({ setup: () => () => Vue.h('game-repository-upgrade') }),
   };
@@ -170,6 +171,34 @@ async function view(kind: 'edit' | 'detail', respond?: (config: InternalAxiosReq
     },
   };
 }
+
+test('play links target the current game and server without starting a web session', async () => {
+  const serverId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const page = await view('detail', request => {
+    if (request.url === '/auth/config') return { serverId, mode: 'basic', protocolVersion: 1 };
+    const gameId = request.url?.split('/')[2] ?? '';
+    if (request.url?.endsWith('/sessions')) return [session(gameId)];
+    return game(gameId);
+  });
+  await settle();
+  const playLink = () => nodes(page.root).find(node => node.type === 'a' && text(node).trim() === 'Play');
+  expect(playLink()?.props.href).toBe(`lannexus://play?game=A&server=${serverId}`);
+  expect(page.button('Stop Playing')).toBeDefined();
+  await page.go('B');
+  expect(playLink()?.props.href).toBe(`lannexus://play?game=B&server=${serverId}`);
+  expect(page.requests.filter(request => request.method === 'post')).toEqual([]);
+});
+
+test('play remains unavailable when the server identity cannot be loaded', async () => {
+  const page = await view('detail', request => {
+    if (request.url === '/auth/config') throw new Error('unavailable');
+    if (request.url?.endsWith('/sessions')) return [];
+    return game('A');
+  });
+  await settle();
+  expect(page.button('Play').props.disabled).toBeDefined();
+  expect(nodes(page.root).some(node => node.type === 'a' && text(node).trim() === 'Play')).toBe(false);
+});
 
 test('reused edit route removes A attachment-bearing form while B loads, then mounts a fresh B form', async () => {
   const page = await view('edit'); await settle();

@@ -858,8 +858,8 @@ restart. There is no automatic LAN bypass. Neither endpoint installs, starts,
 stops, writes readiness attempts or broadcasts `server:ready`. Success verifies
 endpoint reachability, not process identity, free slots or ongoing health.
 
-The external native client must list, let the player select, check immediately
-before launch, validate returned IDs/IP/port, then inject bare lexical
+After a player selects a server in the web or native UI, the external native
+client must check immediately before launch, validate returned IDs/IP/port, then inject bare lexical
 `gameServerIp: string` and `gameServerPort: number` before executing `game.join`
 with existing `run`, executable, player and install-path context. Use a fresh scope
 per attempt and discard it on failure or selection change. No new lookup or
@@ -867,8 +867,14 @@ acquisition helper belongs in Join; its runtime must not provide `getOrStartServ
 Missing Join or failed health prevents launch, without Play fallback or
 `server:ready` wait. Admins choose arguments with existing Run/IP/port blocks.
 Legacy `game_server_address` still concatenates IP + ':' + port without IPv6
-brackets; use canonical formatting where needed. Native selection UI and Join
-execution are not implemented or verified in this repository.
+brackets; use canonical formatting where needed. The separate ClientV2 launcher
+implements native selection and Join execution. Server detail has a Join link for
+authenticated users when the server is running: `lannexus://join?game=<game-id>&server=<controller-uuid>&gameServer=<server-id>`.
+The link contains no endpoint or credentials. ClientV2 verifies the connected
+controller and catalog, gives a two-second cancellation window, then fetches the
+Join script and a fresh selected-server connection, validates IDs, IP and port,
+and checks its connection again before executing Join. No Play fallback. A
+real end-to-end game join has not been verified by the web project.
 
 Games persist nullable `join`/`joinBlockly` (`join`/`join_blockly` DB columns),
 independent of Play. Create omission yields null; PATCH omission preserves each
@@ -1012,6 +1018,8 @@ Full 50 GiB end-to-end transfers have not yet been verified.
 
 ### Client
 
+- Game detail Play opens `lannexus://play?game=<game-id>&server=<server-uuid>` instead of creating a web play session. The external ClientV2 launcher must already have an authenticated session for that stable server UUID, fetch the current catalog, reject missing games or changed connections, and show a two-second cancellation window before using its existing game launch flow. Links contain no credentials; browser and desktop users may differ. Linux desktop entries and the Windows installer declare the protocol; macOS link handling is not implemented. Linux registration and Windows installation are required; end-to-end platform execution must be verified separately.
+- Server detail Join opens `lannexus://join?game=<game-id>&server=<server-uuid>&gameServer=<server-id>` for authenticated users when the server is running. ClientV2 checks the connected controller and game, shows the two-second cancellation window, then verifies the selected server and passes its fresh IP and port to the Join script. The link contains no endpoint or credentials; failed verification or a missing script does not fall back to Play. See [Selected-server Join](#selected-server-join); real end-to-end game joining remains unverified.
 - Repository-imported servers have a curated staff detail layout: overview, lifecycle controls, agent assignment, console, and Configuration remain available. Moderators and admins can update declared gameplay values and edit existing config files; admins can download config files and manage RCON. Uploading or deleting config files, library-file and script views, and edit/clone/export controls remain hidden until conversion. These are web presentation choices, not API authorization boundaries; known file URLs remain public.
 - Admins can choose **Convert to local server** in Management. After confirmation, `POST /api/v1/servers/:id/convert` clears repository provenance and revision tracking, removes the Imported badge, and enables normal editing. The server ID, assigned agent, installation and running state, configuration, scripts, and files remain unchanged. Server repository revision status is no longer tracked; no server upgrade operation is currently available.
 - **RCON:** Admins configure protocol, port, and write-only password in the Configuration tab on an existing server's detail page; moderators and admins send commands in its Console tab. `server_rcon` stores the password as plaintext separately from `servers`, so public REST/WS payloads, clones, exports and imports do not include it. Settings save independently of the server form and refresh console status. RCON must be enabled by the game and is unrelated to the GameDig query port. The controller connects directly to the assigned online agent's stored IP and configured TCP port; no request-supplied host is accepted. RCON is unencrypted and requires a trusted network or secure tunnel. Existing config files can independently expose the same password. `/servers/:id/rcon/settings` is admin-only; `/rcon/status` and `/rcon/commands` require moderator or admin. Requests are no-store; command output is browser-local, not persisted or broadcast. Commands require running status, an online agent, validated IP and configured credentials, are limited to one per server/four process-wide and 60 per session/minute, and are never automatically retried. A failed response may still mean the command ran.

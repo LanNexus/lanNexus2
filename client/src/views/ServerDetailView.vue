@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { Copy, Download, RefreshCw, FileDown, Pencil, CopyPlus } from 'lucide-vue-next';
+import { Copy, Download, RefreshCw, FileDown, Pencil, CopyPlus, LogIn } from 'lucide-vue-next';
 import { useServersStore } from '../stores/servers';
 import { useAuthStore } from '../stores/auth';
 import { useToastsStore } from '../stores/toasts';
@@ -10,6 +10,8 @@ import { cloneServer, type ServerDetail } from '../api/servers';
 import { listAgents, type Agent } from '../api/agents';
 import { getAvatarUrl } from '../api/avatars';
 import { getGameSessions, type PlaySession } from '../api/play-sessions';
+import { getAuthConfig } from '../api/auth';
+import { serverJoinUrl } from '../utils/launcher-join';
 import { formatBytes } from '../utils/format';
 import { resolveConfigFields } from '../utils/server-config';
 import PageLayout from '../components/PageLayout.vue';
@@ -64,6 +66,8 @@ watch(isImported, (imported) => {
   if (imported && ['files', 'diagnostics'].includes(activeTab.value)) activeTab.value = 'overview';
 }, { immediate: true });
 const { current: server, loading, configs, liveStatus } = storeToRefs(store);
+const launcherServerId = ref<string | null>(null);
+const joinUrl = computed(() => serverJoinUrl(server.value, parseId(), launcherServerId.value, !!auth.user));
 const gamedigType = computed(() => server.value?.gamedigType ?? server.value?.game?.gamedigType);
 
 // One players value: the live query wins over the stored heartbeat counts.
@@ -456,6 +460,11 @@ async function handleConvert() {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange);
+  void getAuthConfig().then((config) => {
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(config.serverId)) {
+      launcherServerId.value = config.serverId;
+    }
+  }).catch(() => undefined);
   await loadServer();
 });
 
@@ -496,6 +505,7 @@ onUnmounted(() => {
     <div v-if="server && !showStaffDetails" class="card bg-base-100 shadow">
       <div class="card-body">
         <h1 class="text-3xl font-bold break-words">{{ server.name }}</h1>
+        <a v-if="joinUrl" :href="joinUrl" class="btn btn-primary mt-3"><LogIn :size="16" aria-hidden="true" /> Join server</a>
         <p v-if="server.description" class="whitespace-pre-wrap break-words text-base-content/80">
           {{ server.description }}
         </p>
@@ -541,6 +551,7 @@ onUnmounted(() => {
           </div>
           <section class="border-t border-base-300 pt-4 lg:border-t-0 lg:pt-0 lg:shrink-0" aria-label="Server controls">
             <div class="flex flex-wrap gap-2 lg:justify-end" role="group" aria-label="Lifecycle controls">
+              <a v-if="joinUrl" :href="joinUrl" class="btn btn-primary"><LogIn :size="16" aria-hidden="true" /> Join server</a>
               <button v-if="server.installStatus === 'installing'" class="btn btn-outline" disabled>Installing...</button>
               <button v-else-if="server.status === 'stopping'" class="btn btn-outline" disabled>Stopping...</button>
               <template v-else-if="server.status === 'running' || server.status === 'starting'">

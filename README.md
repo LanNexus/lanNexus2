@@ -51,6 +51,14 @@ it does not need to be open for live updates.
 
 ### Desktop game tracking
 
+The game detail **Play** control opens a `lannexus://play` link containing the
+game ID and this server's stable ID, without browser credentials. The updated
+desktop launcher must already be connected to the same server and verifies that
+the game is in its current catalog before showing a two-second cancellation window. Rejected
+requests do not create web play sessions. Linux requires the desktop entry to be
+registered; Windows requires the updated installer. macOS link handling is not
+yet supported. Browser and desktop sessions can belong to different users.
+
 The native client reports game runs over the same authenticated `/ws` connection.
 It sends `tracking:start`, `tracking:heartbeat` (every 30 seconds), and
 `tracking:stop`, each with `{ "runId": "<UUID>", "gameId": "<game ID>" }` in
@@ -274,7 +282,19 @@ blocks. Nullable `join`/`joinBlockly` are independent of Play; dedicated-server
 editors and agent commands have no Join. Play/get-or-start acquisition is unchanged;
 both game launch operations receive the shared Before Launch hook when configured.
 This repo implements editor, persistence, MCP and matchmaking API support, not
-the external native selection menu or native Join execution.
+the external native selection menu. The separate ClientV2 launcher handles
+server-detail Join links using its own authenticated connection.
+
+For a running server, signed-in users can choose **Join server** on its detail
+page. The credential-free `lannexus://join` link contains the game ID, stable
+controller ID and selected game-server ID, not an IP, port or session token.
+The updated ClientV2 launcher must already be connected to that controller and
+the game must be in its catalog. After the two-second cancellation window, it
+fetches the current Join script and verifies the selected server's connection,
+then passes the returned IP and numeric port to the script. Missing scripts,
+failed verification and changed connections prevent launching. This link flow
+requires a registered Linux or Windows desktop launcher; macOS link handling is
+not implemented. Browser and desktop sessions may be different users.
 
 Paths use the default `API_PREFIX`. Browser cookie and desktop bearer sessions
 are supported, with existing game visibility rules (desktop admins also cannot

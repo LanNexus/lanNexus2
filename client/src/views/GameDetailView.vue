@@ -12,6 +12,7 @@ import RunScriptPreviews from '../components/RunScriptPreviews.vue';
 import GameRepositoryUpgrade from '../components/GameRepositoryUpgrade.vue';
 import type { PlaySession } from '../api/play-sessions';
 import { getAvatarUrl } from '../api/avatars';
+import { getAuthConfig } from '../api/auth';
 import type { Game } from '../api/games';
 
 const route = useRoute();
@@ -22,6 +23,7 @@ const sessionsStore = usePlaySessionsStore();
 const loadedGame = ref<Game | null>(null);
 const loading = ref(false);
 const error = ref('');
+const launcherServerId = ref<string | null>(null);
 const id = computed(() => String(route.params.id ?? ''));
 const game = computed(() => loadedGame.value?.id === id.value ? loadedGame.value : null);
 const { user } = storeToRefs(authStore);
@@ -31,6 +33,9 @@ const gameSessions = computed(() => game.value
 const isAdmin = computed(() => user.value?.role === 'admin');
 const isAuthenticated = computed(() => !!user.value);
 const isImported = computed(() => game.value?.sourceRepoId != null);
+const playUrl = computed(() => game.value && launcherServerId.value
+  ? `lannexus://play?${new URLSearchParams({ game: game.value.id, server: launcherServerId.value })}`
+  : null);
 type DetailTab = 'overview' | 'configuration' | 'files' | 'scripts' | 'management';
 const validTabs: DetailTab[] = ['overview', 'configuration', 'files', 'scripts', 'management'];
 const requestedTab = route.query.tab as DetailTab;
@@ -137,19 +142,6 @@ async function handleExport() {
   }
 }
 
-async function handlePlay() {
-  if (!isAuthenticated.value || !game.value || actionLoading.value) return;
-  const targetId = game.value.id;
-  const request = generation;
-  actionLoading.value = true;
-  try {
-    await sessionsStore.startPlaying(targetId);
-    if (request === generation) await sessionsStore.fetchGameSessions(targetId);
-  } finally {
-    if (request === generation) actionLoading.value = false;
-  }
-}
-
 async function handleStop() {
   if (!isAuthenticated.value || !game.value || !myActiveSession.value || actionLoading.value) return;
   const targetId = game.value.id;
@@ -221,6 +213,11 @@ watch(() => store.current, (current) => {
 
 onMounted(() => {
   timer = setInterval(() => { now.value = Date.now(); }, 5000);
+  void getAuthConfig().then((config) => {
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(config.serverId)) {
+      launcherServerId.value = config.serverId;
+    }
+  }).catch(() => undefined);
 });
 
 onUnmounted(() => {
@@ -265,13 +262,11 @@ onUnmounted(() => {
           <section class="border-t border-base-300 pt-4 lg:shrink-0 lg:border-t-0 lg:pt-0" aria-label="Game controls">
             <div class="flex flex-wrap gap-2 lg:justify-end">
               <template v-if="isAuthenticated">
+                <a v-if="playUrl" class="btn btn-primary" :href="playUrl">Play</a>
+                <button v-else class="btn btn-primary" disabled title="Launcher unavailable: server identity could not be loaded">Play</button>
                 <button v-if="myActiveSession" class="btn btn-outline" :disabled="actionLoading" @click="handleStop">
                   <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
                   Stop Playing
-                </button>
-                <button v-else class="btn btn-primary" :disabled="actionLoading" @click="handlePlay">
-                  <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
-                  Play
                 </button>
               </template>
               <router-link v-else to="/login" class="btn btn-primary">Log in to play</router-link>
