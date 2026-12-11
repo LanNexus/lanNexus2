@@ -272,6 +272,10 @@ export const useServersStore = defineStore('servers', () => {
     return applyServerResponse(id, serversApi.installServer);
   }
 
+  function convertServer(id: number) {
+    return applyServerResponse(id, serversApi.convertServer);
+  }
+
   function uninstallServer(id: number) {
     return applyServerResponse(id, serversApi.uninstallServer);
   }
@@ -370,6 +374,7 @@ export const useServersStore = defineStore('servers', () => {
     invalidateDetailReads,
     createServer,
     updateServer,
+    convertServer,
     updateServerConfiguration,
     deleteServer,
     uploadArchive,

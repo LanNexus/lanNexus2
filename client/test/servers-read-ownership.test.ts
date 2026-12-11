@@ -56,6 +56,23 @@ afterEach(() => {
   api.defaults.adapter = originalAdapter;
 });
 
+test('conversion retains related server detail and updates the list', async () => {
+  const store = useServersStore();
+  const imported = { ...detail(1), sourceRepoId: 7, sourceServerId: 'remote' };
+  store.current = imported;
+  store.servers = [imported];
+  respond = request => {
+    expect(request.method).toBe('post');
+    expect(request.url).toBe('/servers/1/convert');
+    const { configs: _configs, game: _game, agent: _agent, ...row } = imported;
+    return { ...row, sourceRepoId: null, sourceServerId: null };
+  };
+  await store.convertServer(1);
+  expect(store.current?.sourceRepoId).toBeNull();
+  expect(store.current?.configs).toEqual(imported.configs);
+  expect(store.servers[0]?.sourceRepoId).toBeNull();
+});
+
 test('changing agents replaces the connection details and discards a pending query for the old host', async () => {
   const store = useServersStore();
   const oldAgent = { id: 1, name: 'Old host', ip: '127.0.0.1', status: 'online', apiPort: null };

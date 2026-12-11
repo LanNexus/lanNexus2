@@ -35,6 +35,7 @@ import {
   listServerLogs,
   createServer,
   cloneServer,
+  convertServer,
   updateServer,
   updateServerConfig,
   deleteServer,
@@ -95,6 +96,7 @@ serversRouter.patch('/:id/configuration', authenticate, moderatorOrAdmin, valida
 // Writes (admin only)
 serversRouter.post('/', authenticate, adminOnly, validate(createServerSchema), createServer);
 serversRouter.post('/:id/clone', authenticate, adminOnly, cloneServer);
+serversRouter.post('/:id/convert', authenticate, adminOnly, convertServer);
 serversRouter.patch('/:id', authenticate, adminOnly, validate(updateServerSchema), updateServer);
 serversRouter.delete('/:id', authenticate, adminOnly, deleteServer);
 

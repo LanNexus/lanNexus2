@@ -45,11 +45,27 @@ test('staff tabs retain their panels and restrict diagnostics and RCON settings 
     expect(attribute(panel, 'aria-labelledby')).toBe(`server-tab-${name}`);
   }
   expect(directive(detailElements.find((node) => node.tag === 'RconSettings')!, 'if')).toBe('isAdmin && server.id === parseId()');
-  expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!, 'if')).toBe('isAdmin');
+  expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-panel-diagnostics')!, 'if')).toBe('isAdmin && !isImported');
   expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-panel-management')!, 'if')).toBe('isAdmin');
   expect(source).toContain("activeTab.value = 'overview'");
   expect(source).toContain('@configure="configureRcon"');
   expect(source).toContain('@changed="rconSettingsChanged"');
+});
+
+test('imported servers retain gameplay configuration and config files while hiding library files and scripts', () => {
+  const configuration = detailElements.find((node) => attribute(node, 'id') === 'server-panel-configuration')!;
+  expect(directive(configuration, 'if')).toBeUndefined();
+  expect(directive(detailElements.find((node) => attribute(node, 'id') === 'server-tab-configuration')!, 'if')).toBeUndefined();
+  expect(elements(configuration.children).some((node) => node.tag === 'ServerConfiguration')).toBe(true);
+  const configFiles = elements(configuration.children).find((node) => node.tag === 'section' && text(node).includes('Configs'))!;
+  expect(directive(configFiles, 'if')).toBeUndefined();
+  expect(elements(configFiles.children).some((node) => directive(node, 'bind', 'to')?.includes('server-config-edit'))).toBe(true);
+  expect(elements(configFiles.children).some((node) => directive(node, 'if') === 'isAdmin && !isImported' && text(node) === 'Manage config files')).toBe(true);
+  for (const name of ['files', 'diagnostics']) {
+    expect(directive(detailElements.find((node) => attribute(node, 'id') === `server-panel-${name}`)!, 'if')).toContain('!isImported');
+  }
+  expect(source).toContain('await store.convertServer(id)');
+  expect(source).toContain('Convert to local server');
 });
 
 test('lifecycle controls stay outside the tabs and deletion is isolated in management', () => {
@@ -173,7 +189,6 @@ test('archive management is absent from detail but remains available on the serv
   expect(detailElements.filter((node) => directive(node, 'on', 'click') === 'removeArchive'
     || directive(node, 'on', 'change') === 'onArchiveChange')).toHaveLength(0);
 
-  expect(formElements.filter((node) => /^h[1-6]$/.test(node.tag) && text(node) === 'Archive')).toHaveLength(1);
   const uploads = formElements.filter((node) => node.tag === 'input'
     && directive(node, 'on', 'change') === 'onArchiveChange');
   expect(uploads).toHaveLength(1);

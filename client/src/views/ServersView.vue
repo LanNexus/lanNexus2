@@ -248,6 +248,7 @@ onUnmounted(() => {
                 >
                   {{ server.name }}
                 </router-link>
+                <span v-if="server.sourceRepoId != null" class="badge badge-sm badge-info ml-2">Imported</span>
               </td>
               <td class="text-sm opacity-80">{{ server.gameName || '-' }}</td>
               <td class="text-sm opacity-80">{{ server.agentName || '-' }}</td>
@@ -264,7 +265,7 @@ onUnmounted(() => {
               <td class="text-sm opacity-80">{{ server.currentPlayers ?? '-' }}</td>
               <td>
                 <a
-                  v-if="server.archive"
+                  v-if="server.archive && server.sourceRepoId == null"
                   :href="server.archive"
                   target="_blank"
                   rel="noopener"

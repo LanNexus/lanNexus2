@@ -30,16 +30,17 @@ const auth = useAuthStore();
 const toasts = useToastsStore();
 const isAdmin = computed(() => auth.user?.role === 'admin');
 const showStaffDetails = computed(() => isAdmin.value || auth.user?.role === 'moderator');
+const isImported = computed(() => store.current?.sourceRepoId != null);
 type DetailTab = 'overview' | 'configuration' | 'files' | 'console' | 'diagnostics' | 'management';
 const activeTab = ref<DetailTab>(route.name === 'server-config-edit' ? 'configuration' : route.query.tab === 'files' ? 'files' : 'overview');
 const rconConsole = ref<InstanceType<typeof RconConsole> | null>(null);
 const detailTabs = computed<{ key: DetailTab; label: string }[]>(() => [
   { key: 'overview', label: 'Overview' },
   { key: 'configuration', label: 'Configuration' },
-  { key: 'files', label: 'Files' },
+  ...(!isImported.value ? [{ key: 'files' as const, label: 'Files' }] : []),
   { key: 'console', label: 'Console' },
   ...(isAdmin.value ? [{ key: 'management' as const, label: 'Management' }] : []),
-  ...(isAdmin.value ? [{ key: 'diagnostics' as const, label: 'Diagnostics' }] : []),
+  ...(isAdmin.value && !isImported.value ? [{ key: 'diagnostics' as const, label: 'Diagnostics' }] : []),
 ]);
 
 async function configureRcon() {
@@ -59,6 +60,9 @@ function rconSettingsChanged(id: number) {
 watch(isAdmin, (admin) => {
   if (!admin && (activeTab.value === 'diagnostics' || activeTab.value === 'management')) activeTab.value = 'overview';
 });
+watch(isImported, (imported) => {
+  if (imported && ['files', 'diagnostics'].includes(activeTab.value)) activeTab.value = 'overview';
+}, { immediate: true });
 const { current: server, loading, configs, liveStatus } = storeToRefs(store);
 const gamedigType = computed(() => server.value?.gamedigType ?? server.value?.game?.gamedigType);
 
@@ -147,6 +151,8 @@ const statusLoading = ref(false);
 const deleting = ref(false);
 const exporting = ref(false);
 const cloning = ref(false);
+const showConvertModal = ref(false);
+const converting = ref(false);
 const lifecycleLoading = ref(false);
 const agentEditor = ref<{
   currentId: number | null;
@@ -433,6 +439,21 @@ async function handleClone() {
   }
 }
 
+async function handleConvert() {
+  const id = parseId();
+  if (!isAdmin.value || id === null || server.value?.id !== id || !isImported.value || converting.value) return;
+  converting.value = true;
+  error.value = '';
+  try {
+    await store.convertServer(id);
+    if (parseId() === id) showConvertModal.value = false;
+  } catch {
+    if (parseId() === id) error.value = 'Failed to convert server. Refresh the page before retrying.';
+  } finally {
+    if (parseId() === id) converting.value = false;
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   await loadServer();
@@ -446,6 +467,8 @@ watch(
     error.value = '';
     statusError.value = '';
     activeTab.value = 'overview';
+    showConvertModal.value = false;
+    converting.value = false;
     agentEditor.value = null;
     store.clearCurrent();
     await loadServer();
@@ -814,7 +837,7 @@ onUnmounted(() => {
           </div>
           <p v-else class="text-sm opacity-50 mt-2">No configs uploaded.</p>
 
-          <router-link v-if="isAdmin" :to="`/servers/${server.id}/edit#config-files-title`" class="btn btn-sm btn-outline self-start mt-3">
+          <router-link v-if="isAdmin && !isImported" :to="`/servers/${server.id}/edit#config-files-title`" class="btn btn-sm btn-outline self-start mt-3">
             Manage config files
           </router-link>
         </div>
@@ -828,7 +851,11 @@ onUnmounted(() => {
 
       <input id="server-tab-management" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="management" autocomplete="off" class="tab" aria-label="Management" />
       <div v-if="isAdmin" id="server-panel-management" role="tabpanel" aria-labelledby="server-tab-management" class="tab-content border-base-300 bg-base-100 p-6">
-        <section class="mb-6" aria-labelledby="server-management-heading">
+        <section v-if="isImported" class="mb-6" aria-labelledby="server-convert-heading">
+          <h2 id="server-convert-heading" class="text-lg font-semibold">Make this server your own</h2>
+          <button class="btn btn-outline mt-4" @click="showConvertModal = true">Convert to local server</button>
+        </section>
+        <section v-else class="mb-6" aria-labelledby="server-management-heading">
           <h2 id="server-management-heading" class="text-lg font-semibold">Server management</h2>
           <p class="mt-1 text-sm text-base-content/60">Create copies, update settings, or download a portable server export.</p>
           <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -876,8 +903,10 @@ onUnmounted(() => {
       <RconConsole v-if="showStaffDetails && server.id === parseId()" :key="server.id" ref="rconConsole" :server="server" :is-admin="isAdmin" @configure="configureRcon" />
       </div>
 
-      <input id="server-tab-files" v-model="activeTab" type="radio" name="server-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
-      <div id="server-panel-files" role="tabpanel" aria-labelledby="server-tab-files" class="tab-content border-base-300 bg-base-100 p-6">
+      <LibraryFileAttachments v-if="isImported && server.id === parseId()" hidden :target="{ kind: 'server', id: server.id }" @update:attached="attachedLibraryFiles = $event" />
+
+      <input v-if="!isImported" id="server-tab-files" v-model="activeTab" type="radio" name="server-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
+      <div v-if="!isImported" id="server-panel-files" role="tabpanel" aria-labelledby="server-tab-files" class="tab-content border-base-300 bg-base-100 p-6">
       <LibraryFileAttachments
         v-if="server.id === parseId()"
         :target="{ kind: 'server', id: server.id }"
@@ -888,8 +917,8 @@ onUnmounted(() => {
       />
       </div>
 
-      <input id="server-tab-diagnostics" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="diagnostics" autocomplete="off" class="tab" aria-label="Diagnostics" />
-      <div v-if="isAdmin" id="server-panel-diagnostics" role="tabpanel" aria-labelledby="server-tab-diagnostics" class="tab-content border-base-300 bg-base-100 p-6">
+      <input id="server-tab-diagnostics" v-if="isAdmin && !isImported" v-model="activeTab" type="radio" name="server-detail-tabs" value="diagnostics" autocomplete="off" class="tab" aria-label="Diagnostics" />
+      <div v-if="isAdmin && !isImported" id="server-panel-diagnostics" role="tabpanel" aria-labelledby="server-tab-diagnostics" class="tab-content border-base-300 bg-base-100 p-6">
       <ServerLogs v-if="isAdmin" :key="server.id" :server-id="server.id" :agent-id="server.agentId" />
 
       <RunScriptPreviews
@@ -907,6 +936,20 @@ onUnmounted(() => {
 
     <div v-else class="text-center py-12 opacity-60">Server not found.</div>
   </PageLayout>
+  <div v-if="showConvertModal && isAdmin && isImported" class="modal modal-open" role="dialog" aria-modal="true" aria-labelledby="server-convert-title">
+    <div class="modal-box">
+      <h3 id="server-convert-title" class="font-bold text-lg">Convert to local server</h3>
+      <p class="py-4">Make <strong>{{ server?.name }}</strong> a local server? Its imported badge and repository tracking will be removed. Its agent, configuration, files, scripts, and running state will remain unchanged.</p>
+      <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" :disabled="converting" @click="showConvertModal = false">Cancel</button>
+        <button class="btn btn-primary" :disabled="converting" @click="handleConvert">
+          <span v-if="converting" class="loading loading-spinner loading-sm"></span>
+          Convert to local server
+        </button>
+      </div>
+    </div>
+  </div>
   <router-view />
   </div>
 </template>

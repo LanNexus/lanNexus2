@@ -212,6 +212,18 @@ export const useGamesStore = defineStore('games', () => {
     return updated;
   }
 
+  async function takeOverGame(id: string) {
+    const updated = await gamesApi.takeOverGame(id);
+    if ((detailId ?? current.value?.id) === id) {
+      detailRequest++;
+      current.value = updated;
+    }
+    const index = games.value.findIndex((game) => game.id === id);
+    if (index !== -1) games.value[index] = updated;
+    refreshGames();
+    return updated;
+  }
+
   async function deleteGame(id: string) {
     await gamesApi.deleteGame(id);
     games.value = games.value.filter((g) => g.id !== id);
@@ -414,6 +426,7 @@ export const useGamesStore = defineStore('games', () => {
     fetchGame,
     createGame,
     updateGame,
+    takeOverGame,
     deleteGame,
     uploadImages,
     uploadArchive,

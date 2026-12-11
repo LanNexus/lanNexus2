@@ -14,8 +14,10 @@ import { wsService } from '../src/services/websocket';
 // Mount the real compiled views with real Router/Pinia and a memory renderer.
 // Heavy child widgets are boundaries: their received identity and emitted actions
 // are exercised here; their own rendering is covered by their component tests.
-type Element = { type: string; text: string; props: Record<string, any>; children: Element[]; parent: Element | null };
-function element(type: string, text = ''): Element { return { type, text, props: {}, children: [], parent: null }; }
+type Element = { type: string; text: string; props: Record<string, any>; children: Element[]; parent: Element | null; addEventListener: () => void; removeEventListener: () => void };
+function element(type: string, text = ''): Element {
+  return { type, text, props: {}, children: [], parent: null, addEventListener() {}, removeEventListener() {} };
+}
 const renderer = Vue.createRenderer<Element, Element>({
   createElement: element,
   createText: text => element('#text', text),
@@ -183,6 +185,35 @@ test('reused edit route removes A attachment-bearing form while B loads, then mo
   expect(page.form()?.props.mount).not.toBe(first.props.mount);
 });
 
+test('imported games use curated detail until an admin confirms takeover', async () => {
+  const imported = { ...game('A'), sourceRepoId: 3, sourceGameId: 'remote', needsKey: true };
+  const page = await view('detail', request => request.url?.endsWith('/sessions') ? []
+    : request.method === 'post' ? { ...imported, sourceRepoId: null, sourceGameId: null } : imported);
+  await settle();
+  expect(nodes(page.root).some(node => node.props.id === 'game-tab-files')).toBe(false);
+  expect(nodes(page.root).some(node => node.props.id === 'game-tab-scripts')).toBe(false);
+  expect(nodes(page.root).some(node => node.props.id === 'game-tab-configuration')).toBe(false);
+  expect(nodes(page.root).some(node => node.type === 'game-keys')).toBe(true);
+  expect(page.attachments()).toEqual([]);
+  page.button('Convert to local game').props.onClick(); await settle();
+  expect(text(page.root)).toContain('repository tracking will be removed');
+  expect(page.requests.filter(request => request.method === 'post')).toEqual([]);
+  page.button('Convert to local game', true).props.onClick(); await settle();
+  expect(page.requests.find(request => request.method === 'post')?.url).toBe('/games/A/take-over');
+  expect(nodes(page.root).some(node => node.props.id === 'game-tab-files')).toBe(true);
+  expect(nodes(page.root).some(node => node.props.id === 'game-tab-scripts')).toBe(true);
+  expect(page.attachments()[0]?.props.target).toEqual({ kind: 'game', id: 'A' });
+  expect(text(page.root)).toContain('Edit game');
+});
+
+test('direct edit links redirect imported games to their detail', async () => {
+  const page = await view('edit', request => request.url?.endsWith('/sessions') ? []
+    : { ...game('A'), sourceRepoId: 3 });
+  await settle();
+  expect(page.router.currentRoute.value.fullPath).toBe('/games/A');
+  expect(page.form()).toBeUndefined();
+});
+
 test('failed B edit read cannot expose the previously loaded A form or submit it', async () => {
   const page = await view('edit'); await settle();
   page.controls.respond = async () => { throw { response: { data: { message: 'B unavailable' } } }; };
@@ -237,7 +268,7 @@ test('reused detail route hides A controls during B read and targets B attachmen
   expect(text(page.root)).not.toContain('Player A');
   page.button('Stop Playing').props.onClick(); await settle();
   expect(page.requests.filter(request => request.method === 'patch').map(request => request.url)).toEqual(['/games/B/sessions/2']);
-  page.button('Delete').props.onClick(); await settle();
+  page.button('Delete game').props.onClick(); await settle();
   page.button('Delete', true).props.onClick(); await settle();
   expect(page.requests.filter(request => request.method === 'delete').map(request => request.url)).toEqual(['/games/B']);
 });
@@ -281,7 +312,7 @@ test('late A deletion cannot navigate away from B or expose A controls', async (
   const deletion = deferred<unknown>();
   page.controls.respond = request => request.method === 'delete' ? deletion.promise
     : request.url?.endsWith('/sessions') ? [session('B')] : game('B');
-  page.button('Delete').props.onClick(); await settle();
+  page.button('Delete game').props.onClick(); await settle();
   page.button('Delete', true).props.onClick(); await settle();
   expect(page.requests.find(request => request.method === 'delete')?.url).toBe('/games/A');
   await page.go('B');

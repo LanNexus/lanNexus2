@@ -440,6 +440,15 @@ async function loadServerForEdit(generation = routeGeneration.value) {
   const server = await request;
   if (generation !== routeGeneration.value || !isEdit.value || parseServerId() !== id) return;
   if (server) {
+    if (server.sourceRepoId != null) {
+      navigatingAfterSave = true;
+      try {
+        await router.replace(`/servers/${id}`);
+      } finally {
+        navigatingAfterSave = false;
+      }
+      return;
+    }
     applyServer(server);
   } else {
     formError.value = 'Server not found.';

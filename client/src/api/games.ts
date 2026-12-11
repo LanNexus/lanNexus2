@@ -192,6 +192,11 @@ export async function upgradeGameRepository(id: string, target: GameRepositoryUp
   return data;
 }
 
+export async function takeOverGame(id: string) {
+  const { data } = await api.post<Game>(`/games/${encodeURIComponent(id)}/take-over`);
+  return data;
+}
+
 export async function createGame(payload: GameInput) {
   const { data } = await api.post<Game>('/games', payload);
   return data;

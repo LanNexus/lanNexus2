@@ -35,6 +35,7 @@ import {
   uploadGameArchive,
   listGames,
   getGame,
+  takeOverGame,
   getGameStatus,
   exportGameController,
   createGame,
@@ -81,6 +82,7 @@ gamesRouter.post('/:id/get-or-start', authenticate, getOrStart);
 const adminOnly = authorize(role(ROLES.ADMIN));
 gamesRouter.get('/:id/repository-upgrade', repositoryUpgradeNoStore, authenticate, adminOnly, getGameRepositoryUpgrade);
 gamesRouter.post('/:id/repository-upgrade', repositoryUpgradeNoStore, authenticate, adminOnly, validate(gameRepositoryUpgradeSchema), upgradeGameRepository);
+gamesRouter.post('/:id/take-over', authenticate, adminOnly, takeOverGame);
 
 const libraryFilesNoStore: RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');

@@ -25,7 +25,13 @@ watch(id, async (targetId) => {
   loading.value = true;
   try {
     const result = await store.fetchGame(targetId);
-    if (request === generation && result?.id === targetId) loadedGame.value = result;
+    if (request === generation && result?.id === targetId) {
+      if (result.sourceRepoId != null) {
+        await router.replace(`/games/${targetId}`);
+      } else {
+        loadedGame.value = result;
+      }
+    }
   } catch (cause: unknown) {
     if (request === generation) error.value = (cause as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Failed to load game';
   } finally {

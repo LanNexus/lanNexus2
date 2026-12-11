@@ -150,6 +150,15 @@ test('direct deep link fetches server metadata and opens only the associated fil
   expect(page.saves[1]?.payload.revision).toBe('revision-2');
 });
 
+test('imported server config edit links open the associated file', async () => {
+  const page = editor({ metadata: { id: 7, name: 'Imported', sourceRepoId: 4,
+    configs: [{ id: 11, serverId: 7, name: 'server.cfg', url: '/server.cfg' }] } });
+  await settle();
+  expect(page.redirects).toEqual([]);
+  expect(page.reads).toEqual([{ id: 7, configId: 11 }]);
+  expect(page.state.fileDraft.value).toBe('port=1234\n');
+});
+
 test('opening from a loaded server reuses its metadata without replacing the underlying detail', async () => {
   const page = editor({ cached: true });
   await settle();

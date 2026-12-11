@@ -116,6 +116,22 @@ export async function getGame(req: Request) {
   return GameResource.make(game);
 }
 
+export async function takeOverGame(req: Request, res: Response) {
+  const id = String(req.params.id);
+  const [game] = await db.update(games).set({
+    sourceRepoId: null,
+    sourceGameId: null,
+    sourceRepoGeneration: null,
+    sourceRevision: null,
+    sourceRevisionDigest: null,
+  }).where(eq(games.id, id)).returning();
+  if (!game) throw new NotFoundError('Game not found');
+  const resource = GameResource.make(game);
+  broadcast({ type: 'game:updated', payload: resource as never });
+  res.status(200);
+  return resource;
+}
+
 export async function getGameStatus(req: Request) {
   const id = String(req.params.id);
   const query = req.query as unknown as GameStatusQueryInput;

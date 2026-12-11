@@ -30,7 +30,7 @@ if (process.env.GAME_HOOK_TEST_CHILD !== '1') {
   const { Database } = await import('bun:sqlite');
   const { createApp } = await import('@/app');
   const { db } = await import('@/db/client');
-  const { games, repos, users } = await import('@/db/schema');
+  const { agents, games, repos, serverConfigs, servers, users } = await import('@/db/schema');
   const { createSession } = await import('@/auth/session');
   const { createGameSchema, updateGameSchema, importGameSchema } = await import('@/modules/games/games.validation');
   const { repoManifestSchema, buildGameInsert } = await import('@/modules/repos/importer/manifest-map');
@@ -66,6 +66,52 @@ if (process.env.GAME_HOOK_TEST_CHILD !== '1') {
   afterAll(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('lets only admins convert a repository game without changing its content', async () => {
+    const game = await create(scripts);
+    db.update(games).set({ sourceRepoId: 7, sourceGameId: 'remote-game', sourceRepoGeneration: 'generation',
+      sourceRevision: 2, sourceRevisionDigest: 'digest', archive: '/uploads/games/archives/example.zip' })
+      .where(eq(games.id, game.id)).run();
+    const user = db.insert(users).values({ email: 'player@example.test', role: 'user' }).returning().get()!;
+    const userToken = (await createSession(user.id)).token;
+    expect((await fetch(`${origin}/${game.id}/take-over`, { method: 'POST' })).status).toBe(401);
+    expect((await fetch(`${origin}/${game.id}/take-over`, { method: 'POST', headers: { Cookie: `session=${userToken}` } })).status).toBe(403);
+    expect(stored(game.id).sourceRepoId).toBe(7);
+    const response = await request(`${origin}/${game.id}/take-over`, 'POST');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: game.id, sourceRepoId: null, sourceGameId: null,
+      sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    expect(stored(game.id)).toMatchObject({ ...scripts, archive: '/uploads/games/archives/example.zip',
+      sourceRepoId: null, sourceGameId: null, sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    expect((await request(`${origin}/missing/take-over`, 'POST')).status).toBe(404);
+  });
+
+  it('converts only server provenance and keeps agent, runtime state and config files', async () => {
+    const game = await create();
+    const agent = db.insert(agents).values({ name: 'Conversion host', os: 'Linux', ip: '192.0.2.1' }).returning().get()!;
+    const server = db.insert(servers).values({ name: 'Curated server', gameId: game.id, agentId: agent.id,
+      sourceRepoId: 7, sourceServerId: 'remote', sourceRepoGeneration: 'generation', sourceRevision: 3,
+      sourceRevisionDigest: 'digest', status: 'running', isInstalled: true, pid: 123, play: 'run();',
+      playBlockly: { blocks: { blocks: [] } }, serverConfig: { mode: 'custom' }, archive: '/archive.zip' }).returning().get()!;
+    const config = db.insert(serverConfigs).values({ serverId: server.id, name: 'Config', filename: 'server.cfg',
+      path: '/test/server.cfg', url: '/uploads/servers/configs/server.cfg' }).returning().get()!;
+    const player = db.insert(users).values({ email: 'server-player@example.test', role: 'user' }).returning().get()!;
+    const token = (await createSession(player.id)).token;
+    const url = `${origin.replace(/\/games$/, '/servers')}/${server.id}/convert`;
+    expect((await fetch(url, { method: 'POST' })).status).toBe(401);
+    expect((await fetch(url, { method: 'POST', headers: { Cookie: `session=${token}` } })).status).toBe(403);
+    expect(db.select().from(servers).where(eq(servers.id, server.id)).get()?.sourceRepoId).toBe(7);
+    const response = await request(url, 'POST');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: server.id, gameName: 'Hook game', agentName: agent.name,
+      sourceRepoId: null, sourceServerId: null, sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    expect(db.select().from(servers).where(eq(servers.id, server.id)).get()).toMatchObject({
+      agentId: agent.id, status: 'running', isInstalled: true, pid: 123, play: 'run();',
+      playBlockly: { blocks: { blocks: [] } }, serverConfig: { mode: 'custom' }, archive: '/archive.zip',
+      sourceRepoId: null, sourceServerId: null, sourceRepoGeneration: null, sourceRevision: null, sourceRevisionDigest: null });
+    expect(db.select().from(serverConfigs).where(eq(serverConfigs.id, config.id)).get()).toEqual(config);
+    expect((await request(url.replace(`/${server.id}/`, '/999999/'), 'POST')).status).toBe(404);
   });
 
   it('adds nullable game-only columns without rewriting legacy raw scripts', async () => {

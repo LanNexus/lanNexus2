@@ -43,6 +43,28 @@ function agentSummary(agent: Agent | undefined) {
   return { id, name, ip, status, apiPort };
 }
 
+export async function convertServer(req: Request, res: Response) {
+  const id = parseServerId(String(req.params.id));
+  const [server] = await db.update(servers).set({
+    sourceRepoId: null,
+    sourceServerId: null,
+    sourceRepoGeneration: null,
+    sourceRevision: null,
+    sourceRevisionDigest: null,
+  }).where(eq(servers.id, id)).returning();
+  if (!server) throw new NotFoundError('Server not found');
+  const [game] = await db.select({ name: games.name }).from(games).where(eq(games.id, server.gameId)).limit(1);
+  const [agent] = server.agentId
+    ? await db.select().from(agents).where(eq(agents.id, server.agentId)).limit(1)
+    : [undefined];
+  const resource = ServerResource.make({ ...server, gameName: game?.name, agentName: agent?.name,
+    agentIp: agent?.ip, agentStatus: agent?.status });
+  broadcast({ type: 'server:updated', payload: resource as never });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.status(200);
+  return resource;
+}
+
 /** Stream a file through SHA-256 without buffering it (archives can be huge). */
 async function sha256File(path: string, signal?: AbortSignal): Promise<string> {
   const hash = crypto.createHash('sha256');

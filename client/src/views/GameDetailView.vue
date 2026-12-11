@@ -30,6 +30,7 @@ const gameSessions = computed(() => game.value
 
 const isAdmin = computed(() => user.value?.role === 'admin');
 const isAuthenticated = computed(() => !!user.value);
+const isImported = computed(() => game.value?.sourceRepoId != null);
 type DetailTab = 'overview' | 'configuration' | 'files' | 'scripts' | 'management';
 const validTabs: DetailTab[] = ['overview', 'configuration', 'files', 'scripts', 'management'];
 const requestedTab = route.query.tab as DetailTab;
@@ -37,6 +38,8 @@ const activeTab = ref<DetailTab>(validTabs.includes(requestedTab) && (requestedT
 
 let generation = 0;
 const showDeleteModal = ref(false);
+const showTakeOverModal = ref(false);
+const takingOver = ref(false);
 const deleting = ref(false);
 const actionLoading = ref(false);
 const exporting = ref(false);
@@ -101,6 +104,25 @@ async function refreshAfterUpgrade() {
   }
 }
 
+async function handleTakeOver() {
+  if (!isAdmin.value || !game.value || !isImported.value || takingOver.value) return;
+  const targetId = game.value.id;
+  const request = generation;
+  takingOver.value = true;
+  error.value = '';
+  try {
+    const result = await store.takeOverGame(targetId);
+    if (request === generation) {
+      loadedGame.value = result;
+      showTakeOverModal.value = false;
+    }
+  } catch {
+    if (request === generation) error.value = 'Failed to convert game. Refresh the page before retrying.';
+  } finally {
+    if (request === generation) takingOver.value = false;
+  }
+}
+
 async function handleExport() {
   if (!isAdmin.value || !game.value || exporting.value) return;
   const targetId = game.value.id;
@@ -161,6 +183,8 @@ watch(id, async (targetId) => {
   loadedGame.value = null;
   error.value = '';
   showDeleteModal.value = false;
+  showTakeOverModal.value = false;
+  takingOver.value = false;
   deleting.value = false;
   exporting.value = false;
   actionLoading.value = false;
@@ -179,6 +203,10 @@ watch(id, async (targetId) => {
 
 watch(isAdmin, (admin) => {
   if (!admin && activeTab.value === 'management') activeTab.value = 'overview';
+});
+
+watch(isImported, (imported) => {
+  if (imported && ['configuration', 'files', 'scripts'].includes(activeTab.value)) activeTab.value = 'overview';
 });
 
 // Keep live updates for the verified record, never another route's late result.
@@ -275,10 +303,11 @@ onUnmounted(() => {
               </div>
             </div>
           </section>
+          <GameKeys v-if="isImported && game.needsKey" :key="game.id" :game-id="game.id" class="mt-6" />
         </div>
 
-        <input id="game-tab-configuration" v-model="activeTab" type="radio" name="game-detail-tabs" value="configuration" autocomplete="off" class="tab" aria-label="Configuration" />
-        <div id="game-panel-configuration" role="tabpanel" aria-labelledby="game-tab-configuration" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+        <input v-if="!isImported" id="game-tab-configuration" v-model="activeTab" type="radio" name="game-detail-tabs" value="configuration" autocomplete="off" class="tab" aria-label="Configuration" />
+        <div v-if="!isImported" id="game-panel-configuration" role="tabpanel" aria-labelledby="game-tab-configuration" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <section class="min-w-0" aria-labelledby="game-details-heading">
               <h2 id="game-details-heading" class="mb-3 text-lg font-semibold">Details</h2>
@@ -361,8 +390,8 @@ onUnmounted(() => {
           <GameKeys v-if="game.needsKey" :key="game.id" :game-id="game.id" class="mt-4" />
         </div>
 
-        <input id="game-tab-files" v-model="activeTab" type="radio" name="game-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
-        <div id="game-panel-files" role="tabpanel" aria-labelledby="game-tab-files" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+        <input v-if="!isImported" id="game-tab-files" v-model="activeTab" type="radio" name="game-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
+        <div v-if="!isImported" id="game-panel-files" role="tabpanel" aria-labelledby="game-tab-files" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
           <section v-if="game.archive" class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-base-300 pb-5" aria-labelledby="game-archive-heading">
             <div><h2 id="game-archive-heading" class="font-semibold">Game archive</h2><p class="text-sm text-base-content/60">Download the game package.</p></div>
             <a :href="game.archive" target="_blank" rel="noopener" class="btn btn-outline">Download archive</a>
@@ -370,8 +399,8 @@ onUnmounted(() => {
           <LibraryFileAttachments v-if="game.id === route.params.id" :key="`${game.id}:${attachmentsRevision}`" :target="{ kind: 'game', id: game.id }" flat />
         </div>
 
-        <input id="game-tab-scripts" v-model="activeTab" type="radio" name="game-detail-tabs" value="scripts" autocomplete="off" class="tab" aria-label="Scripts" />
-        <div id="game-panel-scripts" role="tabpanel" aria-labelledby="game-tab-scripts" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+        <input v-if="!isImported" id="game-tab-scripts" v-model="activeTab" type="radio" name="game-detail-tabs" value="scripts" autocomplete="off" class="tab" aria-label="Scripts" />
+        <div v-if="!isImported" id="game-panel-scripts" role="tabpanel" aria-labelledby="game-tab-scripts" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
           <RunScriptPreviews :key="game.id" :record="game" include-join />
           <p v-if="!hasScripts" class="text-sm text-base-content/60">No run scripts or Blockly workspaces are configured for this game.</p>
         </div>
@@ -379,7 +408,11 @@ onUnmounted(() => {
         <input v-if="isAdmin" id="game-tab-management" v-model="activeTab" type="radio" name="game-detail-tabs" value="management" autocomplete="off" class="tab" aria-label="Management" />
         <div v-if="isAdmin" id="game-panel-management" role="tabpanel" aria-labelledby="game-tab-management" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
           <GameRepositoryUpgrade :key="game.id" :game-id="game.id" :game-name="game.name" @changed="refreshAfterUpgrade" />
-          <section class="mt-6 border-t border-base-300 pt-6" aria-labelledby="game-management-heading">
+          <section v-if="isImported" class="mt-6 border-t border-base-300 pt-6" aria-labelledby="game-take-over-heading">
+            <h2 id="game-take-over-heading" class="text-lg font-semibold">Make this game your own</h2>
+            <button class="btn btn-outline mt-4" @click="showTakeOverModal = true">Convert to local game</button>
+          </section>
+          <section v-if="!isImported" class="mt-6 border-t border-base-300 pt-6" aria-labelledby="game-management-heading">
             <h2 id="game-management-heading" class="text-lg font-semibold">Game management</h2>
             <div class="mt-4 flex flex-wrap gap-2">
               <router-link :to="`/games/${game.id}/edit`" class="btn btn-outline">Edit game</router-link>
@@ -402,6 +435,21 @@ onUnmounted(() => {
       Game not found.
     </div>
   </PageLayout>
+
+  <div v-if="showTakeOverModal && isAdmin && isImported" class="modal modal-open" role="dialog" aria-modal="true" aria-labelledby="game-take-over-title">
+    <div class="modal-box">
+      <h3 id="game-take-over-title" class="font-bold text-lg">Convert to local game</h3>
+      <p class="py-4">Make <strong>{{ game?.name }}</strong> a local game? Its imported badge and repository tracking will be removed, and repository upgrades will no longer be available. Its existing files, scripts, and settings will remain editable.</p>
+      <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" :disabled="takingOver" @click="showTakeOverModal = false">Cancel</button>
+        <button class="btn btn-primary" :disabled="takingOver" @click="handleTakeOver">
+          <span v-if="takingOver" class="loading loading-spinner loading-sm"></span>
+          Convert to local game
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- Delete confirmation modal -->
   <div v-if="showDeleteModal" class="modal modal-open">

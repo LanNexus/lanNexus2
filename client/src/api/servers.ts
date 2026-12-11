@@ -294,6 +294,11 @@ export async function cloneServer(id: number) {
   return data;
 }
 
+export async function convertServer(id: number) {
+  const { data } = await api.post<Server>(`/servers/${id}/convert`);
+  return data;
+}
+
 export async function updateServer(id: number, payload: UpdateServerPayload) {
   const { data } = await api.patch<Server & { agent?: ServerAgent | null }>(`/servers/${id}`, payload);
   return data;
