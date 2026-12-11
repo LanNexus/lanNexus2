@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/bun-sqlite';
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
 import type { Request, Response } from 'express';
 import * as schema from '../../db/schema';
-import { agents } from '../../db/schema';
+import { agents, games, serverReadiness, servers } from '../../db/schema';
 import { ConflictError, UnauthorizedError } from '../../shared/errors';
 import { hashToken } from '../../auth/crypto';
 
@@ -19,8 +19,9 @@ migrate(db, { migrationsFolder: path.join(import.meta.dir, '../../db/migrations'
 
 mock.module('../../db/client', () => ({ db }));
 
-const { registerAgent } = await import('./agents.controller');
+const { deleteAgent, registerAgent } = await import('./agents.controller');
 const { agentAuth, extractAgentToken } = await import('../../middleware/agent-auth');
+const { recoverUnassignedServers } = await import('../servers/servers.readiness');
 
 function registerRequest(
   body: Record<string, unknown>,
@@ -142,6 +143,57 @@ describe('registerAgent', () => {
     )) as { agent: Record<string, unknown> };
 
     expect(result.agent.ip).toBe('127.0.0.1');
+  });
+});
+
+describe('deleteAgent', () => {
+  it('unassigns servers and clears lifecycle state when their agent is deleted', async () => {
+    const [agent] = await db.insert(agents).values({
+      name: 'Deleted Agent', os: 'linux', ip: '192.168.1.30',
+    }).returning();
+    const [game] = await db.insert(games).values({ id: crypto.randomUUID(), name: 'Deleted Agent Game', type: 'Custom' }).returning();
+    const [server] = await db.insert(servers).values({
+      name: 'Stuck Server', gameId: game!.id, agentId: agent!.id,
+      status: 'stopping', installStatus: 'installing', isInstalled: true,
+      pid: 1234, currentPlayers: 3, autoStart: true,
+    }).returning();
+    await db.insert(serverReadiness).values({ serverId: server!.id, attemptId: 'old-attempt', deadlineMs: Date.now() });
+
+    await deleteAgent({ params: { id: String(agent!.id) } } as unknown as Request);
+
+    const [updated] = await db.select().from(servers).where(eq(servers.id, server!.id));
+    expect(updated).toMatchObject({
+      agentId: null, status: 'stopped', installStatus: 'idle', isInstalled: false,
+      pid: null, currentPlayers: null, autoStart: false,
+    });
+    expect(await db.select().from(serverReadiness).where(eq(serverReadiness.serverId, server!.id))).toHaveLength(0);
+  });
+
+  it('repairs previously unassigned servers without altering assigned servers', async () => {
+    const [agent] = await db.insert(agents).values({
+      name: 'Remaining Agent', os: 'linux', ip: '192.168.1.31',
+    }).returning();
+    const [game] = await db.insert(games).values({ id: crypto.randomUUID(), name: 'Orphan Game', type: 'Custom' }).returning();
+    const [orphan] = await db.insert(servers).values({
+      name: 'Previously Orphaned', gameId: game!.id, status: 'stopping',
+      installStatus: 'installing', isInstalled: true, pid: 1234, currentPlayers: 2, autoStart: true,
+    }).returning();
+    const [assigned] = await db.insert(servers).values({
+      name: 'Still Assigned', gameId: game!.id, agentId: agent!.id,
+      status: 'running', isInstalled: true, pid: 4321,
+    }).returning();
+    await db.insert(serverReadiness).values({ serverId: orphan!.id, attemptId: 'orphan-attempt', deadlineMs: Date.now() });
+
+    expect(recoverUnassignedServers()).toBe(1);
+    const [updated] = await db.select().from(servers).where(eq(servers.id, orphan!.id));
+    expect(updated).toMatchObject({
+      agentId: null, status: 'stopped', installStatus: 'idle', isInstalled: false,
+      pid: null, currentPlayers: null, autoStart: false,
+    });
+    expect(await db.select().from(serverReadiness).where(eq(serverReadiness.serverId, orphan!.id))).toHaveLength(0);
+    const [untouched] = await db.select().from(servers).where(eq(servers.id, assigned!.id));
+    expect(untouched).toMatchObject({ agentId: agent!.id, status: 'running', isInstalled: true, pid: 4321 });
+    expect(recoverUnassignedServers()).toBe(0);
   });
 });
 

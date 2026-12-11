@@ -8,6 +8,7 @@ export interface ServerLibraryFile {
 }
 
 export interface ServerWorkspaceContext {
+    launchVariables?: string[];
     serverConfigs?: ServerConfig[];
     serverConfigFields?: { key: string }[];
     serverLibraryFiles?: ServerLibraryFile[];
@@ -41,6 +42,21 @@ function serverContextOwner(workspace: Blockly.Workspace): Blockly.Workspace {
 
 export function getWorkspaceServerContext(workspace: Blockly.Workspace): ServerWorkspaceContext | undefined {
     return contexts.get(serverContextOwner(workspace));
+}
+
+export function workspaceVariableOptions(block: Blockly.Block): [string, string][] {
+    const owner = serverContextOwner(block.workspace);
+    const names = new Set(getWorkspaceServerContext(owner)?.launchVariables ?? []);
+    for (const variable of owner.getAllBlocks(false)) {
+        if (variable.type !== 'set_variable' && variable.type !== 'for_index') continue;
+        const name = variable.getFieldValue('VAR_NAME')?.trim();
+        if (name) names.add(name);
+    }
+    const options: [string, string][] = [...names].map(name => [name, name]);
+    const selected = block.getFieldValue('VAR_NAME') as string | null;
+    if (selected && selected !== '__none__' && !names.has(selected)) options.push([`${selected} (unavailable)`, selected]);
+    if (!options.length || selected === '__none__') options.push(['(no variable selected)', '__none__']);
+    return options;
 }
 
 export function serverContextOptions(block: Blockly.Block, fieldName: string): [string, string][] {
@@ -86,6 +102,7 @@ export class ServerContextDropdown extends Blockly.FieldDropdown {
 /** Refresh labels/options only: no workspace reload, undo entry, or field-value change. */
 export function setWorkspaceServerContext(workspace: Blockly.Workspace, context: ServerWorkspaceContext): void {
     contexts.set(serverContextOwner(workspace), {
+        launchVariables: context.launchVariables ? [...new Set(context.launchVariables)] : undefined,
         serverConfigs: context.serverConfigs?.map(({ name, url }) => ({ name, url })),
         serverConfigFields: context.serverConfigFields?.map(({ key }) => ({ key })),
         serverLibraryFiles: context.serverLibraryFiles?.map(file => ({ ...file })),
@@ -101,12 +118,13 @@ export function setWorkspaceServerContext(workspace: Blockly.Workspace, context:
             for (const block of target.getAllBlocks(false)) {
                 const fieldName = block.type === 'download_server_config' ? 'CONFIG_NAME'
                     : block.type === 'download_library_file' ? 'LIBRARY_FILE_ID'
-                    : block.type === 'get_config_value' ? 'CONFIG_KEY' : null;
+                    : block.type === 'get_config_value' ? 'CONFIG_KEY'
+                    : block.type === 'get_variable' || block.type === 'assign_variable' ? 'VAR_NAME' : null;
                 if (!fieldName) continue;
                 const field = block.getField(fieldName);
                 if (!(field instanceof Blockly.FieldDropdown)) continue;
                 const selected = field.getValue();
-                field.setOptions(() => serverContextOptions(block, fieldName));
+                field.setOptions(() => fieldName === 'VAR_NAME' ? workspaceVariableOptions(block) : serverContextOptions(block, fieldName));
                 if (selected !== null) field.setValue(selected);
             }
         }

@@ -863,12 +863,13 @@ export function generateHeadlessCode(
     }
 }
 
-export function getHeadlessBlockCatalog(editorType: 'game' | 'server', operation?: ScriptOperation) {
+export function getHeadlessBlockCatalog(editorType: 'game' | 'server', operation?: ScriptOperation, context: import('./server-context').ServerWorkspaceContext = {}) {
     ensureRegistered(Blockly);
     const workspace = new Blockly.Workspace();
     Blockly.Events.disable();
     try {
-        const toolbox = createToolboxConfig({ editorType, operation }) as Blockly.utils.toolbox.ToolboxInfo;
+        setWorkspaceServerContext(workspace, context);
+        const toolbox = createToolboxConfig({ editorType, operation, ...context }) as Blockly.utils.toolbox.ToolboxInfo;
         const categories = [
             { kind: 'category' as const, name: 'Workspace', contents: [
                 { kind: 'block' as const, type: 'start_block' },

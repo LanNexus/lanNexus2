@@ -4,6 +4,7 @@ import { isAxiosError } from 'axios';
 import * as gamesApi from '../api/games';
 import type {
   Game,
+  GameInput,
   ListGamesParams,
   PaginatedGames,
   FinderGame,
@@ -190,13 +191,13 @@ export const useGamesStore = defineStore('games', () => {
     }
   }
 
-  async function createGame(payload: Partial<Game>) {
+  async function createGame(payload: GameInput) {
     const game = await gamesApi.createGame(payload);
     refreshGames();
     return game;
   }
 
-  async function updateGame(id: string, payload: Partial<Game>) {
+  async function updateGame(id: string, payload: GameInput) {
     const updated = await gamesApi.updateGame(id, payload);
     // A save may finish after navigation selected another game's detail read.
     // Keep the mutation's list/result updates without retargeting that selection.

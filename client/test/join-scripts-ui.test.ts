@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { compileScript, parse } from '@vue/compiler-sfc';
 import { computed, defineComponent, ref } from 'vue';
-import { validateWorkspaceOperation } from '../src/blocky/operation-context';
+import { getLaunchVariables, validateWorkspaceOperation } from '../src/blocky/operation-context';
 
 const source = await Bun.file(new URL('../src/components/RunScripts.vue', import.meta.url)).text();
 const { descriptor } = parse(source);
@@ -14,9 +14,9 @@ function editor(props: Record<string, unknown>) {
   const body = { style: { overflow: 'auto' }, classList: { add() {}, remove() {} } };
   let cleanup = () => {};
   const component = new Function('_defineComponent', 'ref', 'computed', 'onMounted', 'onBeforeUnmount',
-    'BlocklyEditor', 'validateWorkspaceOperation', 'document', `${javascript}\nreturn component;`)(
+    'BlocklyEditor', 'validateWorkspaceOperation', 'getLaunchVariables', 'document', `${javascript}\nreturn component;`)(
     defineComponent, ref, computed, () => {}, (callback: () => void) => { cleanup = callback; },
-    {}, validateWorkspaceOperation, { body, removeEventListener() {} },
+    {}, validateWorkspaceOperation, getLaunchVariables, { body, removeEventListener() {} },
   );
   const state = component.setup(props, { expose() {}, emit(event: string, value: Record<string, unknown>) {
     events.push({ event, value });
@@ -26,16 +26,55 @@ function editor(props: Record<string, unknown>) {
 
 test('only explicit game target gets Join after Play and includes its pair in emissions', () => {
   const game = editor({ scriptTarget: 'game', join: 'savedJoin();' });
-  expect(game.state.tabs.value.map((tab: { key: string }) => tab.key)).toEqual(['install', 'uninstall', 'play', 'join', 'stop', 'query']);
+  expect(game.state.tabs.value.map((tab: { key: string }) => tab.key)).toEqual(['install', 'uninstall', 'prePlay', 'play', 'join', 'stop', 'query']);
   game.state.onBlocklyChange('install();', {});
   expect(game.events[0]!.value.join).toBe('savedJoin();');
   expect(game.events[1]!.value).toHaveProperty('join');
-  for (const props of [{}, { editorType: 'server' }, { scriptTarget: 'server', join: 'ignored();', joinBlockly: { unsafe: true } }]) {
+  for (const props of [{}, { editorType: 'server' }, { scriptTarget: 'server', prePlay: 'ignored();', prePlayBlockly: { unsafe: true }, join: 'ignored();', joinBlockly: { unsafe: true } }]) {
     const server = editor(props);
     expect(server.state.tabs.value).toHaveLength(5);
     server.state.onBlocklyChange('install();', {});
-    for (const event of server.events) expect(event.value).not.toHaveProperty('join');
+    for (const event of server.events) {
+      expect(event.value).not.toHaveProperty('join');
+      expect(event.value).not.toHaveProperty('prePlay');
+    }
   }
+});
+
+test('Before Launch flush updates context for both launch tabs without rewriting their saved JavaScript', () => {
+  const workspace = { blocks: { blocks: [{ type: 'start_block', next: { block: { type: 'set_variable', fields: { VAR_NAME: 'PROFILE' } } } }] } };
+  const game = editor({ scriptTarget: 'game', play: 'savedPlay();', join: 'savedJoin();' });
+  game.state.handleTabSelect('prePlay');
+  game.state.toggleFullscreen();
+  game.state.editorRef.value = { flush: () => ({ code: 'let PROFILE = "prepared";', state: workspace }) };
+  game.state.handleTabSelect('play');
+  game.state.editorRef.value = null;
+  expect(game.state.launchVariables.value).toEqual(['PROFILE']);
+  expect(game.state.isFullscreen.value).toBe(true);
+  game.state.handleTabSelect('join');
+  expect(game.state.launchVariables.value).toEqual(['PROFILE']);
+  expect(game.state.scripts.value).toMatchObject({ prePlay: 'let PROFILE = "prepared";', play: 'savedPlay();', join: 'savedJoin();' });
+  game.state.blocklyState.value.prePlay = {};
+  expect(game.state.launchVariables.value).toEqual([]);
+  expect(game.state.scripts.value.play).toBe('savedPlay();');
+  game.cleanup();
+});
+
+test('invalid Before Launch drafts can be opened and left but block save until repaired', () => {
+  const invalid = { blocks: { blocks: [{ type: 'get_or_start_server' }] } };
+  const game = editor({ scriptTarget: 'game', prePlay: 'savedHook();', prePlayBlockly: invalid });
+  game.state.handleTabSelect('prePlay');
+  expect(game.state.validationError.value).toContain('Before Launch');
+  game.state.editorRef.value = { getState: () => invalid, flush() { throw new Error('Before Launch cannot contain acquisition'); } };
+  game.state.handleTabSelect('play');
+  expect(game.state.activeTab.value).toBe('play');
+  expect(game.state.scripts.value.prePlay).toBe('savedHook();');
+  game.state.editorRef.value = null;
+  expect(() => game.state.flushActiveTab()).toThrow('Before Launch');
+  game.state.handleTabSelect('prePlay');
+  game.state.editorRef.value = { flush: () => ({ code: 'fixed();', state: {} }) };
+  expect(() => game.state.flushActiveTab()).not.toThrow();
+  expect(game.state.scripts.value.prePlay).toBe('fixed();');
 });
 
 test('tab flush persists pending Join edits and unchanged switches preserve JavaScript', () => {

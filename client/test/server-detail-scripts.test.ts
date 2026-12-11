@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import { compileScript, parse } from '@vue/compiler-sfc';
 import { computed, defineAsyncComponent, defineComponent, effectScope, reactive, ref } from 'vue';
+import { getLaunchVariables } from '../src/blocky';
+import { getGameLaunchCommand } from '../src/api/games';
+import { combinedLaunchWorkspace } from '../src/utils/launch-preview';
 
 const source = await Bun.file(new URL('../src/views/ServerDetailView.vue', import.meta.url)).text();
 const { descriptor } = parse(source);
@@ -19,8 +22,8 @@ test('advanced switches each preview between Blockly and its saved code', async 
   const compiled = compileScript(descriptor, { id: 'script-previews', genDefaultAs: 'component' });
   const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content)
     .replace(/^import .*? from .*?;?\s*$/gm, '');
-  const component = new Function('_defineComponent', 'computed', 'defineAsyncComponent', 'onBeforeUnmount', 'onMounted', 'ref', 'Code2', 'Maximize2', 'Minimize2',
-    `${javascript}\nreturn component;`)(defineComponent, computed, defineAsyncComponent, () => {}, () => {}, ref, {}, {}, {});
+  const component = new Function('_defineComponent', 'computed', 'defineAsyncComponent', 'onBeforeUnmount', 'onMounted', 'ref', 'Code2', 'Maximize2', 'Minimize2', 'getLaunchVariables', 'getGameLaunchCommand', 'combinedLaunchWorkspace',
+    `${javascript}\nreturn component;`)(defineComponent, computed, defineAsyncComponent, () => {}, () => {}, ref, {}, {}, {}, getLaunchVariables, getGameLaunchCommand, combinedLaunchWorkspace);
   const workspace = { blocks: { blocks: [{ type: 'example' }] } };
   const record = reactive({
     install: 'saved install code', installBlockly: workspace,
@@ -42,6 +45,29 @@ test('advanced switches each preview between Blockly and its saved code', async 
     expect(descriptor.template!.content).toContain(':code="preview.code"');
     expect(descriptor.template!.content).toContain(':visible="!expandedScripts.includes(preview.key)"');
     expect(descriptor.template!.content).toContain(':disabled="fullscreenScript !== preview.key"');
+    Object.assign(record, { prePlay: 'prepare();', prePlayBlockly: workspace,
+      play: 'prepare(); runtimePlay();', playCommand: 'rawPlay();',
+      join: 'prepare(); runtimeJoin();', joinCommand: null });
+    const game = scope.run(() => component.setup({ record, includeJoin: true }, { expose() {} }));
+    expect(game.previews.value.map((preview: { key: string }) => preview.key)).toEqual(['install', 'uninstall', 'prePlay', 'play']);
+    game.setFullScript('play', true);
+    expect(game.previews.value.find((preview: { key: string }) => preview.key === 'play').code).toBe('prepare(); runtimePlay();');
+    game.setFullScript('play', false);
+    expect(game.previews.value.find((preview: { key: string }) => preview.key === 'play').code).toBe('rawPlay();');
+    Object.assign(record, { joinCommand: 'rawJoin();', joinBlockly: workspace });
+    game.setFullScript('join', true);
+    expect(game.previews.value.find((preview: { key: string }) => preview.key === 'join').code).toBe('prepare(); runtimeJoin();');
+    game.toggleCode('join');
+    game.setFullScript('join', false);
+    expect(game.expandedScripts.value).toContain('join');
+    expect(game.previews.value.find((preview: { key: string }) => preview.key === 'join').code).toBe('rawJoin();');
+    game.toggleCode('join');
+    expect(game.expandedScripts.value).not.toContain('join');
+    expect(game.previews.value.map((preview: { key: string }) => preview.key)).toEqual(['install', 'uninstall', 'prePlay', 'play', 'join']);
+    expect(state.previews.value.every((preview: { canShowFull: boolean }) => !preview.canShowFull)).toBe(true);
+    expect(game.previews.value.find((preview: { key: string }) => preview.key === 'play').code).toBe('rawPlay();');
+    expect(state.previews.value.map((preview: { key: string }) => preview.key)).not.toContain('prePlay');
+    expect(state.previews.value.find((preview: { key: string }) => preview.key === 'play').code).toBe('prepare(); runtimePlay();');
   } finally {
     scope.stop();
   }

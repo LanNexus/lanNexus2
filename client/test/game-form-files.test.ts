@@ -4,6 +4,7 @@ import { computed, defineComponent, ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { useGamesStore } from '../src/stores/games';
 import { DEFAULT_SERVER_CONFIGS, validateWorkspaceOperation } from '../src/blocky';
+import { getGameLaunchCommand } from '../src/api/games';
 
 // Exercise the actual SFC setup and submit handler without rendering its Blockly
 // and artwork children. Only child views are stand-ins; Vue and the store are real.
@@ -14,9 +15,9 @@ const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.c
   .replace(/^import .*? from .*?;?\s*$/gm, '');
 const component = new Function(
   '_defineComponent', 'ref', 'computed', 'useGamesStore', 'DEFAULT_SERVER_CONFIGS',
-  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'validateWorkspaceOperation',
+  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'validateWorkspaceOperation', 'getGameLaunchCommand',
   `${javascript}\nreturn component;`,
-)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {}, validateWorkspaceOperation);
+)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {}, validateWorkspaceOperation, getGameLaunchCommand);
 
 const fields = ['archive', 'icon', 'logo', 'headerImage', 'imageCard', 'heroImage'] as const;
 beforeEach(() => setActivePinia(createPinia()));
@@ -171,4 +172,35 @@ test('Join form refuses nested disabled acquisition blocks but trusts raw JavaSc
   editor.state.scripts.value.join = 'mustNotSubmit();';
   expect(editor.submit().join).not.toBe('mustNotSubmit();');
   expect(editor.state.scriptError.value).toContain('cannot contain');
+});
+
+test('raw launch command presence wins over runtime scripts, including null and blank', () => {
+  for (const raw of [null, '', 'launchOnly();']) {
+    const editor = form({ prePlay: 'prepare();', play: 'prepare(); launchOnly();', join: 'prepare(); joinOnly();', playCommand: raw, joinCommand: raw });
+    const payload = editor.submit();
+    expect(payload).toMatchObject({ prePlay: 'prepare();', play: raw || null, join: raw || null });
+    expect(payload).not.toHaveProperty('playCommand');
+    expect(payload).not.toHaveProperty('joinCommand');
+    expect(form(payload).submit()).toEqual(payload);
+  }
+});
+
+test('Before Launch pair is preserved unchanged, flushes pending edits and clears explicitly', () => {
+  const workspace = { blocks: { blocks: [{ type: 'start_block' }] } };
+  const editor = form({ prePlay: 'trustedHook();', prePlayBlockly: workspace });
+  expect(editor.submit()).toMatchObject({ prePlay: 'trustedHook();', prePlayBlockly: workspace });
+  editor.state.runScriptsRef.value = { flush() {
+    editor.state.scripts.value.prePlay = '';
+    editor.state.blockly.value.prePlay = {};
+  } };
+  expect(editor.submit()).toMatchObject({ prePlay: null, prePlayBlockly: null });
+});
+
+test('Before Launch form validates nested acquisition without restricting raw trusted code', () => {
+  const editor = form({ prePlay: 'await getOrStartServer();' });
+  expect(editor.submit().prePlay).toBe('await getOrStartServer();');
+  editor.state.blockly.value.prePlay = { inputs: { VALUE: { shadow: { type: 'get_or_start_server' } } } };
+  editor.state.scripts.value.prePlay = 'invalidDraft();';
+  expect(editor.submit().prePlay).not.toBe('invalidDraft();');
+  expect(editor.state.scriptError.value).toContain('Before Launch');
 });

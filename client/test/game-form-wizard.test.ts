@@ -4,6 +4,7 @@ import { computed, defineComponent, ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { useGamesStore } from '../src/stores/games';
 import { DEFAULT_SERVER_CONFIGS } from '../src/blocky';
+import { getGameLaunchCommand } from '../src/api/games';
 
 // Exercise the actual SFC setup without rendering Blockly/artwork children,
 // mirroring game-form-files.test.ts. Panels are absent here, so step
@@ -24,9 +25,9 @@ function validateWorkspaceOperation(workspace: Record<string, unknown>) {
 
 const component = new Function(
   '_defineComponent', 'ref', 'computed', 'useGamesStore', 'DEFAULT_SERVER_CONFIGS',
-  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'validateWorkspaceOperation',
+  'ArtworkPicker', 'FormField', 'RunScripts', 'LibraryFileAttachments', 'validateWorkspaceOperation', 'getGameLaunchCommand',
   `${javascript}\nreturn component;`,
-)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {}, validateWorkspaceOperation);
+)(defineComponent, ref, computed, useGamesStore, DEFAULT_SERVER_CONFIGS, {}, {}, {}, {}, validateWorkspaceOperation, getGameLaunchCommand);
 
 beforeEach(() => setActivePinia(createPinia()));
 

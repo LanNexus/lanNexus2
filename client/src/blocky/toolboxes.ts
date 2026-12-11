@@ -442,9 +442,17 @@ export const createToolboxConfig = (options: ToolboxOptions = {}): Blockly.utils
         },
     ];
 
-    if (options.operation === 'join') {
+    if (isGame && (options.operation === 'join' || options.operation === 'play')) {
+        const variables = contents.find(category => 'name' in category && category.name === (isServer ? 'Vars' : 'Variables'));
+        if (variables && 'contents' in variables && Array.isArray(variables.contents)) {
+            variables.contents.push({ kind: 'block', type: 'get_variable' }, { kind: 'block', type: 'assign_variable' });
+        }
         const joinCategories = contents.filter((category) => 'name' in category && ['Run', 'Agent', 'Vars', 'Variables'].includes(category.name));
         contents.splice(0, contents.length, ...joinCategories);
+    }
+    if (isGame && options.operation === 'prePlay') {
+        const preparation = contents.filter(category => !('name' in category) || !['Run', 'Agent', 'Configs'].includes(category.name));
+        contents.splice(0, contents.length, ...preparation);
     }
 
     const toolbox: Blockly.utils.toolbox.ToolboxDefinition = {

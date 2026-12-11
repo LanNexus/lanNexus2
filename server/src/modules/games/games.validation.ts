@@ -1,6 +1,17 @@
 import { z } from 'zod';
 import { validateWorkspaceOperation } from '@/modules/mcp/blockly-compiler';
 
+export const prePlayWorkspaceSchema = z.record(z.unknown()).superRefine((workspace, context) => {
+  try {
+    validateWorkspaceOperation(workspace, 'prePlay');
+  } catch (error) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: error instanceof Error ? error.message : 'Invalid Before Launch workspace',
+    });
+  }
+});
+
 const joinWorkspaceSchema = z.record(z.unknown()).superRefine((workspace, context) => {
   try {
     validateWorkspaceOperation(workspace, 'join');
@@ -56,6 +67,7 @@ export const createGameSchema = z.object({
   // "leave unchanged" on update, making it impossible to clear a script).
   install: z.string().max(100_000).nullable().optional(),
   uninstall: z.string().max(100_000).nullable().optional(),
+  prePlay: z.string().max(100_000).nullable().optional(),
   play: z.string().max(100_000).nullable().optional(),
   join: z.string().max(100_000).nullable().optional(),
   stop: z.string().max(100_000).nullable().optional(),
@@ -63,6 +75,7 @@ export const createGameSchema = z.object({
   // Blockly workspace JSON for visual editing
   installBlockly: z.record(z.unknown()).optional(),
   uninstallBlockly: z.record(z.unknown()).optional(),
+  prePlayBlockly: prePlayWorkspaceSchema.nullable().optional(),
   playBlockly: z.record(z.unknown()).optional(),
   joinBlockly: joinWorkspaceSchema.nullable().optional(),
   stopBlockly: z.record(z.unknown()).optional(),

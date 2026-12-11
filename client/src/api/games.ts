@@ -36,13 +36,17 @@ export interface Game {
   // Run scripts — JavaScript source executed by the Agent
   install: string | null;
   uninstall: string | null;
+  prePlay: string | null;
   play: string | null;
   join: string | null;
+  playCommand?: string | null;
+  joinCommand?: string | null;
   stop: string | null;
   query: string | null;
   // Blockly workspace JSON for visual editing
   installBlockly: Record<string, unknown> | null;
   uninstallBlockly: Record<string, unknown> | null;
+  prePlayBlockly: Record<string, unknown> | null;
   playBlockly: Record<string, unknown> | null;
   joinBlockly: Record<string, unknown> | null;
   stopBlockly: Record<string, unknown> | null;
@@ -106,6 +110,13 @@ export interface PaginationMeta {
 export interface PaginatedGames {
   items: Game[];
   meta: PaginationMeta;
+}
+
+export type GameInput = Partial<Omit<Game, 'playCommand' | 'joinCommand'>>;
+
+export function getGameLaunchCommand(game: Partial<Game> | null | undefined, operation: 'play' | 'join'): string | null | undefined {
+  const command = operation === 'play' ? 'playCommand' : 'joinCommand';
+  return game && Object.prototype.hasOwnProperty.call(game, command) ? game[command] : game?.[operation];
 }
 
 export interface ListGamesParams {
@@ -181,12 +192,12 @@ export async function upgradeGameRepository(id: string, target: GameRepositoryUp
   return data;
 }
 
-export async function createGame(payload: Partial<Game>) {
+export async function createGame(payload: GameInput) {
   const { data } = await api.post<Game>('/games', payload);
   return data;
 }
 
-export async function updateGame(id: string, payload: Partial<Game>) {
+export async function updateGame(id: string, payload: GameInput) {
   const { data } = await api.patch<Game>(`/games/${id}`, payload);
   return data;
 }

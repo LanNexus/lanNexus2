@@ -83,6 +83,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -118,6 +120,7 @@ describe('exportGame', () => {
       gamedigType: null, queryPort: null, install: null, uninstall: null,
       play: null, stop: null, query: null, installBlockly: null, uninstallBlockly: null,
       playBlockly: null, stopBlockly: null, queryBlockly: null, join: null, joinBlockly: null,
+      prePlay: null, prePlayBlockly: null,
       createdAt: new Date(), updatedAt: new Date(),
     } satisfies Game;
 
@@ -168,6 +171,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -228,6 +233,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -283,6 +290,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
       // Simulate a new column added to the schema
@@ -339,6 +348,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -385,6 +396,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;
@@ -430,6 +443,8 @@ describe('exportGame', () => {
       queryBlockly: null,
       join: null,
       joinBlockly: null,
+      prePlay: null,
+      prePlayBlockly: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     } satisfies Game;

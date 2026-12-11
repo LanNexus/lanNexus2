@@ -716,6 +716,11 @@ Restart and reinstall require an agent advertising `lifecycle:completion:v1`.
 The controller waits up to 15 minutes for the matching successful first-step
 report. A controller restart drops pending follow-ups; it never replays an
 already-dispatched step. Existing lifecycle commands retain `lifecycle:v1` support.
+Deleting an agent unassigns its servers and resets their controller lifecycle and
+installation state, readiness attempts, and pending maintenance. Startup also
+repairs stale lifecycle state on previously unassigned servers. This does not
+stop processes or remove installations on the old host; verify and clean up that
+host before reusing its ports or installations.
 Server script code and workspaces are redacted for non-admin users on server REST
 reads, lifecycle responses, and user-facing WebSocket events.
 
@@ -872,6 +877,40 @@ WebSocket game payloads, exports and repo imports preserve both; older manifests
 missing the pair default both to null. No scripts are copied. Normal API startup
 applies the included migration; do not migrate the active database as doc
 verification. See [GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md) for the runtime example.
+
+### Game Before Launch
+
+The game-only **Before Launch** tab precedes Play and prepares both Play and Join.
+Nullable `prePlay`/`prePlayBlockly` (`pre_play`/`pre_play_blockly`) store hook source
+and workspace separately; stored Play/Join source/workspace pairs remain raw.
+Create omission defaults hook fields to null; PATCH omission preserves each field
+and explicit null clears it. Clear both fields to remove the hook pair.
+GameResource composes runtime REST/WebSocket `play`/`join` server-side: hook in the
+outer invocation scope, then the raw launch command inside a block. Hook variables
+are accessible to launch; local launch declarations may shadow them. Awaited hook
+failure stops launch, and trusted raw `return` can end the entire script.
+No hook or blank hook returns the original command unchanged; missing/blank launch
+remains unavailable, never hook-only. Clients must not prepend the hook again.
+
+Response-only `playCommand`/`joinCommand` expose raw editor commands. Honor explicit
+null; fall back to runtime fields only if command fields are absent in an older
+response. Write raw commands through `play`/`join`, never save composed runtime
+responses as raw commands. Exports and direct/repo imports preserve raw launch
+pairs and the hook pair; older manifests default hook fields to null. Apply the
+included migration through normal API restart, not by migrating the active DB for
+documentation checks. Native preparation-helper compatibility remains unverified.
+
+Before Launch offers preparation categories without Run/Agent. Game Play/Join
+have minimal Run/Agent/variable toolboxes while preserving existing saved blocks;
+opening unchanged workspaces does not regenerate scripts. Hook Set Variable names
+are offered to launch Get/Assign blocks. `get_or_start_server` is rejected in hook
+and Join workspaces even nested, shadow or disabled; raw JS remains trusted.
+Dedicated-server operations, toolboxes and lifecycle are unchanged.
+
+MCP `operation: 'prePlay'` is game-only and rejected for servers before lookup/read/
+write. Play/Join generation receives hook variable context, and their revision
+hashes include hook source/workspace. Hook changes invalidate stale launch edits;
+updates save raw generated code/workspace atomically, not other operations.
 
 MCP `operation: 'join'` is game-only; server Join is rejected before lookup/read/
 write. `list_block_types` accepts optional operation context. Join toolbox and

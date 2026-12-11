@@ -73,4 +73,13 @@ describe('same-game server port assignments', () => {
     expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
     expect(db.select().from(servers).all()).toHaveLength(1);
   });
+
+  it('rejects running or transitioning servers without an assigned agent', async () => {
+    await expect(createServer(request({ gameId: 'game', status: 'running' })))
+      .rejects.toThrow('An unassigned server cannot be running or transitioning');
+    const server = await createServer(request({ gameId: 'game' }));
+    await expect(updateServer(request({ status: 'starting' }, String(server.id))))
+      .rejects.toThrow('An unassigned server cannot be running or transitioning');
+    expect(db.select().from(servers).get()?.status).toBe('stopped');
+  });
 });

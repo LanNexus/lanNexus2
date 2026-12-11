@@ -278,8 +278,28 @@ export async function checkReadiness(id: number, revalidate = false): Promise<bo
   return attempt.flight;
 }
 
+export function recoverUnassignedServers(): number {
+  return db.transaction((tx) => {
+    const rows = tx.select().from(servers).where(isNull(servers.agentId)).all();
+    let repaired = 0;
+    for (const row of rows) {
+      const readiness = tx.select({ id: serverReadiness.serverId }).from(serverReadiness)
+        .where(eq(serverReadiness.serverId, row.id)).get();
+      if (row.status === 'stopped' && row.installStatus === 'idle' && !row.isInstalled &&
+          row.pid === null && row.currentPlayers === null && !readiness) continue;
+      tx.update(servers).set({ status: 'stopped', installStatus: 'idle', isInstalled: false,
+        pid: null, currentPlayers: null, autoStart: false }).where(eq(servers.id, row.id)).run();
+      tx.delete(serverReadiness).where(eq(serverReadiness.serverId, row.id)).run();
+      repaired++;
+    }
+    return repaired;
+  });
+}
+
 export function startReadinessCoordinator(): void {
   if (timer) return;
+  const repaired = recoverUnassignedServers();
+  if (repaired) logger.warn('Reset lifecycle state for unassigned servers', { count: repaired });
   const epoch = ++coordinatorEpoch;
   const scan = async () => {
     if (scanning) return;

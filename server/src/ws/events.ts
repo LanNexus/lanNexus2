@@ -38,6 +38,10 @@ export interface SerializedGame {
   queryPort: number | null;
   install: string | null;
   uninstall: string | null;
+  prePlay: string | null;
+  prePlayBlockly: Record<string, unknown> | null;
+  playCommand: string | null;
+  joinCommand: string | null;
   play: string | null;
   join: string | null;
   stop: string | null;

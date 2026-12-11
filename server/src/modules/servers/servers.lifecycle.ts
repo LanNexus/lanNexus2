@@ -48,6 +48,11 @@ export function hasPendingServerMaintenance(id: number): boolean {
   return maintenance.has(id);
 }
 
+export function cancelServerMaintenance(id: number): void {
+  const request = maintenance.get(id);
+  if (request) clearMaintenance(id, request);
+}
+
 function clearMaintenance(id: number, request: MaintenanceRequest) {
   if (maintenance.get(id) !== request) return;
   clearTimeout(request.timer);

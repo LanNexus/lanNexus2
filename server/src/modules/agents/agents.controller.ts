@@ -3,12 +3,16 @@ import { randomBytes } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { like } from '../../shared/utils/like';
 import { db } from '../../db/client';
-import { agents, agentLogs } from '../../db/schema';
+import { agents, agentLogs, games, serverReadiness, servers } from '../../db/schema';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors';
 import { parsePagination, buildMeta } from '../../shared/utils/pagination';
 import { isUniqueConstraintError } from '../../db/errors';
 import { hashToken } from '../../auth/crypto';
 import { closeAgentSockets } from '../../ws/agent';
+import { broadcast } from '../../ws';
+import { forgetReadiness } from '../servers/servers.readiness';
+import { cancelServerMaintenance } from '../servers/servers.lifecycle';
+import { ServerResource } from '../servers/servers.resource';
 import { extractAgentToken } from '../../middleware/agent-auth';
 import { AgentResource, AgentLogResource } from './agents.resource';
 import { persistAgentLog } from './log-retention';
@@ -201,7 +205,23 @@ export async function deleteAgent(req: Request) {
 
   // Drop any live WebSocket before the row (and its logs) disappear.
   closeAgentSockets(id);
-  await db.delete(agents).where(eq(agents.id, id));
+  const affected = db.transaction((tx) => {
+    const rows = tx.update(servers).set({
+      agentId: null, status: 'stopped', installStatus: 'idle', isInstalled: false,
+      pid: null, currentPlayers: null, autoStart: false,
+    }).where(eq(servers.agentId, id)).returning().all();
+    for (const row of rows) {
+      tx.delete(serverReadiness).where(eq(serverReadiness.serverId, row.id)).run();
+    }
+    tx.delete(agents).where(eq(agents.id, id)).run();
+    return rows;
+  });
+  for (const row of affected) {
+    forgetReadiness(row.id);
+    cancelServerMaintenance(row.id);
+    const game = db.select({ name: games.name }).from(games).where(eq(games.id, row.gameId)).get();
+    broadcast({ type: 'server:updated', payload: { ...ServerResource.make({ ...row, gameName: game?.name }), agent: null } as never });
+  }
 }
 
 export async function listAgentLogs(req: Request) {

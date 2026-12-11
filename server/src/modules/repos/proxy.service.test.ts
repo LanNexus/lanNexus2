@@ -73,6 +73,8 @@ function makeGame(overrides: Partial<Game> = {}): Game {
     uninstallBlockly: null,
     playBlockly: null,
     joinBlockly: null,
+    prePlay: null,
+    prePlayBlockly: null,
     stopBlockly: null,
     queryBlockly: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),

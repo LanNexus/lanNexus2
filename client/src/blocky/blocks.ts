@@ -1,6 +1,6 @@
 import { javascriptGenerator } from 'blockly/javascript';
 import type * as Blockly from 'blockly';
-import { getWorkspaceServerContext, serverContextOptions, ServerContextDropdown } from './server-context';
+import { getWorkspaceServerContext, serverContextOptions, ServerContextDropdown, workspaceVariableOptions } from './server-context';
 
 const getJavaScriptGenerator = (Blockly: any) => {
     return Blockly.JavaScript ?? Blockly.javascriptGenerator ?? javascriptGenerator;
@@ -1464,28 +1464,11 @@ export const registerBlocks = (blockly: typeof Blockly) => {
             init() {
                 const block = this;
                 const getOptions = (): [string, string][] => {
-                    const pending = (block as any)._pendingVarName as string | undefined;
-                    const wsVars: [string, string][] = [];
-                    if (block.workspace) {
-                        const setBlocks = [
-                            ...block.workspace.getBlocksByType(BLOCK_TYPES.SET_VARIABLE, false),
-                            ...block.workspace.getBlocksByType(BLOCK_TYPES.FOR_INDEX, false),
-                        ];
-                        for (const b of setBlocks) {
-                            const n = b.getFieldValue('VAR_NAME')?.trim();
-                            if (n) wsVars.push([n, n]);
-                        }
-                    }
-                    if (pending && !wsVars.some(([, v]) => v === pending)) {
-                        wsVars.unshift([pending, pending]);
-                    }
-                    return wsVars.length > 0
-                        ? wsVars
-                        : [['(add a Set Variable block first)', '__none__'] as [string, string]];
+                    return workspaceVariableOptions(block);
                 };
                 this.appendDummyInput()
                     .appendField('get')
-                    .appendField(new blockly.FieldDropdown(getOptions), 'VAR_NAME');
+                    .appendField(new ServerContextDropdown(getOptions), 'VAR_NAME');
                 this.setOutput(true, ['String', 'Uint8Array', 'Number', 'BigInt']);
                 this.setColour('#c96a1a');
                 this.setTooltip('Get the value of a custom variable set earlier in the script.');
@@ -1548,8 +1531,12 @@ export const registerBlocks = (blockly: typeof Blockly) => {
     if (!blockly.Blocks[BLOCK_TYPES.ASSIGN_VARIABLE]) {
         blockly.Blocks[BLOCK_TYPES.ASSIGN_VARIABLE] = {
             init() {
+                const block = this;
+                const field = getWorkspaceServerContext(this.workspace)?.launchVariables !== undefined
+                    ? new ServerContextDropdown(() => workspaceVariableOptions(block))
+                    : new blockly.FieldTextInput('MY_VAR', (value: string) => /^[A-Za-z_$][\w$]*$/.test(value) ? value : null);
                 this.appendDummyInput().appendField('update variable')
-                    .appendField(new blockly.FieldTextInput('MY_VAR', (value: string) => /^[A-Za-z_$][\w$]*$/.test(value) ? value : null), 'VAR_NAME');
+                    .appendField(field, 'VAR_NAME');
                 this.appendValueInput('VALUE').setCheck(['String', 'Uint8Array', 'Number', 'BigInt']).appendField('to');
                 this.setPreviousStatement(true, 'COMMAND');
                 this.setNextStatement(true, 'COMMAND');

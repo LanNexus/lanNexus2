@@ -31,6 +31,7 @@ const props = withDefaults(
     serverConfigs?: ServerConfig[];
     serverConfigFields?: { key: string }[];
     serverLibraryFiles?: ServerLibraryFile[];
+    launchVariables?: string[];
     customVars?: boolean;
     /** CSS height of the workspace when not fullscreen. */
     height?: string;
@@ -125,12 +126,13 @@ watch(() => [props.fullscreen, props.visible], async () => {
   }
 });
 
-watch(() => [props.serverConfigs, props.serverConfigFields, props.serverLibraryFiles], () => {
+watch(() => [props.serverConfigs, props.serverConfigFields, props.serverLibraryFiles, props.launchVariables], () => {
   if (workspace && !disposed) {
     setWorkspaceServerContext(workspace, {
       serverConfigs: props.serverConfigs,
       serverConfigFields: props.serverConfigFields,
       serverLibraryFiles: props.serverLibraryFiles,
+      launchVariables: props.launchVariables,
     });
   }
 }, { deep: true });
@@ -161,6 +163,7 @@ onMounted(async () => {
         serverConfigs: props.serverConfigs,
         serverConfigFields: props.serverConfigFields,
         serverLibraryFiles: props.serverLibraryFiles,
+        launchVariables: props.launchVariables,
         customVars: props.customVars,
       }),
       themeFactory: createBlocklyTheme,
@@ -170,6 +173,7 @@ onMounted(async () => {
         serverConfigs: props.serverConfigs,
         serverConfigFields: props.serverConfigFields,
         serverLibraryFiles: props.serverLibraryFiles,
+        launchVariables: props.launchVariables,
       });
     }
     if (props.modelValue && Object.keys(props.modelValue).length > 0) {

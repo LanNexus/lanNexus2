@@ -1,5 +1,6 @@
 import { Resource } from '../../shared/resources/resource';
 import type { Game } from '../../db/schema';
+import { composeGameLaunch } from '@/modules/games/game-launch';
 
 /**
  * Serializes a game for API responses.
@@ -39,12 +40,16 @@ export class GameResource extends Resource<Game> {
       queryPort: this.data.queryPort,
       install: this.data.install,
       uninstall: this.data.uninstall,
-      play: this.data.play,
-      join: this.data.join,
+      prePlay: this.data.prePlay,
+      play: composeGameLaunch(this.data.prePlay, this.data.play),
+      join: composeGameLaunch(this.data.prePlay, this.data.join),
+      playCommand: this.data.play,
+      joinCommand: this.data.join,
       stop: this.data.stop,
       query: this.data.query,
       installBlockly: this.data.installBlockly,
       uninstallBlockly: this.data.uninstallBlockly,
+      prePlayBlockly: this.data.prePlayBlockly,
       playBlockly: this.data.playBlockly,
       joinBlockly: this.data.joinBlockly,
       stopBlockly: this.data.stopBlockly,

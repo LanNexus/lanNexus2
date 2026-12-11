@@ -153,6 +153,9 @@ export async function getServer(req: Request, res: Response) {
 
 export async function createServer(req: Request) {
   const input = req.body as CreateServerInput;
+  if (input.agentId == null && input.status !== undefined && input.status !== 'stopped') {
+    throw new BadRequestError('An unassigned server cannot be running or transitioning');
+  }
   const fields = resolveServerConfigFields(input.serverConfigFields, input.serverConfig);
   const serverConfig = canonicalizeLibraryFileConfigValues(
     input.serverConfig, fields, undefined, new Set(), env.API_PREFIX, env.APP_URL,
@@ -341,6 +344,10 @@ export async function updateServer(req: Request) {
       updates.pid = null;
       updates.currentPlayers = null;
       if (nextAgentId != null && !agent) throw new NotFoundError('Agent not found');
+    }
+    if ((updates.agentId !== undefined ? updates.agentId : current.agentId) == null &&
+        (updates.status ?? current.status) !== 'stopped') {
+      throw new BadRequestError('An unassigned server cannot be running or transitioning');
     }
     const row = tx.update(servers).set(updates).where(eq(servers.id, id)).returning().get()!;
     return { row, reassigned, agent: agentSummary(agent) };

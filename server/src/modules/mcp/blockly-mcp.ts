@@ -11,10 +11,10 @@ import { GameResource } from '@/modules/games/games.resource';
 import { ServerResource } from '@/modules/servers/servers.resource';
 import { getServerLibraryFiles } from '@/modules/library-files/library-file-links.controller';
 import { broadcast } from '@/ws';
-import { generateHeadlessCode, getHeadlessBlockCatalog } from './blockly-compiler';
+import { generateHeadlessCode, getHeadlessBlockCatalog, getLaunchVariables } from './blockly-compiler';
 
 const kindSchema = z.enum(['game', 'server']);
-const operationSchema = z.enum(['install', 'uninstall', 'play', 'join', 'stop', 'query']);
+const operationSchema = z.enum(['install', 'uninstall', 'prePlay', 'play', 'join', 'stop', 'query']);
 type Kind = z.infer<typeof kindSchema>;
 type Operation = z.infer<typeof operationSchema>;
 type ScriptRow = typeof games.$inferSelect | typeof servers.$inferSelect;
@@ -26,12 +26,15 @@ function parseId(kind: Kind, id: string): string | number {
   return Number(id);
 }
 
-function readTarget(kind: Kind, id: string): { row: ScriptRow; context: WorkspaceContext } {
+function readTarget(kind: Kind, id: string, operation: Operation): { row: ScriptRow; context: WorkspaceContext } {
   const parsed = parseId(kind, id);
   if (kind === 'game') {
     const row = db.select().from(games).where(eq(games.id, parsed as string)).get();
     if (!row) throw new Error('Game not found');
-    return { row, context: {} };
+    const context = operation === 'play' || operation === 'join'
+      ? { launchVariables: getLaunchVariables(row.prePlayBlockly) }
+      : {};
+    return { row, context };
   }
   const row = db.select().from(servers).where(eq(servers.id, parsed as number)).get();
   if (!row) throw new Error('Server not found');
@@ -42,11 +45,14 @@ function readTarget(kind: Kind, id: string): { row: ScriptRow; context: Workspac
 }
 
 function scriptState(target: { row: ScriptRow; context: WorkspaceContext }, operation: Operation) {
-  const workspaceKey = `${operation}Blockly` as 'installBlockly' | 'uninstallBlockly' | 'playBlockly' | 'joinBlockly' | 'stopBlockly' | 'queryBlockly';
+  const workspaceKey = `${operation}Blockly` as 'installBlockly' | 'uninstallBlockly' | 'prePlayBlockly' | 'playBlockly' | 'joinBlockly' | 'stopBlockly' | 'queryBlockly';
   const row = target.row as typeof games.$inferSelect;
   const script = row[operation];
   const workspace = row[workspaceKey];
-  const revision = createHash('sha256').update(JSON.stringify({ script, workspace, context: target.context })).digest('hex');
+  const hook = typeof row.id === 'string' && (operation === 'play' || operation === 'join')
+    ? { script: row.prePlay, workspace: row.prePlayBlockly }
+    : undefined;
+  const revision = createHash('sha256').update(JSON.stringify({ script, workspace, context: target.context, hook })).digest('hex');
   return { script, workspace, revision };
 }
 
@@ -54,6 +60,7 @@ const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: J
 
 function assertOperation(kind: Kind, operation?: Operation) {
   if (kind === 'server' && operation === 'join') throw new Error('Join Server is only available for games');
+  if (kind === 'server' && operation === 'prePlay') throw new Error('Before Launch is only available for games');
 }
 
 function createBlocklyServer(): McpServer {
@@ -78,12 +85,12 @@ function createBlocklyServer(): McpServer {
     inputSchema: { kind: kindSchema, id: z.string().min(1).max(100), operation: operationSchema },
   }, async ({ kind, id, operation }) => {
     assertOperation(kind, operation);
-    const target = readTarget(kind, id);
+    const target = readTarget(kind, id, operation);
     return result({ ...scriptState(target, operation), context: target.context });
   });
 
   server.registerTool('update_blockly_script', {
-    description: 'Replace one saved Blockly workspace. JavaScript is generated using the editor blocks. The expected revision must match the current script and server config context.',
+    description: 'Replace one saved Blockly workspace. JavaScript is generated using the editor blocks. The expected revision must match the current raw script, hook, and workspace context. Other operations are not regenerated.',
     inputSchema: {
       kind: kindSchema, id: z.string().min(1).max(100), operation: operationSchema,
       expectedRevision: z.string().regex(/^[a-f0-9]{64}$/), workspace: z.record(z.unknown()),
@@ -91,14 +98,14 @@ function createBlocklyServer(): McpServer {
     annotations: { destructiveHint: true, readOnlyHint: false },
   }, async ({ kind, id, operation, expectedRevision, workspace }) => {
     assertOperation(kind, operation);
-    const target = readTarget(kind, id);
+    const target = readTarget(kind, id, operation);
     if (scriptState(target, operation).revision !== expectedRevision) throw new Error('Script changed; read it again before updating');
     const script = generateHeadlessCode(workspace, target.context, operation);
     if (script.length > 100000) throw new Error('Generated script exceeds 100000 characters');
     const workspaceKey = `${operation}Blockly`;
     const parsed = parseId(kind, id);
     const updated = db.transaction((transaction) => {
-      const current = readTarget(kind, id);
+      const current = readTarget(kind, id, operation);
       if (scriptState(current, operation).revision !== expectedRevision) throw new Error('Script changed; read it again before updating');
       if (kind === 'game') {
         return transaction.update(games).set({ [operation]: script, [workspaceKey]: workspace })
@@ -110,7 +117,7 @@ function createBlocklyServer(): McpServer {
     if (!updated) throw new Error('Target no longer exists');
     if (kind === 'game') broadcast({ type: 'game:updated', payload: GameResource.make(updated as typeof games.$inferSelect) as never });
     else broadcast({ type: 'server:updated', payload: ServerResource.make(updated as typeof servers.$inferSelect) as never });
-    return result(scriptState(readTarget(kind, id), operation));
+    return result(scriptState(readTarget(kind, id, operation), operation));
   });
   return server;
 }

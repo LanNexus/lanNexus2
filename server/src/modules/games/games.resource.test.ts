@@ -14,7 +14,7 @@ function game(type: string, archive: string | null): Game {
     gamedigType: 'valve', queryPort: 27015,
     install: 'await installArchive();', uninstall: 'await removeInstall();',
     play: 'await run(executable);', stop: 'await stop();', query: 'return "query";',
-    join: null, joinBlockly: null,
+    join: null, joinBlockly: null, prePlay: null, prePlayBlockly: null,
     installBlockly: { blocks: [] }, uninstallBlockly: null, playBlockly: null,
     stopBlockly: null, queryBlockly: null,
     createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-01'),
@@ -22,6 +22,21 @@ function game(type: string, archive: string | null): Game {
 }
 
 describe('archive game serialization', () => {
+  it('composes runtime launches but preserves raw authoring commands and workspaces', () => {
+    const source = game('FPS', null);
+    source.prePlay = 'let playerName = "player";';
+    source.prePlayBlockly = { blocks: { blocks: [] } };
+    source.join = 'await run(executable, { connect: gameServerIp });';
+    const original = structuredClone(source);
+    const response: SerializedGame = new GameResource(source).toArray();
+    expect(response.play).toBe(`${source.prePlay}\n;\n{\n${source.play}\n}\n`);
+    expect(response.join).toBe(`${source.prePlay}\n;\n{\n${source.join}\n}\n`);
+    expect(response.playCommand).toBe(source.play);
+    expect(response.joinCommand).toBe(source.join);
+    expect(response.prePlayBlockly).toEqual(source.prePlayBlockly);
+    expect(source).toEqual(original);
+  });
+
   it('preserves nullable and populated provenance in the API and WebSocket contract', () => {
     const source = game('FPS', null);
     const legacy: SerializedGame = new GameResource(source).toArray();
@@ -49,7 +64,7 @@ describe('archive game serialization', () => {
 
     const serialized = GameResource.make(source);
 
-    expect(serialized).toEqual({ ...original, type: 'Custom', storedType: type });
+    expect(serialized).toEqual({ ...original, type: 'Custom', storedType: type, playCommand: original.play, joinCommand: original.join });
     expect(serialized.archive).toBe(original.archive);
     expect(serialized).not.toHaveProperty('archives');
     expect(source).toEqual(original);
@@ -59,7 +74,7 @@ describe('archive game serialization', () => {
     it.each([null, '', ' \t\r\n '])(`retains stored ${type} when archive is %j`, (archive) => {
       const source = game(type, archive);
       const original = structuredClone(source);
-      expect(GameResource.make(source)).toEqual({ ...original, storedType: type });
+      expect(GameResource.make(source)).toEqual({ ...original, storedType: type, playCommand: original.play, joinCommand: original.join });
       expect(source).toEqual(original);
     });
   }

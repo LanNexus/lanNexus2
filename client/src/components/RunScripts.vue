@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import BlocklyEditor from './BlocklyEditor.vue';
-import { validateWorkspaceOperation, type EditorType, type ServerConfig, type ServerLibraryFile, type ScriptOperation } from '../blocky';
+import { getLaunchVariables, validateWorkspaceOperation, type EditorType, type ServerConfig, type ServerLibraryFile, type ScriptOperation } from '../blocky';
 
 const props = defineProps<{
   /** Install script source */
   install?: string;
   /** Uninstall script source */
   uninstall?: string;
+  prePlay?: string;
+  prePlayBlockly?: Record<string, unknown> | null;
   /** Play / start script source */
   play?: string;
   join?: string;
@@ -62,7 +64,8 @@ const TABS: ScriptTab[] = [
 const tabs = computed(() => {
   const result = [...TABS];
   if (props.scriptTarget === 'game') {
-    result.splice(3, 0, { key: 'join', label: 'Join Server', description: 'Connect the game client to the selected server.' });
+    result.splice(2, 0, { key: 'prePlay', label: 'Before Launch', description: 'Prepare the game before Play or Join Server.' });
+    result.splice(4, 0, { key: 'join', label: 'Join Server', description: 'Connect the game client to the selected server.' });
   }
   return result;
 });
@@ -106,6 +109,7 @@ onBeforeUnmount(() => {
 const scripts = ref<Record<string, string>>({
   install: props.install ?? '',
   uninstall: props.uninstall ?? '',
+  ...(props.scriptTarget === 'game' ? { prePlay: props.prePlay ?? '' } : {}),
   play: props.play ?? '',
   ...(props.scriptTarget === 'game' ? { join: props.join ?? '' } : {}),
   stop: props.stop ?? '',
@@ -117,11 +121,15 @@ type BlocklyState = Record<string, unknown>;
 const blocklyState = ref<Record<string, BlocklyState>>({
   install: (props.installBlockly ?? {}) as BlocklyState,
   uninstall: (props.uninstallBlockly ?? {}) as BlocklyState,
+  ...(props.scriptTarget === 'game' ? { prePlay: (props.prePlayBlockly ?? {}) as BlocklyState } : {}),
   play: (props.playBlockly ?? {}) as BlocklyState,
   ...(props.scriptTarget === 'game' ? { join: (props.joinBlockly ?? {}) as BlocklyState } : {}),
   stop: (props.stopBlockly ?? {}) as BlocklyState,
   query: (props.queryBlockly ?? {}) as BlocklyState,
 });
+
+const launchVariables = computed(() => props.scriptTarget === 'game' && ['play', 'join'].includes(activeTab.value)
+  ? scripts.value.prePlay?.trim() ? getLaunchVariables(blocklyState.value.prePlay) : [] : undefined);
 
 function onBlocklyChange(code: string, state: Record<string, unknown>) {
   validateWorkspaceOperation(state, activeTab.value as ScriptOperation);
@@ -147,10 +155,14 @@ const editorRef = ref<InstanceType<typeof BlocklyEditor> | null>(null);
  * events are asynchronous, so this catches edits made just before a tab switch
  * or form submit that have not been emitted yet.
  */
-function flushActiveTab(validateSavedJoin = true) {
+function flushActiveTab(validateSavedOperations = true) {
   const flushed = editorRef.value?.flush();
-  if (props.scriptTarget === 'game' && (validateSavedJoin || activeTab.value === 'join')) {
-    validateWorkspaceOperation(activeTab.value === 'join' && flushed ? flushed.state : blocklyState.value.join, 'join');
+  if (props.scriptTarget === 'game') {
+    for (const operation of ['prePlay', 'join'] as const) {
+      if (validateSavedOperations || activeTab.value === operation) {
+        validateWorkspaceOperation(activeTab.value === operation && flushed ? flushed.state : blocklyState.value[operation], operation);
+      }
+    }
   }
   if (!flushed) return;
   const key = activeTab.value;
@@ -176,17 +188,17 @@ function handleTabSelect(key: string) {
     validationError.value = '';
   } catch (error) {
     validationError.value = error instanceof Error ? error.message : 'Invalid workspace';
-    if (activeTab.value !== 'join') return;
+    if (!['prePlay', 'join'].includes(activeTab.value)) return;
     const draft = editorRef.value?.getState?.();
     if (draft) {
-      blocklyState.value.join = draft;
+      blocklyState.value[activeTab.value] = draft;
       emit('update:blockly', { ...blocklyState.value });
     }
   }
   activeTab.value = key;
-  if (key === 'join') {
+  if (key === 'join' || key === 'prePlay') {
     try {
-      validateWorkspaceOperation(blocklyState.value.join, 'join');
+      validateWorkspaceOperation(blocklyState.value[key], key);
     } catch (error) {
       validationError.value = error instanceof Error ? error.message : 'Invalid workspace';
     }
@@ -249,6 +261,7 @@ defineExpose({ flush: flushActiveTab, replaceOperation });
               :server-configs="serverConfigs"
               :server-library-files="serverLibraryFiles"
               :server-config-fields="serverConfigFields"
+              :launch-variables="launchVariables"
               :custom-vars="customVars"
               :height="editorHeight"
               :fullscreen="isFullscreen"

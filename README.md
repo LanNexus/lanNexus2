@@ -238,12 +238,41 @@ quota, and disk monitoring are recommended. Library bytes live in
 `server/data/library-files`, outside static uploads, and are served only through
 the public download endpoint. Very large uploads have not been verified end to end.
 
+## Before Launch
+
+Games have a shared **Before Launch** tab before **Play** for preparation used by
+both Play and Join Server. Nullable `prePlay`/`prePlayBlockly` store hook source
+and workspace separately from the raw Play/Join pairs. Runtime API/WebSocket
+`play`/`join` are composed server-side: hook first, then launch inside a block in
+the same invocation scope. Execute them as received, without prepending the hook.
+Editors read response-only `playCommand`/`joinCommand` (including explicit null)
+and write raw commands through `play`/`join`; only older responses without those
+fields need the legacy fallback. Never save a composed response as a raw command.
+
+An absent/blank hook leaves the command unchanged; an absent/blank launch stays
+unavailable, never becoming hook-only. Hook failure stops launch; raw `return`
+can end the whole script. Hook Set Variable values are accessible in launch,
+while launch-local declarations may shadow them. Before Launch has preparation
+tools without Run/Agent; game Play/Join have minimal launch toolboxes without
+removing existing saved blocks. Before Launch and Join reject Get or Start Server
+even nested, shadow or disabled. Dedicated-server operations and lifecycle are
+unchanged. Native preparation-helper compatibility remains unverified.
+
+Exports and direct/repo imports preserve raw launch pairs and the hook pair;
+older manifests default hook fields to null. Create omission defaults hook fields
+to null; omitted PATCH fields remain unchanged and explicit null clears each.
+Restart the API normally to apply the included migration; do not migrate the
+active database for documentation validation. See
+[GAME_RUN_SCRIPTS.md](GAME_RUN_SCRIPTS.md#before-launch-current) for scope and
+runtime details.
+
 ## Join Server
 
 Games have a separate **Join Server** script tab immediately after **Play**.
 Admins compose the client launch with existing Run, executable and server IP/port
 blocks. Nullable `join`/`joinBlockly` are independent of Play; dedicated-server
-editors and agent commands have no Join. Existing Play/get-or-start is unchanged.
+editors and agent commands have no Join. Play/get-or-start acquisition is unchanged;
+both game launch operations receive the shared Before Launch hook when configured.
 This repo implements editor, persistence, MCP and matchmaking API support, not
 the external native selection menu or native Join execution.
 
@@ -611,18 +640,21 @@ in a shared configuration file.
 
 The MCP tools are `list_script_targets`, `list_block_types`,
 `get_blockly_script`, and `update_blockly_script`. Read a script first and pass
-its revision when updating; a changed script or server config context causes a
+its revision when updating; a changed script, relevant hook or server config context causes a
 conflict. Updates generate JavaScript from the supplied Blockly workspace using
 the same generator as the web editor and save both together. Open unsaved web
 forms are not merged and may later overwrite changes; coordinate edits before
 saving. Reviewing generated code is still important, and game-client runtime
 compatibility depends on the external client.
 
-Use `kind: "game", operation: "join"` to read/update Join; server Join is
-rejected. `list_block_types` accepts optional `operation: "join"` for the catalogue
-without Get or Start Server. Join workspace validation rejects acquisition blocks
-even nested, shadow or disabled; it does not sandbox raw administrator JavaScript
-or change Play. Join uses the same revision checks and atomic workspace/code save.
+Use `kind: "game"` with `operation: "prePlay"` for Before Launch or `"join"` for
+Join; both are rejected for servers. `list_block_types` accepts optional operation
+context. Both operations reject Get or Start Server even nested, shadow or
+disabled; this does not sandbox raw administrator JavaScript or change Play
+acquisition. Play/Join generation receives hook variable context, and revisions
+include hook source/workspace so hook changes invalidate stale launch edits.
+Reads return raw source; updates atomically save generated raw source and workspace
+without regenerating other operations.
 
 For source deployments, install both server and client dependencies before
 using Blockly MCP; the standalone build bundles the Blockly compiler. The

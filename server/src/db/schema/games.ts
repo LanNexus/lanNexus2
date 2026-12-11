@@ -35,6 +35,7 @@ export const games = sqliteTable('games', {
   // Run scripts — JavaScript source strings executed by the Agent
   install: text('install'),
   uninstall: text('uninstall'),
+  prePlay: text('pre_play'),
   play: text('play'),
   join: text('join'),
   stop: text('stop'),
@@ -42,6 +43,7 @@ export const games = sqliteTable('games', {
   // Blockly workspace JSON for visual editing of each script
   installBlockly: text('install_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
   uninstallBlockly: text('uninstall_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
+  prePlayBlockly: text('pre_play_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
   playBlockly: text('play_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
   joinBlockly: text('join_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),
   stopBlockly: text('stop_blockly', { mode: 'json' }).$type<Record<string, unknown>>(),

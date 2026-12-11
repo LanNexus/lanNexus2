@@ -5,6 +5,55 @@ The lifecycle sections below retain historical `agent_games` terminology only;
 current servers use `servers` and never inherit game/client scripts. See
 [agent/LIFECYCLE.md](agent/LIFECYCLE.md) for current agent payloads and execution.
 
+## Before Launch (Current)
+
+Games have a **Before Launch** tab before **Play**, shared by Play and Join Server.
+Nullable `prePlay`/`prePlayBlockly` store its JavaScript and Blockly workspace
+separately in `games.pre_play`/`pre_play_blockly`. Stored `play`/`playBlockly` and
+`join`/`joinBlockly` remain raw, independent launch commands and workspaces.
+Create omission defaults hook fields to null; PATCH omission preserves each
+field and explicit null clears it. Clear both hook fields to remove the pair.
+
+REST game responses and game WebSocket payloads compose runtime `play` and `join`
+server-side: hook first, then the corresponding raw launch command inside a block
+in the same invocation scope. Clients execute these runtime fields as received;
+do not prepend `prePlay` again. Response-only `playCommand`/`joinCommand` expose
+the raw stored commands for editors. When present, use them even when null;
+fall back to `play`/`join` only for older responses lacking those fields. Write
+raw commands through `play`/`join`, not through the response-only fields, and
+never save an already-composed runtime script as a launch command.
+
+No hook or a whitespace-only hook leaves the original command unchanged. A
+missing or blank launch command remains unavailable even with a nonblank hook:
+there is no hook-only Play or Join capability and no fallback between operations.
+Awaited preparation runs before launch; a hook throw or rejected await stops
+launch. Raw JavaScript is trusted, and a raw `return` can end the entire script.
+Hook Set Variable declarations are accessible to launch Get/Assign Variable
+blocks. Launch-local declarations may shadow hook variables because launch runs
+inside its own block; variables are not shared across separate invocations.
+
+Before Launch offers preparation tools (File, Folder, Hex File, Signing, Registry,
+Text, Math, Control and variables), without Run or Agent tools. Game Play and Join
+use minimal Run, Agent and variable toolboxes, retaining their operation-specific
+arguments and endpoint blocks. Existing saved blocks outside these toolboxes
+remain loadable; opening or switching tabs does not regenerate unchanged scripts.
+`get_or_start_server` is rejected in Before Launch and Join workspaces even when
+nested, shadow or disabled. These are authoring rules, not a raw-JavaScript sandbox.
+Existing Play acquisition behavior is unchanged. Dedicated-server editors retain
+their five operations and toolboxes; no server lifecycle or agent hook is added.
+
+MCP supports game-only `operation: "prePlay"`; server Before Launch is rejected.
+Play/Join reads and generation use hook variable context, and their revisions
+include hook source/workspace, so changing the hook invalidates a stale launch
+edit. Updates atomically save raw generated source and workspace without
+regenerating other operations.
+
+Exports and direct/repository imports preserve raw launch source/workspace pairs
+and the hook pair, never composed runtime commands. Older manifests default
+missing hook fields to null. The included migration applies on normal API restart;
+do not migrate the active database for documentation validation. Actual native
+client compatibility with preparation helpers, including during Join, is unverified.
+
 ## Join Server (Current)
 
 The game editor adds **Join Server** immediately after **Play**, saving nullable

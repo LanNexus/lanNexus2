@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { Game, FinderArtworkImages } from '../api/games';
+import { getGameLaunchCommand } from '../api/games';
 import ArtworkPicker from './ArtworkPicker.vue';
 import FormField from './FormField.vue';
 import RunScripts from './RunScripts.vue';
@@ -80,8 +81,9 @@ const form = ref({
 const scripts = ref<Record<string, string>>({
   install: props.game?.install ?? '',
   uninstall: props.game?.uninstall ?? '',
-  play: props.game?.play ?? '',
-  join: props.game?.join ?? '',
+  prePlay: props.game?.prePlay ?? '',
+  play: getGameLaunchCommand(props.game, 'play') ?? '',
+  join: getGameLaunchCommand(props.game, 'join') ?? '',
   stop: props.game?.stop ?? '',
   query: props.game?.query ?? '',
 });
@@ -91,6 +93,7 @@ type BlocklyState = Record<string, unknown>;
 const blockly = ref<Record<string, BlocklyState>>({
   install: (props.game?.installBlockly ?? {}) as BlocklyState,
   uninstall: (props.game?.uninstallBlockly ?? {}) as BlocklyState,
+  prePlay: (props.game?.prePlayBlockly ?? {}) as BlocklyState,
   play: (props.game?.playBlockly ?? {}) as BlocklyState,
   join: (props.game?.joinBlockly ?? {}) as BlocklyState,
   stop: (props.game?.stopBlockly ?? {}) as BlocklyState,
@@ -259,6 +262,7 @@ function onSubmit() {
   // Flush any block edits that have not emitted a change event yet.
   try {
     runScriptsRef.value?.flush();
+    validateWorkspaceOperation(blockly.value.prePlay, 'prePlay');
     validateWorkspaceOperation(blockly.value.join, 'join');
     scriptError.value = '';
   } catch (error) {
@@ -292,12 +296,14 @@ function onSubmit() {
     // update persists NULL instead of leaving the stored script unchanged.
     install: scripts.value.install || null,
     uninstall: scripts.value.uninstall || null,
+    prePlay: scripts.value.prePlay || null,
     play: scripts.value.play || null,
     join: scripts.value.join || null,
     stop: scripts.value.stop || null,
     query: scripts.value.query || null,
     installBlockly: Object.keys(blockly.value.install).length ? blockly.value.install : undefined,
     uninstallBlockly: Object.keys(blockly.value.uninstall).length ? blockly.value.uninstall : undefined,
+    prePlayBlockly: Object.keys(blockly.value.prePlay).length ? blockly.value.prePlay : null,
     playBlockly: Object.keys(blockly.value.play).length ? blockly.value.play : undefined,
     joinBlockly: Object.keys(blockly.value.join).length ? blockly.value.join : null,
     stopBlockly: Object.keys(blockly.value.stop).length ? blockly.value.stop : undefined,
@@ -610,12 +616,14 @@ function onSubmit() {
       :custom-vars="true"
       :install="scripts.install"
       :uninstall="scripts.uninstall"
+      :pre-play="scripts.prePlay"
       :play="scripts.play"
       :join="scripts.join"
       :stop="scripts.stop"
       :query="scripts.query"
       :install-blockly="props.game?.installBlockly"
       :uninstall-blockly="props.game?.uninstallBlockly"
+      :pre-play-blockly="props.game?.prePlayBlockly"
       :play-blockly="props.game?.playBlockly"
       :join-blockly="props.game?.joinBlockly"
       :stop-blockly="props.game?.stopBlockly"

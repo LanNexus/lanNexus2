@@ -39,8 +39,10 @@ test('game toolboxes omit server acquisition while retaining connection variable
     }
     const playToolbox = JSON.stringify(createToolboxConfig({ editorType: 'game', operation: 'play' }));
     expect(playToolbox).not.toContain('get_or_start_server');
-    expect(playToolbox).toContain('"name":"File"');
-    expect(playToolbox).toContain('"name":"Text"');
+    expect(playToolbox).not.toContain('"name":"File"');
+    expect(playToolbox).not.toContain('"name":"Text"');
+    expect(playToolbox).toContain('get_variable');
+    expect(playToolbox).toContain('assign_variable');
     const combinedPlayToolbox = JSON.stringify(createToolboxConfig({ editorType: 'both', operation: 'play' }));
     expect(combinedPlayToolbox).toContain('run_command');
     expect(combinedPlayToolbox).not.toContain('get_or_start_server');

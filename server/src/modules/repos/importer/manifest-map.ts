@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { NewGame } from '../../../db/schema';
 import { libraryFilesBundleSchema } from '@/modules/library-files/library-files.bundle';
+import { prePlayWorkspaceSchema } from '@/modules/games/games.validation';
 
 const imageFieldSchema = z.string().max(2000).nullable().optional();
 // Keep text fields well below SQLite's practical limits so a valid manifest
@@ -39,12 +40,14 @@ export const repoManifestSchema = z
     queryPort: z.coerce.number().int().min(1).max(65535).nullable().optional(),
     install: scriptFieldSchema,
     uninstall: scriptFieldSchema,
+    prePlay: z.string().max(100_000).nullable().optional(),
     play: scriptFieldSchema,
     join: scriptFieldSchema,
     stop: scriptFieldSchema,
     query: scriptFieldSchema,
     installBlockly: z.record(z.unknown()).nullable().optional(),
     uninstallBlockly: z.record(z.unknown()).nullable().optional(),
+    prePlayBlockly: prePlayWorkspaceSchema.nullable().optional(),
     playBlockly: z.record(z.unknown()).nullable().optional(),
     joinBlockly: z.record(z.unknown()).nullable().optional(),
     stopBlockly: z.record(z.unknown()).nullable().optional(),
@@ -99,12 +102,14 @@ export function buildGameInsert(
     queryPort: manifest.queryPort ?? null,
     install: manifest.install ?? null,
     uninstall: manifest.uninstall ?? null,
+    prePlay: manifest.prePlay ?? null,
     play: manifest.play ?? null,
     join: manifest.join ?? null,
     stop: manifest.stop ?? null,
     query: manifest.query ?? null,
     installBlockly: manifest.installBlockly ?? null,
     uninstallBlockly: manifest.uninstallBlockly ?? null,
+    prePlayBlockly: manifest.prePlayBlockly ?? null,
     playBlockly: manifest.playBlockly ?? null,
     joinBlockly: manifest.joinBlockly ?? null,
     stopBlockly: manifest.stopBlockly ?? null,
