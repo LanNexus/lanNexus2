@@ -104,9 +104,9 @@ const previews = computed(() => scripts.filter(({ key }) => !['join', 'prePlay']
 </script>
 
 <template>
-  <div v-if="previews.length" class="card bg-base-100 shadow-md mb-6">
-    <div class="card-body">
-      <h2 class="card-title">Run Scripts</h2>
+  <div v-if="previews.length" class="mb-6">
+    <div class="space-y-3">
+      <h2 class="text-lg font-semibold">Run Scripts</h2>
       <p v-if="showAgentDefaults" class="text-sm opacity-60">
         Server scripts only; game client scripts are not inherited. Unset scripts use the
         agent's built-in operation defaults.

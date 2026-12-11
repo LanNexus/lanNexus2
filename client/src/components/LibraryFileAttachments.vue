@@ -14,7 +14,8 @@ const props = withDefaults(defineProps<{
   disabled?: boolean;
   showDownloads?: boolean;
   layout?: 'list' | 'grid';
-}>(), { editable: false, disabled: false, showDownloads: true, layout: 'list' });
+  flat?: boolean;
+}>(), { editable: false, disabled: false, showDownloads: true, layout: 'list', flat: false });
 
 const emit = defineEmits<{ 'update:attached': [files: LibraryFileAttachment[]] }>();
 
@@ -181,9 +182,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section :class="layout === 'grid' ? '' : 'card bg-base-100 shadow-md'" :aria-labelledby="canManage && target.kind === 'server' ? undefined : `files-${targetKey}`" :aria-label="canManage && target.kind === 'server' ? 'Files' : undefined">
-    <div :class="layout === 'grid' ? 'flex flex-col gap-4' : 'card-body'">
-      <h2 v-if="!canManage || target.kind !== 'server'" :id="`files-${targetKey}`" class="card-title">Files</h2>
+  <section :class="layout === 'grid' || flat ? '' : 'card bg-base-100 shadow-md'" :aria-labelledby="canManage && target.kind === 'server' ? undefined : `files-${targetKey}`" :aria-label="canManage && target.kind === 'server' ? 'Files' : undefined">
+    <div :class="layout === 'grid' || flat ? 'flex flex-col gap-4' : 'card-body'">
+      <h2 v-if="!canManage || target.kind !== 'server'" :id="`files-${targetKey}`" :class="layout === 'grid' || flat ? 'text-lg font-semibold' : 'card-title'">Files</h2>
       <p v-if="canManage && target.kind !== 'server'" class="text-sm opacity-70">
         Attachment changes take effect immediately, independently of Save Changes. Detaching keeps the file in the library.
         <router-link to="/files" class="link link-hover">Upload files in the library</router-link>.

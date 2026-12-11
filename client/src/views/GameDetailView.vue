@@ -30,6 +30,10 @@ const gameSessions = computed(() => game.value
 
 const isAdmin = computed(() => user.value?.role === 'admin');
 const isAuthenticated = computed(() => !!user.value);
+type DetailTab = 'overview' | 'configuration' | 'files' | 'scripts' | 'management';
+const validTabs: DetailTab[] = ['overview', 'configuration', 'files', 'scripts', 'management'];
+const requestedTab = route.query.tab as DetailTab;
+const activeTab = ref<DetailTab>(validTabs.includes(requestedTab) && (requestedTab !== 'management' || isAdmin.value) ? requestedTab : 'overview');
 
 let generation = 0;
 const showDeleteModal = ref(false);
@@ -51,6 +55,16 @@ const myActiveSession = computed(() => {
 const activeSessions = computed(() =>
   gameSessions.value.filter((s) => !s.endedAt),
 );
+
+const hasScripts = computed(() => {
+  if (!game.value) return false;
+  const scripts = [game.value.install, game.value.uninstall, game.value.prePlay, game.value.play, game.value.join, game.value.stop, game.value.query];
+  const workspaces = [game.value.installBlockly, game.value.uninstallBlockly, game.value.prePlayBlockly, game.value.playBlockly, game.value.joinBlockly, game.value.stopBlockly, game.value.queryBlockly];
+  return scripts.some((script) => Boolean(script?.trim())) || workspaces.some((workspace) => {
+    const blocks = workspace?.blocks as { blocks?: unknown[] } | undefined;
+    return Array.isArray(blocks?.blocks) && blocks.blocks.length > 0;
+  });
+});
 
 async function handleDelete() {
   if (!isAdmin.value || !game.value || deleting.value) return;
@@ -143,6 +157,7 @@ function formatDuration(session: PlaySession): string {
 
 watch(id, async (targetId) => {
   const request = ++generation;
+  activeTab.value = 'overview';
   loadedGame.value = null;
   error.value = '';
   showDeleteModal.value = false;
@@ -161,6 +176,10 @@ watch(id, async (targetId) => {
     if (request === generation) loading.value = false;
   }
 }, { immediate: true, flush: 'sync' });
+
+watch(isAdmin, (admin) => {
+  if (!admin && activeTab.value === 'management') activeTab.value = 'overview';
+});
 
 // Keep live updates for the verified record, never another route's late result.
 watch(() => store.current, (current) => {
@@ -193,51 +212,96 @@ onUnmounted(() => {
         <span>{{ game.name }}</span>
       </div>
 
-      <!-- Hero banner with logo overlay -->
-      <div v-if="game.heroImage || game.headerImage || game.logo" class="mb-6 -mt-2 relative h-64 rounded-xl shadow-md overflow-hidden bg-base-300">
-        <!-- Background banner -->
+      <div v-if="game.heroImage || game.headerImage || game.logo" class="mb-4 -mt-2 relative h-48 overflow-hidden rounded-lg bg-base-300 sm:h-64">
         <img
           v-if="game.heroImage || game.headerImage"
           :src="game.heroImage || game.headerImage!"
           :alt="game.name"
           class="absolute inset-0 w-full h-full object-cover"
         />
-        <!-- Logo overlay, left center -->
-        <div v-if="game.logo" class="absolute inset-y-0 left-0 flex items-center pl-8">
-          <img :src="game.logo" :alt="`${game.name} logo`" class="max-h-40 max-w-xs object-contain drop-shadow-lg" />
+        <div v-if="game.logo" class="absolute inset-y-0 left-0 flex items-center px-6 sm:px-8">
+          <img :src="game.logo" :alt="`${game.name} logo`" class="max-h-32 max-w-[min(70vw,24rem)] object-contain drop-shadow-lg sm:max-h-40" />
         </div>
       </div>
 
-      <!-- Title + badges (hidden if hero or logo exists) -->
-      <div v-if="!game.heroImage && !game.logo" class="mb-6">
-        <h1 class="text-3xl font-bold">{{ game.name }}</h1>
-      </div>
-
-      <!-- Description with box art -->
-      <div class="flex gap-6 mb-6">
-        <div class="bg-base-100 rounded-xl p-6 shadow flex-[2]">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-2">Description</h3>
-          <p class="opacity-80 whitespace-pre-line">{{ game.description || 'No description provided.' }}</p>
-        </div>
-        <div
-          v-if="game.imageCard"
-          class="flex-shrink-0 w-72"
-        >
-          <div class="card bg-base-100 shadow-md overflow-hidden">
-            <img
-              :src="game.imageCard"
-              :alt="`${game.name} card`"
-              class="w-full h-auto"
-            />
+      <div class="mb-4 rounded-lg bg-base-100 p-5 shadow sm:p-6">
+        <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div class="min-w-0 flex-1">
+            <h1 class="break-words text-2xl font-bold sm:text-3xl">{{ game.name }}</h1>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <span class="badge" :class="game.status === 'Published' ? 'badge-success' : 'badge-ghost'">{{ game.status }}</span>
+              <span v-if="game.type" class="badge badge-outline">{{ game.type }}</span>
+              <span v-if="game.needsKey" class="badge badge-warning">Key required</span>
+            </div>
           </div>
+          <section class="border-t border-base-300 pt-4 lg:shrink-0 lg:border-t-0 lg:pt-0" aria-label="Game controls">
+            <div class="flex flex-wrap gap-2 lg:justify-end">
+              <template v-if="isAuthenticated">
+                <button v-if="myActiveSession" class="btn btn-outline" :disabled="actionLoading" @click="handleStop">
+                  <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
+                  Stop Playing
+                </button>
+                <button v-else class="btn btn-primary" :disabled="actionLoading" @click="handlePlay">
+                  <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
+                  Play
+                </button>
+              </template>
+              <router-link v-else to="/login" class="btn btn-primary">Log in to play</router-link>
+            </div>
+          </section>
         </div>
       </div>
 
-      <!-- External IDs -->
-      <div v-if="game.rawgId || game.igdbId || game.steamGridDbId || game.steamAppId" class="mb-6">
-        <div class="bg-base-100 rounded-xl p-6 shadow">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">External IDs</h3>
-          <table class="table table-sm">
+      <div class="tabs tabs-box w-full overflow-x-auto bg-base-300 mb-4">
+        <input id="game-tab-overview" v-model="activeTab" type="radio" name="game-detail-tabs" value="overview" autocomplete="off" class="tab" aria-label="Overview" />
+        <div id="game-panel-overview" role="tabpanel" aria-labelledby="game-tab-overview" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+          <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+            <section class="min-w-0" aria-labelledby="game-description-heading">
+              <h2 id="game-description-heading" class="mb-2 text-sm font-semibold uppercase text-base-content/60">Description</h2>
+              <p class="whitespace-pre-line break-words text-base-content/80">{{ game.description || 'No description provided.' }}</p>
+            </section>
+            <img v-if="game.imageCard" :src="game.imageCard" :alt="`${game.name} card`" class="w-full max-w-72 rounded-lg object-cover lg:justify-self-end" />
+          </div>
+
+          <section v-if="activeSessions.length" class="mt-6 border-t border-base-300 pt-5" aria-labelledby="active-players-heading">
+            <h2 id="active-players-heading" class="mb-3 text-sm font-semibold uppercase text-base-content/60">Currently Playing ({{ activeSessions.length }})</h2>
+            <div class="flex flex-wrap gap-3">
+              <div v-for="session in activeSessions" :key="session.id" class="flex min-w-0 items-center gap-2 rounded-lg bg-base-200 px-3 py-2">
+                <div class="size-8 shrink-0 overflow-hidden rounded-lg bg-base-300">
+                  <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail || 'Player'" class="size-full object-cover" />
+                </div>
+                <span class="truncate text-sm font-medium">{{ session.userName || session.userEmail }}</span>
+                <span class="shrink-0 text-xs text-base-content/60">{{ formatDuration(session) }}</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <input id="game-tab-configuration" v-model="activeTab" type="radio" name="game-detail-tabs" value="configuration" autocomplete="off" class="tab" aria-label="Configuration" />
+        <div id="game-panel-configuration" role="tabpanel" aria-labelledby="game-tab-configuration" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <section class="min-w-0" aria-labelledby="game-details-heading">
+              <h2 id="game-details-heading" class="mb-3 text-lg font-semibold">Details</h2>
+              <dl class="space-y-2">
+                <div class="flex justify-between gap-4"><dt class="text-sm text-base-content/60">Type</dt><dd class="text-right text-sm font-medium">{{ game.type || '—' }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-sm text-base-content/60">Status</dt><dd><span class="badge" :class="game.status === 'Published' ? 'badge-success' : 'badge-ghost'">{{ game.status }}</span></dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-sm text-base-content/60">Key Required</dt><dd><span v-if="game.needsKey" class="badge badge-warning">Yes</span><span v-else class="text-sm text-base-content/60">No</span></dd></div>
+                <div v-if="game.gamedigType" class="flex justify-between gap-4"><dt class="text-sm text-base-content/60">GameDig Type</dt><dd class="font-mono text-sm">{{ game.gamedigType }}</dd></div>
+                <div v-if="game.queryPort" class="flex justify-between gap-4"><dt class="text-sm text-base-content/60">Query Port</dt><dd class="font-mono text-sm">{{ game.queryPort }}</dd></div>
+              </dl>
+            </section>
+            <section class="min-w-0" aria-labelledby="game-executables-heading">
+              <h2 id="game-executables-heading" class="mb-3 text-lg font-semibold">Executables</h2>
+              <dl class="space-y-2">
+                <div><dt class="text-sm text-base-content/60">Primary</dt><dd class="mt-1 break-all font-mono text-sm">{{ game.executable || '—' }}</dd></div>
+                <div v-if="game.executables?.length"><dt class="mt-2 text-sm text-base-content/60">All</dt><dd class="mt-1 space-y-1 break-all font-mono text-sm"><div v-for="exe in game.executables" :key="exe">{{ exe }}</div></dd></div>
+              </dl>
+            </section>
+          </div>
+
+          <section v-if="game.rawgId || game.igdbId || game.steamGridDbId || game.steamAppId" class="mt-4 border-t border-base-300 pt-4" aria-labelledby="external-ids-heading">
+            <h2 id="external-ids-heading" class="mb-2 text-lg font-semibold">External IDs</h2>
+            <table class="table table-sm">
             <tbody>
               <tr v-if="game.rawgId">
                 <td class="font-medium text-sm opacity-60 w-32">RAWG</td>
@@ -292,134 +356,46 @@ onUnmounted(() => {
                 </td>
               </tr>
             </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Details grid -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-        <div class="bg-base-100 rounded-xl p-6 shadow">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Details</h3>
-          <dl class="space-y-2">
-            <div class="flex justify-between">
-              <dt class="opacity-60 text-sm">Type</dt>
-              <dd class="font-medium text-sm">{{ game.type || '—' }}</dd>
-            </div>
-            <div class="flex justify-between">
-              <dt class="opacity-60 text-sm">Status</dt>
-              <dd><span class="badge" :class="game.status === 'Published' ? 'badge-success' : 'badge-ghost'">{{ game.status }}</span></dd>
-            </div>
-            <div class="flex justify-between">
-              <dt class="opacity-60 text-sm">Key Required</dt>
-              <dd><span v-if="game.needsKey" class="badge badge-warning">Yes</span><span v-else class="opacity-60 text-sm">No</span></dd>
-            </div>
-            <div v-if="game.archive" class="flex justify-between">
-              <dt class="opacity-60 text-sm">Archive</dt>
-              <dd><a :href="game.archive" target="_blank" rel="noopener" class="link link-hover text-sm">Download</a></dd>
-            </div>
-            <div v-if="game.gamedigType" class="flex justify-between">
-              <dt class="opacity-60 text-sm">GameDig Type</dt>
-              <dd class="font-mono text-sm">{{ game.gamedigType }}</dd>
-            </div>
-            <div v-if="game.queryPort" class="flex justify-between">
-              <dt class="opacity-60 text-sm">Query Port</dt>
-              <dd class="font-mono text-sm">{{ game.queryPort }}</dd>
-            </div>
-          </dl>
+            </table>
+          </section>
+          <GameKeys v-if="game.needsKey" :key="game.id" :game-id="game.id" class="mt-4" />
         </div>
 
-        <div class="bg-base-100 rounded-xl p-6 shadow">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">Executables</h3>
-          <dl class="space-y-2">
-            <div>
-              <dt class="opacity-60 text-sm">Primary</dt>
-              <dd class="font-mono text-sm mt-1">{{ game.executable || '—' }}</dd>
+        <input id="game-tab-files" v-model="activeTab" type="radio" name="game-detail-tabs" value="files" autocomplete="off" class="tab" aria-label="Files" />
+        <div id="game-panel-files" role="tabpanel" aria-labelledby="game-tab-files" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+          <section v-if="game.archive" class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-base-300 pb-5" aria-labelledby="game-archive-heading">
+            <div><h2 id="game-archive-heading" class="font-semibold">Game archive</h2><p class="text-sm text-base-content/60">Download the game package.</p></div>
+            <a :href="game.archive" target="_blank" rel="noopener" class="btn btn-outline">Download archive</a>
+          </section>
+          <LibraryFileAttachments v-if="game.id === route.params.id" :key="`${game.id}:${attachmentsRevision}`" :target="{ kind: 'game', id: game.id }" flat />
+        </div>
+
+        <input id="game-tab-scripts" v-model="activeTab" type="radio" name="game-detail-tabs" value="scripts" autocomplete="off" class="tab" aria-label="Scripts" />
+        <div id="game-panel-scripts" role="tabpanel" aria-labelledby="game-tab-scripts" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+          <RunScriptPreviews :key="game.id" :record="game" include-join />
+          <p v-if="!hasScripts" class="text-sm text-base-content/60">No run scripts or Blockly workspaces are configured for this game.</p>
+        </div>
+
+        <input v-if="isAdmin" id="game-tab-management" v-model="activeTab" type="radio" name="game-detail-tabs" value="management" autocomplete="off" class="tab" aria-label="Management" />
+        <div v-if="isAdmin" id="game-panel-management" role="tabpanel" aria-labelledby="game-tab-management" class="tab-content border-base-300 bg-base-100 p-4 sm:p-6">
+          <GameRepositoryUpgrade :key="game.id" :game-id="game.id" :game-name="game.name" @changed="refreshAfterUpgrade" />
+          <section class="mt-6 border-t border-base-300 pt-6" aria-labelledby="game-management-heading">
+            <h2 id="game-management-heading" class="text-lg font-semibold">Game management</h2>
+            <div class="mt-4 flex flex-wrap gap-2">
+              <router-link :to="`/games/${game.id}/edit`" class="btn btn-outline">Edit game</router-link>
+              <button class="btn btn-outline" :disabled="exporting" @click="handleExport">
+                <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
+                Export game
+              </button>
             </div>
-            <div v-if="game.executables?.length">
-              <dt class="opacity-60 text-sm mt-2">All</dt>
-              <dd class="font-mono text-sm mt-1 space-y-1">
-                <div v-for="exe in game.executables" :key="exe">{{ exe }}</div>
-              </dd>
-            </div>
-          </dl>
+          </section>
+          <section class="mt-6 rounded-lg border border-error/50 p-4" aria-labelledby="game-danger-heading">
+            <h2 id="game-danger-heading" class="font-semibold text-error">Danger zone</h2>
+            <p class="mb-4 mt-2 text-sm text-base-content/70">Deleting removes this game and its associated records. This action cannot be undone.</p>
+            <button class="btn btn-sm btn-error btn-outline" :disabled="deleting" @click="openDeleteModal">Delete game</button>
+          </section>
         </div>
       </div>
-
-      <LibraryFileAttachments
-        v-if="game.id === route.params.id"
-        :key="`${game.id}:${attachmentsRevision}`"
-        :target="{ kind: 'game', id: game.id }"
-        class="mb-6"
-      />
-
-      <RunScriptPreviews :key="game.id" :record="game" include-join />
-
-      <GameRepositoryUpgrade v-if="isAdmin" :key="game.id" :game-id="game.id" :game-name="game.name" @changed="refreshAfterUpgrade" />
-
-      <!-- Currently Playing -->
-      <div v-if="activeSessions.length > 0" class="mb-6">
-        <div class="bg-base-100 rounded-xl p-6 shadow">
-          <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-3">
-            Currently Playing ({{ activeSessions.length }})
-          </h3>
-          <div class="flex flex-wrap gap-3">
-            <div
-              v-for="session in activeSessions"
-              :key="session.id"
-              class="flex items-center gap-2 bg-base-200 rounded-lg px-3 py-2"
-            >
-              <div class="w-8 h-8 rounded-lg overflow-hidden bg-base-300 flex-shrink-0">
-                <img :src="avatarSrc(session)" :alt="session.userName || session.userEmail || 'Player'" class="w-full h-full object-cover" />
-              </div>
-              <div class="flex items-center gap-2">
-                <span
-                  v-if="session.gameIcon"
-                  class="w-5 h-5 rounded overflow-hidden bg-base-300 flex-shrink-0"
-                >
-                  <img :src="session.gameIcon" :alt="session.gameName" class="w-full h-full object-cover" />
-                </span>
-                <span class="text-sm font-medium">{{ session.userName || session.userEmail }}</span>
-                <span class="text-xs opacity-50 ml-2">{{ formatDuration(session) }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Play / Stop + Admin Actions -->
-      <div class="flex gap-2 mt-8 pt-6 border-t border-base-300">
-        <template v-if="isAuthenticated">
-          <button
-            v-if="myActiveSession"
-            class="btn btn-sm btn-outline"
-            :disabled="actionLoading"
-            @click="handleStop"
-          >
-            <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
-            Stop Playing
-          </button>
-          <button
-            v-else
-            class="btn btn-sm btn-primary"
-            :disabled="actionLoading"
-            @click="handlePlay"
-          >
-            <span v-if="actionLoading" class="loading loading-spinner loading-xs"></span>
-            Play
-          </button>
-        </template>
-        <template v-if="isAdmin">
-          <button class="btn btn-sm btn-outline" :disabled="exporting" @click="handleExport">
-            <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
-            Export
-          </button>
-          <router-link :to="`/games/${game.id}/edit`" class="btn btn-sm">Edit</router-link>
-          <button class="btn btn-sm btn-outline btn-error" @click="openDeleteModal">Delete</button>
-        </template>
-      </div>
-
-      <!-- Keys section (only for key-requiring games) -->
-      <GameKeys v-if="game.needsKey" :key="game.id" :game-id="game.id" />
     </template>
 
     <div v-else class="text-center py-12 opacity-60">

@@ -87,10 +87,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="server-logs-heading">
-    <div class="card-body">
+  <section class="mb-6" aria-labelledby="server-logs-heading">
+    <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="server-logs-heading" class="card-title">Server Logs</h2>
+        <h2 id="server-logs-heading" class="text-lg font-semibold">Server Logs</h2>
         <div v-if="agentId !== null" class="flex items-center gap-2">
           <span class="text-xs opacity-70">{{ connected ? 'Live updates' : 'Live updates disconnected' }}</span>
           <button type="button" class="btn btn-sm btn-outline" :disabled="loading" @click="loadLogs">Refresh</button>

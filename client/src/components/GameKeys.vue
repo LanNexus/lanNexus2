@@ -110,8 +110,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="bg-base-100 rounded-xl p-6 shadow">
-    <h3 class="text-sm font-semibold opacity-50 uppercase tracking-wide mb-4">Keys</h3>
+  <div class="space-y-4">
+    <h2 class="text-lg font-semibold">Keys</h2>
 
     <div v-if="error" class="alert alert-error text-sm py-2 mb-4">{{ error }}</div>
 

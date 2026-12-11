@@ -186,9 +186,9 @@ async function confirmRestart() {
 </script>
 
 <template>
-  <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="server-configuration-title">
-    <form class="card-body" @submit.prevent="save">
-      <h2 id="server-configuration-title" class="card-title">Server Configuration</h2>
+  <section class="mb-6" aria-labelledby="server-configuration-title">
+    <form class="flex flex-col gap-4" @submit.prevent="save">
+      <h2 id="server-configuration-title" class="text-lg font-semibold">Server Configuration</h2>
       <p class="text-sm opacity-70">All defined fields require a value. Configuration is not secret storage.</p>
       <p v-if="undeclaredCount" class="text-sm opacity-70">{{ undeclaredCount }} saved value(s) have no field definition and will be preserved.</p>
       <p v-if="!rows.length" class="text-sm py-4">No configuration fields are defined.</p>

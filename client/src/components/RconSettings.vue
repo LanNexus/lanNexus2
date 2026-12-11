@@ -65,9 +65,9 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="card bg-base-100 shadow-md" aria-labelledby="rcon-settings-title">
-    <div class="card-body">
-      <h2 id="rcon-settings-title" class="card-title" tabindex="-1">RCON</h2>
+  <section class="mt-6 border-t border-base-300 pt-6" aria-labelledby="rcon-settings-title">
+    <div class="flex flex-col gap-4">
+      <h2 id="rcon-settings-title" class="text-lg font-semibold" tabindex="-1">RCON</h2>
       <p v-if="loading" role="status" class="text-sm opacity-70">Loading settings...</p>
       <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       <template v-if="settings">

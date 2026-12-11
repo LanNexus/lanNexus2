@@ -79,10 +79,10 @@ onUnmounted(() => { refreshSequence++; });
 </script>
 
 <template>
-  <section class="card bg-base-100 shadow-md mb-6" aria-labelledby="rcon-console-title">
-    <div class="card-body">
+  <section class="mb-6" aria-labelledby="rcon-console-title">
+    <div class="space-y-4">
       <div class="flex items-center justify-between gap-3">
-        <h2 id="rcon-console-title" class="card-title">RCON Console</h2>
+        <h2 id="rcon-console-title" class="text-lg font-semibold">RCON Console</h2>
         <div class="flex gap-2">
           <button type="button" class="btn btn-sm btn-ghost btn-square" aria-label="Refresh RCON status" title="Refresh RCON status" :disabled="loading" @click="refresh"><RefreshCw :size="16" /></button>
           <button type="button" class="btn btn-sm btn-ghost btn-square" aria-label="Clear console" title="Clear console" :disabled="!entries.length" @click="entries = []"><Trash2 :size="16" /></button>

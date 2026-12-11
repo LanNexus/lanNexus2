@@ -549,7 +549,7 @@ onUnmounted(() => {
           aria-label="Overview"
         />
         <div id="server-panel-overview" role="tabpanel" aria-labelledby="server-tab-overview" class="tab-content border-base-300 bg-base-100 p-6">
-        <div class="bg-base-100 rounded-lg p-6 shadow mb-6">
+        <div class="mb-6">
         <!-- Live query feedback; the query values merge into the details grid below. -->
         <p v-if="isAdmin && gamedigType && !liveStatus && !statusLoading && server.status !== 'running'" class="text-sm opacity-50 mb-4">
           Live status refreshes automatically once the server is running.
@@ -771,9 +771,9 @@ onUnmounted(() => {
         :attached-library-files="attachedLibraryFiles"
         :can-use-restricted-library-files="isAdmin"
       />
-      <div class="card bg-base-100 shadow-md mb-6">
-        <div class="card-body">
-          <h2 class="card-title">Configs</h2>
+      <section class="mb-6 border-t border-base-300 pt-6">
+        <div class="space-y-4">
+          <h2 class="text-lg font-semibold">Configs</h2>
           <p class="text-sm opacity-60">
             Configuration files available to the server scripts.
           </p>
@@ -818,9 +818,9 @@ onUnmounted(() => {
             Manage config files
           </router-link>
         </div>
-      </div>
+      </section>
       <RconSettings v-if="isAdmin && server.id === parseId()" :key="server.id" :server-id="server.id" @changed="rconSettingsChanged" />
-      <section v-if="server.isInstalled" class="bg-base-100 rounded-lg p-6 shadow mt-6" aria-labelledby="server-maintenance-heading">
+      <section v-if="server.isInstalled" class="mt-6 border-t border-base-300 pt-6" aria-labelledby="server-maintenance-heading">
         <h2 id="server-maintenance-heading" class="text-lg font-semibold mb-4">Maintenance</h2>
         <button class="btn btn-sm btn-warning btn-outline" :disabled="!lifecycleControls.reinstall" @click="runLifecycle('reinstall')">Reinstall</button>
       </section>
@@ -828,7 +828,7 @@ onUnmounted(() => {
 
       <input id="server-tab-management" v-if="isAdmin" v-model="activeTab" type="radio" name="server-detail-tabs" value="management" autocomplete="off" class="tab" aria-label="Management" />
       <div v-if="isAdmin" id="server-panel-management" role="tabpanel" aria-labelledby="server-tab-management" class="tab-content border-base-300 bg-base-100 p-6">
-        <section class="bg-base-100 rounded-lg p-6 shadow mb-6" aria-labelledby="server-management-heading">
+        <section class="mb-6" aria-labelledby="server-management-heading">
           <h2 id="server-management-heading" class="text-lg font-semibold">Server management</h2>
           <p class="mt-1 text-sm text-base-content/60">Create copies, update settings, or download a portable server export.</p>
           <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -861,7 +861,7 @@ onUnmounted(() => {
             </button>
           </div>
         </section>
-        <section class="border border-error/50 bg-base-100 rounded-lg p-6" aria-labelledby="server-danger-heading">
+        <section class="border-t border-error/50 pt-6" aria-labelledby="server-danger-heading">
           <h2 id="server-danger-heading" class="text-lg font-semibold text-error">Danger zone</h2>
           <p class="text-sm opacity-70 mt-2 mb-4">Deleting removes the server record and unused uploaded archive and config files. It does not stop or uninstall the server on the agent.</p>
           <button class="btn btn-sm btn-error btn-outline" :disabled="deleting" @click="handleDelete">
